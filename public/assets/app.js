@@ -83,6 +83,8 @@ if (document.body.hasAttribute('data-panel')) {
     async function loadInventoryItems(){
         if(!inventoryState?.run){inventoryItems=[];inventoryTotal=0;renderInventoryItems();return;}
         const sequence=++inventoryItemsSeq,run=inventoryState.run.id;
+        // Old rows must not be selectable while another page or filter loads.
+        inventoryItems=[];$('#inventory-rows').replaceChildren();updateInventorySelection();
         const data=await api(`/api/admin/saas-inventory/${run}/items?page=${inventoryPage}&per_page=20&search=${encodeURIComponent(inventorySearch)}`);
         if(sequence!==inventoryItemsSeq||run!==inventoryState?.run?.id)return;
         inventoryItems=data.items;inventoryTotal=data.total;renderInventoryItems();
@@ -91,6 +93,8 @@ if (document.body.hasAttribute('data-panel')) {
         const names={confirmed:L('已关联'),pending:L('待确认'),blocked:L('需处理')};
         $('#inventory-rows').innerHTML=inventoryItems.map(item=>{
             const selectable=!item.managed&&item.confidence!=='blocked'&&inventoryState?.run?.state==='completed';
+            if(!selectable)inventorySelection.delete(item.key);
+            else if(inventorySelection.has(item.key))inventorySelection.set(item.key,item);
             const reasons=item.managed?[]:[...item.blockers,...item.reasons,...item.routes.flatMap(route=>[...route.reasons,...route.blockers])];
             const chains=[...new Set(item.routes.map(route=>route.chain.join(' → ')))],routes=item.routes.filter(route=>!route.blockers.length);
             const choices=!item.managed&&routes.length>1?L.tpl`<small>候选：${routes.map(route=>escapeHtml(route.account_name)+(route.entry_account_name?' / '+escapeHtml(route.entry_account_name):'')).join('；')}</small>`:'';
@@ -102,8 +106,31 @@ if (document.body.hasAttribute('data-panel')) {
     }
     function updateInventorySelection(){
         $('#inventory-adopt').disabled=!inventorySelection.size||inventoryBusy;$('#inventory-adopt').textContent=L.tpl`预览纳管选中项（${inventorySelection.size} / 20）`;
-        const enabled=$$('[data-inventory-key]:not(:disabled)');$('#inventory-select-page').checked=enabled.length>0&&enabled.every(input=>input.checked);$('#inventory-select-page').indeterminate=enabled.some(input=>input.checked)&&!enabled.every(input=>input.checked);
-        $('#inventory-select-page').disabled=enabled.length===0;
+        const page=$('#inventory-select-page'),toggle=$('#inventory-toggle-page');
+        const enabled=$$('[data-inventory-key]:enabled');
+        const count=enabled.filter(input=>input.checked).length;
+        page.checked=count>0&&count===enabled.length;
+        page.indeterminate=count>0&&!page.checked;
+        page.disabled=toggle.disabled=inventoryBusy||!enabled.length;
+        toggle.textContent=page.checked?L('取消本页全选'):L('全选本页');
+        $('#inventory-clear').hidden=inventorySelection.size<=count;
+    }
+    function selectInventoryItems(inputs,checked){
+        if(inventoryBusy)return;
+        let limited=false;
+        for(const input of inputs){
+            const key=input.dataset.inventoryKey;
+            const item=inventoryItems.find(row=>row.key===key);
+            if(!item||input.disabled)continue;
+            if(checked&&!inventorySelection.has(key)&&inventorySelection.size>=20){
+                limited=true;input.checked=false;continue;
+            }
+            input.checked=checked;
+            if(checked)inventorySelection.set(key,item);
+            else inventorySelection.delete(key);
+        }
+        updateInventorySelection();
+        if(limited)toast(L('每次最多选择 20 条纳管'),true);
     }
     async function loadInventory(){if(inventoryBusy)return;const revision=++inventoryRevision,data=await api('/api/admin/saas-inventory');if(revision!==inventoryRevision)return;if(data.run?.id!==inventoryState?.run?.id)inventorySelection.clear();renderInventoryState(data);await loadInventoryItems();}
     async function resumeInventory(){
@@ -119,7 +146,7 @@ if (document.body.hasAttribute('data-panel')) {
     }
     async function startInventory(accountIds=[]){
         if(inventoryBusy)throw new Error(L('已有批次正在读取，请等待或暂停后重新读取。'));
-        page('inventory');inventoryRevision++;inventoryBusy=true;inventoryPause=false;inventorySelection.clear();inventoryPage=1;inventorySearch='';$('#inventory-search').reset();$('#inventory-start').disabled=true;$('#inventory-resume').hidden=true;$('#inventory-pause').hidden=false;
+        page('inventory');inventoryRevision++;inventoryItemsSeq++;inventoryBusy=true;inventoryPause=false;inventorySelection.clear();inventoryItems=[];inventoryTotal=0;inventoryPage=1;inventorySearch='';renderInventoryItems();$('#inventory-search').reset();$('#inventory-start').disabled=true;$('#inventory-resume').hidden=true;$('#inventory-pause').hidden=false;
         try{
             const syncErrors=[],accounts=config.accounts.filter(account=>Number(account.active));
             for(const account of accounts){if(inventoryPause)break;$('#inventory-progress').textContent=L.tpl`正在同步授权主域名：${account.name}`;try{await api(`/api/admin/accounts/${account.id}/sync`,'POST',{});}catch(error){syncErrors.push(Array.from(account.name+'：'+error.message).slice(0,512).join(''));}}
@@ -131,27 +158,63 @@ if (document.body.hasAttribute('data-panel')) {
     $('#inventory-pause').addEventListener('click',()=>{inventoryPause=true;$('#inventory-progress').textContent=L('正在保存本页读取结果，随后暂停…');});
     $('#inventory-search').addEventListener('submit',event=>{event.preventDefault();inventorySearch=fields(event.currentTarget).search;inventoryPage=1;inventorySelection.clear();busy(null,loadInventoryItems);});
     $('#inventory-prev').addEventListener('click',()=>{if(inventoryPage>1){inventoryPage--;busy(null,loadInventoryItems);}});$('#inventory-next').addEventListener('click',()=>{if(inventoryPage*20<inventoryTotal){inventoryPage++;busy(null,loadInventoryItems);}});
-    document.addEventListener('change',event=>{const input=event.target;if(!input.matches('[data-inventory-key]'))return;const item=inventoryItems.find(row=>row.key===input.dataset.inventoryKey);if(input.checked){if(inventorySelection.size>=20){input.checked=false;toast(L('每次最多选择 20 条纳管'),true);return;}inventorySelection.set(item.key,item);}else{inventorySelection.delete(item.key);}updateInventorySelection();});
-    $('#inventory-select-page').addEventListener('change',event=>{for(const input of $$('[data-inventory-key]:not(:disabled)')){if(event.currentTarget.checked&&inventorySelection.size>=20&&!inventorySelection.has(input.dataset.inventoryKey))continue;input.checked=event.currentTarget.checked;const item=inventoryItems.find(row=>row.key===input.dataset.inventoryKey);if(input.checked)inventorySelection.set(item.key,item);else inventorySelection.delete(item.key);}updateInventorySelection();});
-    function adoptionInvalidate(){if(adoptionBusy)return;if(adoptionContext){adoptionContext.ready=[];}for(const text of $$('[data-adoption-status]'))text.textContent='';$('#inventory-commit').disabled=true;$('#inventory-adopt-result').textContent=L('核对信息后，先检查纳管计划。');}
+    $('#inventory-rows').addEventListener('change',event=>{
+        if(event.target.matches('[data-inventory-key]'))selectInventoryItems([event.target],event.target.checked);
+    });
+    $('#inventory-select-page').addEventListener('change',event=>selectInventoryItems($$('[data-inventory-key]:enabled'),event.currentTarget.checked));
+    $('#inventory-toggle-page').addEventListener('click',()=>selectInventoryItems($$('[data-inventory-key]:enabled'),!$('#inventory-select-page').checked));
+    $('#inventory-clear').addEventListener('click',()=>{
+        inventorySelection.clear();selectInventoryItems($$('[data-inventory-key]:enabled'),false);
+    });
+
+    function updateAdoptionSelection(){
+        const inputs=$$('[data-adoption-confirm]:enabled'),count=inputs.filter(input=>input.checked).length;
+        const toggle=$('#inventory-toggle-confirm');
+        toggle.disabled=adoptionBusy||!inputs.length;
+        toggle.textContent=inputs.length&&count===inputs.length?L('取消全选'):L('全选优选确认项');
+        $('#inventory-confirm-count').textContent=inputs.length?L.tpl`已确认 ${count} / ${inputs.length} 项`:L('当前没有需要手动确认的优选项');
+    }
+    function adoptionInvalidate(){
+        if(adoptionBusy)return;
+        if(adoptionContext)adoptionContext.ready=[];
+        for(const text of $$('[data-adoption-key]:not([data-adopted]) [data-adoption-status]'))text.textContent='';
+        $('#inventory-commit').disabled=true;
+        $('#inventory-adopt-result').textContent=L('核对信息后，先检查纳管计划。');
+        updateAdoptionSelection();
+    }
+    $('#inventory-toggle-confirm').addEventListener('click',()=>{
+        const inputs=$$('[data-adoption-confirm]:enabled');
+        const checked=inputs.some(input=>!input.checked);
+        for(const input of inputs)input.checked=checked;
+        adoptionInvalidate();
+    });
     function adoptionRoute(card){
         const item=inventorySelection.get(card.dataset.adoptionKey),route=item.routes.find(route=>route.id===$('[data-adoption-route]',card).value);
         $('[data-adoption-chain]',card).textContent=route?route.chain.join(' → '):L('请选择 DNS 关联方案');
-        const confirm=$('[data-adoption-confirm]',card);confirm.required=Boolean(route&&!route.known);confirm.disabled=!route||route.known;confirm.checked=Boolean(route?.known);confirm.closest('label').hidden=Boolean(route?.known);adoptionInvalidate();
+        const confirm=$('[data-adoption-confirm]',card);confirm.required=Boolean(route&&!route.known);confirm.disabled=!route||route.known;confirm.checked=Boolean(route?.known);confirm.closest('label').hidden=Boolean(route?.known);
     }
     $('#inventory-adopt').addEventListener('click',()=>{
         adoptionContext={run:inventoryState.run.id,ready:[]};$('#inventory-adopt-plans').innerHTML=[...inventorySelection.values()].map(item=>{
             const routes=item.routes.filter(route=>!route.blockers.length);
             return L.tpl`<section class="inventory-plan" data-adoption-key="${item.key}"><h3>${escapeHtml(item.hostname)}</h3><p class="hint">回源：${escapeHtml(item.origin.hostname)} → ${item.origin.targets.map(escapeHtml).join(' / ')}</p><div class="form-grid"><label>DNS 关联方案<select data-adoption-route required>${routes.length>1?L('<option value="">请选择所属账号</option>'):''}${routes.map(route=>`<option value="${escapeHtml(route.id)}">${escapeHtml(route.account_name)} · ${escapeHtml(route.zone_name)}${route.entry_zone_ref?' · '+escapeHtml(route.entry_account_name)+' / '+escapeHtml(route.entry.hostname):''}</option>`).join('')}</select></label><label ${item.profile.cname_candidates.length?'':'hidden'}>标准 SaaS CNAME<select data-adoption-standard ${item.profile.cname_candidates.length?'required':'disabled'}>${item.profile.cname_target?'':L('<option value="">请选择服务入口</option>')}${item.profile.cname_candidates.map(name=>`<option value="${escapeHtml(name)}" ${name===item.profile.cname_target?'selected':''}>${escapeHtml(name)}</option>`).join('')}</select></label></div><p class="inventory-chain" data-adoption-chain></p><label class="checkbox"><input type="checkbox" data-adoption-confirm>确认当前解析用于优选（此项不代表测速结果）</label><p class="hint" data-adoption-status></p></section>`;
         }).join('');
-        for(const card of $$('[data-adoption-key]'))adoptionRoute(card);adoptionInvalidate();$('#inventory-adopt-dialog').showModal();
+        for(const card of $$('[data-adoption-key]'))adoptionRoute(card);
+        $('#inventory-preview').disabled=false;adoptionInvalidate();$('#inventory-adopt-dialog').showModal();
     });
-    $('#inventory-adopt-fields').addEventListener('change',event=>{if(event.target.matches('[data-adoption-route]'))adoptionRoute(event.target.closest('[data-adoption-key]'));else adoptionInvalidate();});
-    function setAdoptionBusy(value){adoptionBusy=value;$('#inventory-adopt-fields').disabled=value;for(const button of $$('button',$('#inventory-adopt-dialog')))button.disabled=value;$('#inventory-commit').disabled=value||!adoptionContext?.ready.length;}
+    $('#inventory-adopt-fields').addEventListener('change',event=>{if(event.target.matches('[data-adoption-route]'))adoptionRoute(event.target.closest('[data-adoption-key]'));adoptionInvalidate();});
+    function setAdoptionBusy(value){
+        adoptionBusy=value;$('#inventory-adopt-fields').disabled=value;
+        for(const button of $$('button',$('#inventory-adopt-dialog')))button.disabled=value;
+        $('#inventory-commit').disabled=value||!adoptionContext?.ready.length;
+        if(!value){
+            $('#inventory-preview').disabled=!$('[data-adoption-key]:not([data-adopted])');
+            updateAdoptionSelection();
+        }
+    }
     $('#inventory-adopt-dialog').addEventListener('cancel',event=>{if(adoptionBusy)event.preventDefault();});
     $('#inventory-preview').addEventListener('click',async()=>{
         if(adoptionBusy||!adoptionContext)return;adoptionContext.ready=[];setAdoptionBusy(true);let failed=0;
-        try{for(const card of $$('[data-adoption-key]')){
+        try{for(const card of $$('[data-adoption-key]:not([data-adopted])')){
             const request={key:card.dataset.adoptionKey,route_id:$('[data-adoption-route]',card).value,cname_target:$('[data-adoption-standard]',card).value,confirm_preferred:$('[data-adoption-confirm]',card).checked};
             try{const result=await api(`/api/admin/saas-inventory/${adoptionContext.run}/adopt`,'POST',{...request,preview:true});adoptionContext.ready.push({request,key:crypto.randomUUID(),card});$('[data-adoption-status]',card).textContent=result.reused?L('检查通过，复用已有相同配置。'):L.tpl`检查通过：${result.chain.join(' → ')}；纳管后只读检查。`;}
             catch(error){failed++;$('[data-adoption-status]',card).textContent=error.message;}
@@ -160,7 +223,15 @@ if (document.body.hasAttribute('data-panel')) {
     });
     $('#inventory-commit').addEventListener('click',async()=>{
         if(adoptionBusy||!adoptionContext?.ready.length)return;setAdoptionBusy(true);const retry=[];let saved=0;
-        try{for(const item of adoptionContext.ready){try{const result=await api(`/api/admin/saas-inventory/${adoptionContext.run}/adopt`,'POST',{...item.request,preview:false},{'Idempotency-Key':item.key});$('[data-adoption-status]',item.card).textContent=result.reused?L('已复用原有管理记录。'):L.tpl`已纳管，任务 #${result.job_id} 将只读检查现有配置与 HTTPS。`;inventorySelection.delete(item.request.key);saved++;}catch(error){$('[data-adoption-status]',item.card).textContent=error.message;retry.push(item);}}
+        try{for(const item of adoptionContext.ready){
+            try{
+                const result=await api(`/api/admin/saas-inventory/${adoptionContext.run}/adopt`,'POST',{...item.request,preview:false},{'Idempotency-Key':item.key});
+                $('[data-adoption-status]',item.card).textContent=result.reused?L('已复用原有管理记录。'):L.tpl`已纳管，任务 #${result.job_id} 将只读检查现有配置与 HTTPS。`;
+                item.card.dataset.adopted='true';
+                for(const field of $$('input,select',item.card))field.disabled=true;
+                inventorySelection.delete(item.request.key);saved++;
+            }catch(error){$('[data-adoption-status]',item.card).textContent=error.message;retry.push(item);}
+        }
             adoptionContext.ready=retry;$('#inventory-adopt-result').textContent=L.tpl`已完成 ${saved} 条，${retry.length} 条待处理。重试提交沿用原请求编号。`;await loadConfig();await loadInventoryItems();
         }finally{setAdoptionBusy(false);}
     });

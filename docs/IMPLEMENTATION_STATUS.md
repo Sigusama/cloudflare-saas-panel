@@ -1,6 +1,11 @@
 # 验证状态与后续规划
 
-当前应用版本为 `0.1.0-beta.23`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+当前应用版本为 `0.1.0-beta.24`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+## beta.24 已有 SaaS 域名全选
+
+- 在隔离的 Chrome 中使用模拟数据验证中英文界面。桌面和 390 像素窄屏各运行 34 项检查，覆盖跳过不可选记录、跨页上限、清空选择、关联方案切换、重新预览和失败重试。
+- 公开 API 保持兼容。两种数据库的源码和镜像验收结果见 [beta.24 预发布](https://github.com/Sigusama/cloudflare-saas-panel/releases/tag/v0.1.0-beta.24) 与 [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml)。
 
 ## beta.23 单文件部署
 

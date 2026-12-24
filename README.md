@@ -19,7 +19,7 @@
 基于 PHP 的 Cloudflare for SaaS 域名自动接入面板。集中管理自定义主机名、DNS 解析、TXT 验证、访问入口和回源配置。新安装可选择 MySQL 或 SQLite。
 
 > [!IMPORTANT]
-> **[0.1.0-beta.23](https://github.com/Sigusama/cloudflare-saas-panel/releases/tag/v0.1.0-beta.23)** 用一个 `compose.yaml` 部署 SQLite 或 MySQL，首次运行自动生成 `.env`。运行 `php bin/console.php version` 可查看已安装版本。
+> **[0.1.0-beta.24](https://github.com/Sigusama/cloudflare-saas-panel/releases/tag/v0.1.0-beta.24)** 支持在已有 SaaS 域名列表全选本页，在纳管前批量勾选优选确认项。运行 `php bin/console.php version` 可查看已安装版本。
 
 <a id="preview"></a>
 
@@ -109,11 +109,11 @@ DNSPod 和其他 DNS 服务商属于后续规划；首版只实现 Cloudflare DN
 
 ## 快速部署
 
-使用支持 Linux amd64 容器的 Docker 和 Compose 2.20.0+。已有安装请先看[升级说明](#upgrade)。新安装只需下载 [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.23/compose.yaml)，再选下面一种数据库启动。首次运行会拉取公开的 GHCR 镜像并生成 `.env`，已有文件会保留。
+使用支持 Linux amd64 容器的 Docker 和 Compose 2.20.0+。已有安装请先看[升级说明](#upgrade)。新安装只需下载 [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.24/compose.yaml)，再选下面一种数据库启动。首次运行会拉取公开的 GHCR 镜像并生成 `.env`，已有文件会保留。
 
 ```sh
 mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.23/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.24/compose.yaml
 ```
 
 ### SQLite（默认）
@@ -148,7 +148,7 @@ docker compose logs web
 - **SQLite** 先停止 Web 和 Worker，备份整个 `./data` 或自定义的 `PANEL_DATA_DIR`。[备份与恢复](docs/DEPLOYMENT.md#sqlite-backup)
 - **MySQL** 备份 `mysql_data` 中的数据库及 `panel_storage` 中的私有配置，保留原密码。请勿执行 `docker compose down -v`。
 
-在现有 `.env` 中设置 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.23`，然后执行以下命令。
+在现有 `.env` 中设置 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.24`，然后执行以下命令。
 
 ```sh
 docker compose pull
@@ -246,8 +246,10 @@ API Token 需具备 Zone Read、DNS Edit，SaaS 账号另需 SSL and Certificate
 
 1. 添加账号并同步，面板会自动读取全部已启用 CF 账号；也可进入「账号管理 → 已有 SaaS → 重新读取全部」。Web 开始前先同步各账号的授权 Zone，关联时允许业务 DNS、SaaS 和入口使用不同账号。
 2. 表格展示业务域名、CF 主机名 / 证书状态、CNAME 链路和真实回源。唯一标准 CNAME、显式回源、已知入口自动填好；第三方优选用途、多个账号或服务入口标为「待确认」。CF 没有优选标志，读取解析不代表测速通过。
-3. 每次选择最多 20 条，核对自动填入的方案，确认待定项，先检查纳管计划再提交。预览回滚本地写入，确认时重新读取云端核对变更，保存原有资源的外部归属。
-4. 纳管保留现有 DNS 和回源，先排队进行只读检查；CF 状态、解析 / 回源基线及实际 HTTPS 均检查通过后才显示接入完成。原有主机名、源站与验证 TXT 不会被认领为面板新建资源。后续明确编辑 / 切换时进入正常变更流程。
+3. 点击「全选本页」勾选本页可纳管的域名，自动跳过已纳管和不可选项。可跨页选择，每批最多 20 条。更换搜索条件会清空选择。
+4. 在「核对并纳入管理」中检查每条解析的用途，再点「全选优选确认项」。遇到多个 DNS 关联方案时需手动选择。全选不会提交，修改勾选后需重新检查计划。
+5. 点击「检查纳管计划」，核对通过的条目后再点「确认纳入管理」。预览回滚本地写入，确认时重新读取云端配置。部分失败时可重试，已成功项会跳过。
+6. 纳管保留现有 DNS 和回源，先排队进行只读检查。CF 状态、解析 / 回源基线及实际 HTTPS 均检查通过后才显示接入完成。原有主机名、源站与验证 TXT 不会被认领为面板新建资源。后续明确编辑 / 切换时进入正常变更流程。
 
 读取按页推进，可暂停及恢复；权限不足、分页失败、循环或不支持的记录会显示原因。读取范围以 Token 授权为准，外部 DNS 作为链路边界。泛域名、开启代理的业务解析、缺少可核验回源等条目当前只读展示，不能强行纳管。多地址源站保留完整预设，不自动挑选一个 IP。
 
@@ -271,7 +273,7 @@ API Token 需具备 Zone Read、DNS Edit，SaaS 账号另需 SSL and Certificate
 
 本地集成测试见[贡献指南](CONTRIBUTING.md)。具备 Docker Engine、Compose 和 curl 的 Linux 环境可执行 `sh tests/docker-smoke.sh`，验证安装、API、重启 / 容器重建持久化和 Worker；GitHub Actions 使用同一脚本并支持手动运行。已完成隔离 Linux Docker 实测，环境与检查结果见[Docker 验收记录](docs/IMPLEMENTATION_STATUS.md#docker)，每次提交的实际 CI 状态见 [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml)。
 
-用 `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` 验证 SQLite 安装和持久化。Docker 验收结果见[验证状态](docs/IMPLEMENTATION_STATUS.md)。可执行 `node tests/i18n.js` 单独检查浏览器翻译、语言切换和未知文本回退。测试发布镜像时，任选一种数据库并设置 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.23`。
+用 `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` 验证 SQLite 安装和持久化。Docker 验收结果见[验证状态](docs/IMPLEMENTATION_STATUS.md)。可执行 `node tests/i18n.js` 单独检查浏览器翻译、语言切换和未知文本回退。测试发布镜像时，任选一种数据库并设置 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.24`。
 
 <details>
 <summary>查看当前版本的功能与验收记录</summary>
