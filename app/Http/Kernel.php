@@ -36,8 +36,8 @@ final class Kernel
                 if ($method==='POST') { Auth::csrf();$installer->install($this->input());$this->json(['redirect'=>'/login']);return; }
                 if ($method!=='GET') { throw new AppException('不支持的方法',405); }
                 $checks=$installer->checks();
-                $defaults=['db_host'=>getenv('DB_HOST')?:'127.0.0.1','db_port'=>getenv('DB_PORT')?:3306,'db_name'=>getenv('DB_NAME')?:'cf_saas_panel','db_user'=>getenv('DB_USER')?:'cf_panel'];
-                $this->view('install',['checks'=>$checks,'defaults'=>$defaults]);return;
+                $defaults=['db_driver'=>$installer->defaultDriver(),'db_host'=>getenv('DB_HOST')?:'127.0.0.1','db_port'=>getenv('DB_PORT')?:3306,'db_name'=>getenv('DB_NAME')?:'cf_saas_panel','db_user'=>getenv('DB_USER')?:'cf_panel'];
+                $this->view('install',['checks'=>$checks,'defaults'=>$defaults,'drivers'=>$installer->drivers()]);return;
             }
             if (!$installed) {
                 if (str_starts_with($path,'/api/')) { throw new AppException('请先安装',503,'not_installed'); }
@@ -183,6 +183,9 @@ final class Kernel
             }
             throw new AppException('接口不存在或请求方法不正确',404);
         } catch (\Throwable $exception) {
+            if (($db??$healthDb??null)?->isBusy($exception)) {
+                $exception=new AppException('并发请求发生锁冲突，请使用相同幂等键稍后重试',503,'concurrent_request');
+            }
             $status=$exception instanceof AppException?$exception->status:500;
             $message=$exception instanceof AppException?$exception->getMessage():'服务异常，请查看服务器日志；请求标识 '.$this->requestId;
             if (!$exception instanceof AppException) { error_log('Panel request '.$this->requestId.' '.get_class($exception).' '.$exception->getMessage()); }
@@ -195,7 +198,7 @@ final class Kernel
     }
     private function schemaCheck(Database $db):void
     {
-        $files=glob(BASE_PATH.'/database/migrations/*.sql');$latest=basename(end($files));
+        $files=$db->migrationFiles();$latest=basename(end($files));
         if (!(int)$db->value('SELECT COUNT(*) FROM migrations WHERE name=?',[$latest])) { throw new AppException('数据库需要升级，请执行 php bin/console.php migrate',503,'migration_required'); }
     }
     private function input(): array

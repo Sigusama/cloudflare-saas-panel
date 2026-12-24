@@ -1,6 +1,12 @@
 # 验证状态与后续规划
 
-更新日期：2026-11-16。当前源码版本：`0.1.0-beta.21`，默认发布镜像为 beta.21，尚未发布稳定版本。发行包以 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases) 为准。
+当前源码和部署配置对应 `0.1.0-beta.22`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+## beta.22 可选 SQLite
+
+- 安装向导可选 MySQL 或 SQLite。SQLite 使用 `compose.sqlite.yaml`，Web 和 Worker 共用宿主机数据目录。已有 MySQL 安装可沿用原配置和卷。
+- 隔离 Linux Docker 验证了两种数据库的首次安装、Worker 心跳、重启、容器重建及公开 API。SQLite 首次安装、重启和重建分别通过 233、230、230 项 HTTP 检查。MySQL 通过 231、229、229 项对应 HTTP 检查。集成测试还覆盖安装中断后的恢复、数据库类型冲突和 SQLite 文件缺失。各版本的完整结果见 [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml)。
+- 两种数据库各通过 387 组实际 HTTP 请求与响应的契约校验，覆盖全部 21 个公开操作。Cloudflare 使用模拟客户端。
 
 ## beta.21 Cloudflare 主域名创建
 

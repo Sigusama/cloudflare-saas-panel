@@ -9,6 +9,11 @@ jobs:
   docker-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      matrix:
+        database: [mysql, sqlite]
+    env:
+      PANEL_SMOKE_DB: ${{ matrix.database }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Check browser scripts and translations
@@ -62,11 +67,18 @@ jobs:
           PANEL_SMOKE_IMAGE: ${{ steps.image.outputs.name }}
           PANEL_CONTRACT_DIR: ${{ runner.temp }}/api-contract-image
         run: sh tests/docker-smoke.sh
+      - name: Verify SQLite installation from the published image
+        env:
+          PANEL_SMOKE_IMAGE: ${{ steps.image.outputs.name }}
+          PANEL_SMOKE_DB: sqlite
+          PANEL_CONTRACT_DIR: ${{ runner.temp }}/api-contract-image-sqlite
+        run: sh tests/docker-smoke.sh
       - name: Validate published image API contracts
         run: |
           python3 -m venv "$RUNNER_TEMP/openapi-venv"
           "$RUNNER_TEMP/openapi-venv/bin/pip" install --disable-pip-version-check -r tests/openapi-requirements.txt
           "$RUNNER_TEMP/openapi-venv/bin/python" tests/openapi_validate.py "$RUNNER_TEMP/api-contract-image/http.ndjson"
+          "$RUNNER_TEMP/openapi-venv/bin/python" tests/openapi_validate.py "$RUNNER_TEMP/api-contract-image-sqlite/http.ndjson"
       - name: Log out of GHCR
         if: always()
         run: docker logout ghcr.io

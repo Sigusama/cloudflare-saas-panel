@@ -5,12 +5,13 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use Panel\Core\{Config,Database};
 
-// Read-only digest for verifying that replacement containers retain both volumes.
+// Read-only digest for checking that container replacement retains state.
 try {
     if(getenv('TEST_HTTP_ISOLATED')!=='1'||!Config::installed()) { throw new RuntimeException('Requires the installed disposable Docker test site'); }
     $config=Config::read();
-    if($config['db']['name']!=='cf_panel_docker_preview') { throw new RuntimeException('Unexpected Docker test database'); }
     $db=new Database($config['db']);
+    $driver=getenv('TEST_INSTALL_DB_DRIVER')?:'mysql';
+    if($db->driver!==$driver||($driver==='mysql'&&$config['db']['name']!=='cf_panel_docker_preview')) { throw new RuntimeException('Unexpected Docker test database'); }
     if($db->value("SELECT value FROM settings WHERE name='preview_mode'")!=='1') { throw new RuntimeException('Cloud execution must be disabled for this fixture'); }
     $state=['config'=>hash_file('sha256',Config::storage('config.php')),'lock'=>hash_file('sha256',Config::storage('installed.lock'))];
     foreach(['users','accounts','zones','profiles','entries','origins','domains','jobs','verification_records','dns_changes','domain_changes','dns_operations','managed_sources','entry_routes','api_tokens','migrations'] as $table) {

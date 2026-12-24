@@ -18,7 +18,7 @@ final class Worker
     public function once(): bool
     {
         if($this->db->value("SELECT value FROM settings WHERE name='preview_mode'")==='1'){$this->heartbeat();return false;}
-        if (!(int)$this->db->value("SELECT GET_LOCK('cf_panel_worker',0)")) { return false; }
+        if (!$this->db->acquireLock('cf_panel_worker')) { return false; }
         try {
             $this->heartbeat();
             if ($this->db->value("SELECT value FROM settings WHERE name='preview_mode'")==='1') { return false; }
@@ -31,6 +31,7 @@ final class Worker
             try {
                 $this->step($domain,$job);
             } catch (\Throwable $exception) {
+                if ($this->db->isBusy($exception)) { throw $exception; }
                 $recoverable=$exception instanceof AppException && $exception->status>=500;
                 $attempts=(int)$job['attempts']+1;
                 $status=$recoverable&&$attempts<=8?'waiting':($recoverable?'failed':'needs_attention');
@@ -45,7 +46,7 @@ final class Worker
                 $this->audit->write('worker','job.error',$message,(int)$domain['id'],(int)$job['id']);
             }
             return true;
-        } finally { $this->db->value("SELECT RELEASE_LOCK('cf_panel_worker')"); }
+        } finally { $this->db->releaseLock('cf_panel_worker'); }
     }
     private function heartbeat():void
     {

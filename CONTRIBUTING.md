@@ -4,13 +4,13 @@
 
 ## 本地环境
 
-PHP 8.3+ 与 MySQL 8.0+。所需扩展为 pdo_mysql、curl、openssl、mbstring 和 intl。项目运行不依赖 Composer 安装包或前端打包。
+PHP 8.3+，启用 PDO、curl、openssl、mbstring 和 intl。数据库使用 MySQL 8.0+ 与 `pdo_mysql`，或 SQLite 3.38+ 与 `pdo_sqlite`。项目运行不依赖 Composer 安装包或前端打包。
 
 Web 根目录使用 public，私有运行文件位于 storage。开发工具、临时数据库和测试输出放入 work，均不提交仓库。
 
 ## 测试
 
-`tests/run.php` 使用真实 MySQL 和模拟 Cloudflare 客户端，不修改真实 DNS。测试前创建一个专用空数据库，名称必须以 `_test` 结尾，然后设置：
+`tests/run.php` 使用真实数据库和模拟 Cloudflare 客户端。用 `TEST_DB_DRIVER=sqlite php tests/run.php` 可直接运行 SQLite 集成测试。测试 MySQL 时先创建专用空数据库，名称须以 `_test` 结尾：
 
 ```sh
 export TEST_DB_HOST=127.0.0.1
@@ -46,7 +46,7 @@ php tests/http.php
 
 保留该测试目录可重跑已安装检查；要重测安装，请使用另一套空库与私有目录。脚本退出时会尝试撤销本轮创建的测试 Key，但不删除审计与任务记录；结束后自行清理本轮测试库和目录。该隔离配置不应用于真实 DNS 联调。
 
-有 Docker Engine、Compose 和 curl 的 Linux 环境执行 `sh tests/docker-smoke.sh`。脚本使用独立 Compose 项目、测试密码与随机端口，覆盖映射端口、空库安装、API、服务重启、全容器替换后数据库 / 管理员 / 凭据密文 / 应用密钥 / 安装锁保留、Worker 健康及集成测试；只清理本次创建的测试卷。测试登录信息保存在本次私有数据卷，供替换后的 Web 继续验收。CI 调用同一脚本，可在 Actions 中手动运行。
+有 Docker Engine、Compose 和 curl 的 Linux 环境执行 `sh tests/docker-smoke.sh` 测试 MySQL，或执行 `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` 测试 SQLite。脚本使用独立 Compose 项目和随机端口，覆盖空库安装、公开 API、Worker 健康、服务重启和全容器替换。测试使用临时存储并核对管理员、凭据密文、应用密钥和安装锁。CI 对两种数据库运行同一脚本。
 
 语法检查可使用 `php -l`；前端脚本使用 `node --check public/assets/app.js`、`node --check public/assets/i18n.js` 、`node tests/i18n.js` 和 `node tests/zone-management.js`。语言目录为 `public/assets/locales/en.json`，PHP `I18n` 与浏览器 `L / L.tpl` 只翻译系统字面文本，插值前保持原有输出转义。修改任务逻辑时重点检查 API 超时后的对账、TXT 归属、外部改动保护和回滚。
 
@@ -68,6 +68,7 @@ work/openapi-venv/bin/python tests/openapi_validate.py work/api-contract/http.nd
 ## 提交要求
 
 - 新 DNS 服务商实现统一接口，不复制整套接入流程。
+- 新增或修改数据库结构时，同步维护 `database/migrations/` 与 `database/sqlite/`，用两个数据库跑集成测试。
 - 将云端对象状态与本地任务状态分开处理。
 - 给有副作用的变更保留快照及审计日志。
 - 不在配置示例、日志、截图或 Issue 中包含真实凭据。

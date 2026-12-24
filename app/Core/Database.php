@@ -6,9 +6,40 @@ namespace Panel\Core;
 final class Database
 {
     public readonly \PDO $pdo;
+    public readonly string $driver;
+    private bool $sqliteTransaction = false;
+    private array $locks = [];
 
-    public function __construct(array $config)
+    public function __construct(array $config, bool $create = false)
     {
+        $this->driver = $config['driver'] ?? 'mysql';
+        if ($this->driver === 'sqlite') {
+            $path = Config::storage('panel.sqlite3');
+            if (!$create && !is_file($path)) {
+                throw new AppException('SQLite 数据库文件缺失，请恢复面板数据目录', 503, 'database_missing');
+            }
+            $flags = class_exists(\Pdo\Sqlite::class)
+                ? [\Pdo\Sqlite::ATTR_OPEN_FLAGS, \Pdo\Sqlite::OPEN_READWRITE, \Pdo\Sqlite::OPEN_CREATE]
+                : [\PDO::SQLITE_ATTR_OPEN_FLAGS, \PDO::SQLITE_OPEN_READWRITE, \PDO::SQLITE_OPEN_CREATE];
+            [$openFlags, $readWrite, $createFile] = $flags;
+            $this->pdo = new \PDO('sqlite:'.$path, null, null, [
+                \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
+                \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
+                \PDO::ATTR_TIMEOUT => 5,
+                $openFlags => $readWrite | ($create ? $createFile : 0),
+            ]);
+            $this->pdo->exec('PRAGMA foreign_keys = ON');
+            if ($create) {
+                @chmod($path, 0600);
+                if (version_compare((string)$this->pdo->query('SELECT sqlite_version()')->fetchColumn(), '3.38.0', '<')) {
+                    throw new AppException('需要 SQLite 3.38 或更高版本');
+                }
+            }
+            return;
+        }
+        if ($this->driver !== 'mysql') {
+            throw new AppException('数据库类型无效');
+        }
         foreach (['host', 'name'] as $field) {
             if (!preg_match('/^[a-zA-Z0-9_.:-]+$/', (string)($config[$field] ?? ''))) {
                 throw new AppException('数据库地址或名称格式不正确');
@@ -29,6 +60,20 @@ final class Database
 
     public function run(string $sql, array $params = []): \PDOStatement
     {
+        if ($this->driver === 'sqlite') {
+            $query = $this->pdo->prepare(SqliteDialect::query($sql));
+            foreach (array_values($params) as $i => $value) {
+                $type = match (true) {
+                    $value === null => \PDO::PARAM_NULL,
+                    is_int($value) => \PDO::PARAM_INT,
+                    is_bool($value) => \PDO::PARAM_BOOL,
+                    default => \PDO::PARAM_STR,
+                };
+                $query->bindValue($i + 1, $value, $type);
+            }
+            $query->execute();
+            return $query;
+        }
         $query = $this->pdo->prepare($sql);
         $query->execute($params);
         return $query;
@@ -46,30 +91,119 @@ final class Database
 
     public function transaction(callable $operation): mixed
     {
-        $nested=$this->pdo->inTransaction();
-        $savepoint='panel_'.bin2hex(random_bytes(6));
-        if ($nested) { $this->pdo->exec('SAVEPOINT '.$savepoint); } else { $this->pdo->beginTransaction(); }
+        $sqlite = $this->driver === 'sqlite';
+        $nested = $this->sqliteTransaction || $this->pdo->inTransaction();
+        $savepoint = 'panel_'.bin2hex(random_bytes(6));
+        if ($nested) {
+            $this->pdo->exec('SAVEPOINT '.$savepoint);
+        } elseif ($sqlite) {
+            $this->pdo->exec('BEGIN IMMEDIATE');
+            $this->sqliteTransaction = true;
+        } else {
+            $this->pdo->beginTransaction();
+        }
         try {
             $result = $operation();
-            if ($nested) { $this->pdo->exec('RELEASE SAVEPOINT '.$savepoint); } else { $this->pdo->commit(); }
+            if ($nested) {
+                $this->pdo->exec('RELEASE SAVEPOINT '.$savepoint);
+            } elseif ($sqlite) {
+                $this->pdo->exec('COMMIT');
+            } else {
+                $this->pdo->commit();
+            }
             return $result;
         } catch (\Throwable $e) {
-            if ($this->pdo->inTransaction()) { if ($nested) { $this->pdo->exec('ROLLBACK TO SAVEPOINT '.$savepoint); } else { $this->pdo->rollBack(); } }
+            if ($this->sqliteTransaction || $this->pdo->inTransaction()) {
+                if ($nested) {
+                    $this->pdo->exec('ROLLBACK TO SAVEPOINT '.$savepoint);
+                    $this->pdo->exec('RELEASE SAVEPOINT '.$savepoint);
+                } elseif ($sqlite) {
+                    $this->pdo->exec('ROLLBACK');
+                } else {
+                    $this->pdo->rollBack();
+                }
+            }
             throw $e;
+        } finally {
+            if (!$nested) { $this->sqliteTransaction = false; }
         }
+    }
+
+    public function acquireLock(string $name, int $wait = 0): bool
+    {
+        if ($this->driver === 'mysql') {
+            return (bool)$this->value('SELECT GET_LOCK(?,?)', [$name, $wait]);
+        }
+        if (isset($this->locks[$name])) {
+            $this->locks[$name]['count']++;
+            return true;
+        }
+        $handle = @fopen(Config::storage('lock-'.hash('sha256', $name)), 'c');
+        if ($handle === false) {
+            throw new AppException('无法写入私有配置目录', 500);
+        }
+        $deadline = microtime(true) + $wait;
+        do {
+            if (flock($handle, LOCK_EX | LOCK_NB)) {
+                $this->locks[$name] = ['handle'=>$handle, 'count'=>1];
+                return true;
+            }
+            if (microtime(true) >= $deadline) { break; }
+            usleep(50000);
+        } while (true);
+        fclose($handle);
+        return false;
+    }
+
+    public function releaseLock(string $name): void
+    {
+        if ($this->driver === 'mysql') {
+            $this->value('SELECT RELEASE_LOCK(?)', [$name]);
+        } elseif (isset($this->locks[$name]) && --$this->locks[$name]['count'] === 0) {
+            fclose($this->locks[$name]['handle']);
+            unset($this->locks[$name]);
+        }
+    }
+
+    public function duplicateKey(\PDOException $error): bool
+    {
+        $code = (int)($error->errorInfo[1] ?? 0);
+        return $this->driver === 'mysql'
+            ? $code === 1062
+            : ($code & 255) === 19 && str_contains($error->errorInfo[2] ?? '', 'UNIQUE constraint failed');
     }
 
     public function operationalLock(callable $operation,int $wait=0): mixed
     {
-        if (!(int)$this->value("SELECT GET_LOCK('cf_panel_worker',?)",[max(0,min(30,$wait))])) { throw new AppException('后台正在执行一个步骤，请稍后再操作',409,'operation_busy'); }
-        try { return $operation(); } finally { $this->value("SELECT RELEASE_LOCK('cf_panel_worker')"); }
+        if (!$this->acquireLock('cf_panel_worker', max(0,min(30,$wait)))) { throw new AppException('后台正在执行一个步骤，请稍后再操作',409,'operation_busy'); }
+        try { return $operation(); } finally { $this->releaseLock('cf_panel_worker'); }
+    }
+
+    public function isBusy(\Throwable $error): bool
+    {
+        return $this->driver === 'sqlite' && $error instanceof \PDOException
+            && in_array((int)($error->errorInfo[1] ?? 0) & 255, [5, 6], true);
+    }
+
+    public function migrationFiles(): array
+    {
+        return glob(BASE_PATH . ($this->driver === 'sqlite' ? '/database/sqlite/*.sql' : '/database/migrations/*.sql'));
     }
 
     public function migrate(): void
     {
         $this->pdo->exec('CREATE TABLE IF NOT EXISTS migrations (name VARCHAR(190) PRIMARY KEY, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)');
-        foreach (glob(BASE_PATH . '/database/migrations/*.sql') as $file) {
+        foreach ($this->migrationFiles() as $file) {
             $name = basename($file);
+            if ($this->driver === 'sqlite') {
+                $this->transaction(function () use ($file, $name): void {
+                    if (!$this->value('SELECT COUNT(*) FROM migrations WHERE name=?', [$name])) {
+                        $this->pdo->exec(file_get_contents($file));
+                        $this->run('INSERT INTO migrations(name) VALUES(?)', [$name]);
+                    }
+                });
+                continue;
+            }
             if ($this->value('SELECT COUNT(*) FROM migrations WHERE name=?', [$name])) { continue; }
             foreach (preg_split('/;\s*(?:\r?\n|$)/', file_get_contents($file)) as $statement) {
                 if (trim($statement) !== '') {

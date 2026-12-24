@@ -25,7 +25,7 @@ final class ZoneDns
     public function sync(int $zoneId,Cloud $cloud,string $actor):array
     {
         $zone=(new ZoneRecords($this->db))->zone($zoneId,true);$lock='cf_panel_dns_'.$zoneId;
-        if(!(int)$this->db->value('SELECT GET_LOCK(?,0)',[$lock])){throw new AppException('该主域名正在同步，请稍后刷新',409);}
+        if(!$this->db->acquireLock($lock)){throw new AppException('该主域名正在同步，请稍后刷新',409);}
         try{
             $reader=new SaasInventory($this->db,$cloud);$records=[];$complete=false;
             for($page=1;$page<=1000;$page++){
@@ -41,6 +41,6 @@ final class ZoneDns
             $this->store($zoneId,$records);
             (new Audit($this->db))->write($actor,'dns.synchronized','只读同步 '.$zone['name'].'：'.count($records).' 条 DNS，云端解析未修改');
             return ['count'=>count($records),'message'=>'已载入全部 DNS 记录，原解析保持不变','synced_at'=>$this->snapshot($zoneId)['synced_at']];
-        }finally{$this->db->value('SELECT RELEASE_LOCK(?)',[$lock]);}
+        }finally{$this->db->releaseLock($lock);}
     }
 }

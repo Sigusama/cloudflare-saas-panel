@@ -62,7 +62,7 @@ final class Configuration
                 if (($kind === 'cname' && count($targets) !== 1) || ($kind === 'ip' && (count($targets) < 1 || count($targets) > 10))) { throw new AppException('CNAME 入口填写一个域名，IP 入口填写 1 至 10 个 IP'); }
                 $alias=(new EntryAlias($this->db))->fields($input,$kind,$targets);
                 try{$id = $this->db->insert('INSERT INTO entries(name,kind,targets,zone_ref,hostname) VALUES(?,?,?,?,?)', [$name, $kind, Validator::json($targets),$alias['zone_ref'],$alias['hostname']]);}
-                catch(\PDOException $e){if(($e->errorInfo[1]??0)===1062){throw new AppException('入口域名已被另一配置使用',409);}throw $e;}
+                catch(\PDOException $e){if($this->db->duplicateKey($e)){throw new AppException('入口域名已被另一配置使用',409);}throw $e;}
                 break;
             case 'origins':
                 $profile = $this->db->one('SELECT * FROM profiles WHERE id=? AND active=1 AND deleted_at IS NULL', [(int)($input['profile_id'] ?? 0)]);

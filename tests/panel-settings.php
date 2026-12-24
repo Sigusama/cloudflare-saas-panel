@@ -21,6 +21,6 @@ try{
     check($panelSettings->save(['app_url'=>'https://panel.example.test/','expected_app_url'=>'https://panel.example.test'],'test')['changed']===false,'saving the same normalized panel URL is a no-op');
     $db->run('CREATE TEMPORARY TABLE audit_logs (invalid_column INT)');
     try{try{$panelSettings->save(['app_url'=>'https://failed.example.test','expected_app_url'=>'https://panel.example.test'],'test');throw new RuntimeException('Audit failure did not occur');}catch(\PDOException){check(Config::read()['app_url']==='https://panel.example.test','audit failure restores the previous panel URL');}}
-    finally{$db->run('DROP TEMPORARY TABLE audit_logs');}
+    finally{$db->run($db->driver==='sqlite'?'DROP TABLE temp.audit_logs':'DROP TEMPORARY TABLE audit_logs');}
 }finally{Config::atomicWrite(Config::storage('config.php'),$panelOriginalBytes);if(function_exists('opcache_invalidate')){@opcache_invalidate(Config::storage('config.php'),true);}}
 check(Config::read()===$panelOriginal,'isolated panel URL tests restore the original installation configuration');

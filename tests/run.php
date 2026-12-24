@@ -28,19 +28,58 @@ try {
     rejects(fn()=>$crypto->decrypt(base64_encode($raw)),500,'ciphertext tampering rejected');
     $storage=BASE_PATH.'/work/test-storage-'.bin2hex(random_bytes(5));mkdir($storage,0700,true);putenv('PANEL_STORAGE='.$storage);
     $installer=new Installer();$installToken=$installer->token();
-    check(!in_array(false,$installer->checks(),true),'runtime requirements');
-    $dbConfig=['host'=>getenv('TEST_DB_HOST')?:'127.0.0.1','port'=>(int)(getenv('TEST_DB_PORT')?:13316),'name'=>getenv('TEST_DB_NAME')?:'cf_panel_test','user'=>getenv('TEST_DB_USER')?:'root','password'=>getenv('TEST_DB_PASSWORD')?:''];
-    if (!str_ends_with($dbConfig['name'],'_test')) { throw new RuntimeException('Use a dedicated database whose name ends with _test'); }
-    $initial=new Database($dbConfig);
-    if ((int)$initial->value('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=?',[$dbConfig['name']])>0) { throw new RuntimeException('Test database must be empty; tests never drop existing tables'); }
-    $installer->install(['install_token'=>$installToken,'username'=>'test-admin','password'=>'test-only-password-2026','app_url'=>'http://127.0.0.1:18080','db_host'=>$dbConfig['host'],'db_port'=>$dbConfig['port'],'db_name'=>$dbConfig['name'],'db_user'=>$dbConfig['user'],'db_password'=>$dbConfig['password']]);
+    $driver=getenv('TEST_DB_DRIVER')?:'mysql';
+    check(!in_array(false,$installer->checks($driver),true),'runtime requirements');
+    $input=['db_driver'=>$driver,'app_url'=>'http://127.0.0.1:18080'];
+    if ($driver==='mysql') {
+        $dbConfig=['host'=>getenv('TEST_DB_HOST')?:'127.0.0.1','port'=>(int)(getenv('TEST_DB_PORT')?:13316),'name'=>getenv('TEST_DB_NAME')?:'cf_panel_test','user'=>getenv('TEST_DB_USER')?:'root','password'=>getenv('TEST_DB_PASSWORD')?:''];
+        if (!str_ends_with($dbConfig['name'],'_test')) { throw new RuntimeException('Use a dedicated database whose name ends with _test'); }
+        $initial=new Database($dbConfig);
+        if ((int)$initial->value('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=?',[$dbConfig['name']])>0) { throw new RuntimeException('Test database must be empty; tests never drop existing tables'); }
+        foreach ($dbConfig as $field=>$value) { $input['db_'.$field]=$value; }
+    }
+    if ($driver==='sqlite') {
+        rejects(fn()=>new Database(['driver'=>'sqlite']),503,'SQLite runtime refuses to create a missing database');
+        check(!is_file(Config::storage('panel.sqlite3')),'runtime leaves a missing SQLite database absent');
+    }
+    $installer->install($input+['install_token'=>$installToken,'username'=>'test-admin','password'=>'test-only-password-2026']);
     check(Config::installed(),'installer completes with lock');
     rejects(fn()=>$installer->install([]),409,'reinstallation refused');
     $originalKey=Config::read()['key'];unlink(Config::storage('installed.lock'));$recoveryToken=$installer->token();
-    $installer->install(['install_token'=>$recoveryToken,'username'=>'must-not-replace-admin','password'=>'must-not-replace-password','app_url'=>'http://127.0.0.1:18080','db_host'=>$dbConfig['host'],'db_port'=>$dbConfig['port'],'db_name'=>$dbConfig['name'],'db_user'=>$dbConfig['user'],'db_password'=>$dbConfig['password']]);
+    $recovery=$input+['install_token'=>$recoveryToken,'username'=>'must-not-replace-admin','password'=>'must-not-replace-password'];
+    $otherDriver=$driver==='sqlite'?'mysql':'sqlite';
+    if ($installer->drivers()[$otherDriver]) {
+        rejects(fn()=>$installer->install(['db_driver'=>$otherDriver]+$recovery),409,'recovery cannot replace an existing configuration with another database engine');
+    }
+    if ($driver==='sqlite') {
+        $sqliteFile=Config::storage('panel.sqlite3');
+        rename($sqliteFile,$sqliteFile.'.saved');
+        try {
+            rejects(fn()=>$installer->install($recovery),503,'recovery refuses to recreate a missing SQLite database');
+            check(!is_file($sqliteFile)&&Config::read()['key']===$originalKey,'missing database recovery preserves the original key and leaves the database absent');
+        } finally { rename($sqliteFile.'.saved',$sqliteFile); }
+    }
+    $installer->install($recovery);
     check(Config::installed()&&Config::read()['key']===$originalKey,'interrupted installer recovers without rotating key');
     $db=new Database(Config::read()['db']);$crypto=new Crypto(Config::read()['key']);
-    $db->migrate();check((int)$db->value('SELECT COUNT(*) FROM migrations')===9,'migrations are repeatable');
+    $db->migrate();check((int)$db->value('SELECT COUNT(*) FROM migrations')===count($db->migrationFiles()),'migrations are repeatable');
+    if ($driver==='sqlite') {
+        $other=new Database(Config::read()['db']);
+        check(is_file(Config::storage('panel.sqlite3'))&&(int)$db->value('PRAGMA foreign_keys')===1,'SQLite stores data privately and enforces foreign keys');
+        check($db->acquireLock('test')&&$db->acquireLock('test')&&!$other->acquireLock('test'),'SQLite locks exclude other connections and allow re-entry');
+        $db->releaseLock('test');
+        check(!$other->acquireLock('test'),'SQLite lock remains held until final release');
+        $db->releaseLock('test');
+        check($other->acquireLock('test'),'another SQLite connection can take the released lock');
+        $other->releaseLock('test');
+        $other->run('PRAGMA busy_timeout=0');
+        $db->transaction(function () use ($other): void {
+            try { $other->transaction(fn() => null); }
+            catch (PDOException $e) { check($other->isBusy($e),'SQLite detects a competing writer before reading transactional state'); return; }
+            throw new RuntimeException('Competing SQLite writer unexpectedly acquired the transaction');
+        });
+        check($other->transaction(fn() => true),'SQLite releases the writer lock on commit');
+    }
     check(password_verify('test-only-password-2026',$db->value('SELECT password_hash FROM users LIMIT 1')),'admin password hashed');
     $saas=new FakeCloudflare('zone-saas','saas.test');$dns=new FakeCloudflare('zone-customer','customer.test');
     $clients=[];$cloud=new Cloud($db,$crypto,function(int $id)use(&$clients){return $clients[$id];});$configs=new Configuration($db,$crypto,$cloud);
@@ -229,5 +268,5 @@ try {
     require __DIR__.'/zone-accounts.php';
     require __DIR__.'/panel-settings.php';
     require __DIR__.'/zone-management.php';
-    echo "\n$passed checks passed; real MySQL, simulated Cloudflare only.\n";
+    echo "\n$passed checks passed with $driver and simulated Cloudflare.\n";
 } catch (\Throwable $e) { fwrite(STDERR,$e->getMessage()."\n".$e->getTraceAsString()."\n");exit(1); }

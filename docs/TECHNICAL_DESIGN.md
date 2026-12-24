@@ -1,6 +1,6 @@
 # 技术方案
 
-对应应用版本 `0.1.0-beta.21`。本页说明当前代码的模块职责、数据与任务设计；功能概览见 [README](../README.md)，接口约定见 [API](API.md)，实际验证范围见 [验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.22`。本页说明当前代码的模块职责、数据与任务设计。功能概览见 [README](../README.md)，接口约定见 [API](API.md)，实际验证范围见 [验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## 源码目录
 
@@ -11,10 +11,10 @@
 | `app/Services` | 配置生命周期、域名接入、DNS 操作、纳管与导入导出 |
 | `app/Jobs`、`app/Http` | Worker 状态推进、路由与请求处理 |
 | `bin/console.php` | 安装口令、迁移、Worker 与环境检查 |
-| `database/migrations` | 编号 SQL 迁移，升级按序应用 |
+| `database/migrations`、`database/sqlite` | MySQL 与 SQLite 的编号 SQL 迁移，升级按序应用 |
 | `public`、`resources/views` | 唯一 Web 根目录、静态资源与 PHP 模板 |
-| `docker`、`compose.yaml` | Web / MySQL / Worker 部署配置 |
-| `tests` | MySQL 集成、HTTP、账号筛选与模拟 Cloudflare 检查 |
+| `docker`、`compose.yaml`、`compose.sqlite.yaml` | Web / Worker 与 MySQL 或 SQLite 的部署配置 |
+| `tests` | MySQL / SQLite 集成、HTTP、账号筛选与模拟 Cloudflare 检查 |
 | `scripts/package.ps1` | 白名单源码打包与摘要 |
 | `storage` | 私有持久配置、密钥与日志，内容不提交 |
 | `work`、`release` | 本地工具、测试数据与源码包，不进入 Git |
@@ -192,7 +192,9 @@ precheck → hostname → verification → waiting → routing → diagnose → 
 
 Cloudflare 官方明确 O2O 不支持所有权预验证，证书验证仍是另一项能力。[所有权预验证说明](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/domain-support/hostname-validation/pre-validation/)
 
-Worker 每次推进一个可持久化步骤。相同域名保持串行，外部调用前写变更意图，调用后写结果；重启时查询远端并对账。使用 MySQL 互斥锁保证首版多个 Worker 不重复执行；请求端只调度，不直接运行步骤。
+Worker 每次推进一个可持久化步骤。相同域名保持串行，外部调用前写变更意图，调用后写结果；重启时查询远端并对账。多个 Worker 通过互斥锁避免重复执行。MySQL 使用数据库命名锁，SQLite 使用私有数据目录中的文件锁，Web 和 Worker 共用同一个本地目录。
+
+SQLite 写事务以 `BEGIN IMMEDIATE` 开始，保证先读取再写入的状态检查与更新在同一写锁下完成，嵌套事务继续使用保存点。两种数据库共用服务逻辑，`SqliteDialect` 转换固定 SQL 中的日期、JSON 和 upsert 语法。
 
 DomainChange 独立处理已接入域名变更：保存 DNS / 远端回源基线，应用回源和入口，验证新配置，最后提交快照及版本。检查失败转入恢复阶段，只恢复该变更 job_id 对应的 DNS 与回源；外部修改导致无法安全恢复时显示 rollback_failed。
 
@@ -232,11 +234,11 @@ DomainChange 独立处理已接入域名变更：保存 DNS / 远端回源基线
 
 ## 11. 交付验证
 
-按安装、API 权限、DNS 冲突、幂等、状态恢复、TXT 归属清理与回滚编写可执行测试。使用真实 MySQL 测试迁移和事务；Cloudflare 请求使用可注入测试替身。没有授权测试账号时只报告模拟集成结果，不声称真实域名接入已完成。
+按安装、API 权限、DNS 冲突、幂等、状态恢复、TXT 归属清理与回滚编写可执行测试。迁移与事务使用 MySQL 和 SQLite 实测，Cloudflare 请求使用可注入测试替身。
 
-Docker 需要在具备 Docker Engine 的环境验证 `docker compose config`、构建、空库安装、容器重启和持久化。当前机器缺失的运行条件须列入开发进度，不能用文件存在代替运行验证。
+Docker 需要在具备 Docker Engine 的环境验证 `docker compose config`、构建、空库安装、容器重启和持久化。
 
-容器启动前自动迁移，Web 与 Worker 均有健康检查。CI 调用 tests/docker-smoke.sh，在独立项目中验证安装、API、重启持久化与 MySQL 集成，清理范围限定在测试项目。
+容器启动前自动迁移，Web 与 Worker 均有健康检查。CI 调用 `tests/docker-smoke.sh`，分别用 MySQL 和 SQLite 验证安装、公开 API、重启和容器重建。
 
 ## 12. 多语言与镜像交付
 

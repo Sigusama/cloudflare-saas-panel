@@ -33,10 +33,11 @@ try {
     check(count($dictionary)>1000,'English catalog includes interface, errors and task messages');
     foreach($dictionary as $source=>$translation){preg_match_all('/\{\d+\}/',$source,$a);preg_match_all('/\{\d+\}/',$translation,$b);sort($a[0]);sort($b[0]);if($a[0]!==$b[0]||$translation===''||preg_match('/\p{Han}/u',$translation)){throw new RuntimeException('Invalid translation: '.$source);}}
     check(true,'English catalog preserves placeholders and contains complete English values');
-    $_COOKIE['panel_locale']='en';$_SESSION['csrf']=str_repeat('a',32);$checks=['storage 可写'=>true];$defaults=['db_host'=>'db','db_port'=>3306,'db_name'=>'panel','db_user'=>'panel'];
+    $_COOKIE['panel_locale']='en';$_SESSION['csrf']=str_repeat('a',32);$checks=['storage 可写'=>true];$defaults=['db_driver'=>'mysql','db_host'=>'db','db_port'=>3306,'db_name'=>'panel','db_user'=>'panel'];$drivers=['mysql'=>true,'sqlite'=>true];
     ob_start();require BASE_PATH.'/resources/views/install.php';$installMarkup=ob_get_clean();
     check(str_contains($installMarkup,'<html lang="en">')&&str_contains($installMarkup,'Install the panel'),'installer renders English before installation');
     check(substr_count($installMarkup,'<input ')===9&&!str_contains($installMarkup,'&lt;input'),'installer preserves actual form fields during translation');
+    check(str_contains($installMarkup,'Database engine')&&str_contains($installMarkup,'value="sqlite"'),'installer offers a translated SQLite option');
     check(str_contains($installMarkup,'id="locale-data" hidden>')&&str_contains($installMarkup,'&quot;'),'locale payload is escaped inert HTML instead of inline script');
     $_COOKIE['panel_locale']='zh-CN';
     check(I18n::text('域名管理')==='域名管理','Chinese source labels remain available after switching back');

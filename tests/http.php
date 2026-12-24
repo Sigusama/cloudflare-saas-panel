@@ -32,8 +32,15 @@ function csrfHttp(string $text):string { if(!preg_match('/name="csrf-token" cont
 try {
     if (!preg_match('#^http://127\.0\.0\.1:\d+$#D',$base)) { throw new RuntimeException('HTTP smoke tests require a local isolated preview'); }
     if (getenv('TEST_HTTP_ISOLATED')!=='1') { throw new RuntimeException('Set TEST_HTTP_ISOLATED=1 only for a dedicated disposable HTTP test installation'); }
-    $targetDb=Config::installed()?Config::read()['db']['name']:(getenv('TEST_INSTALL_DB_NAME')?:'cf_panel_preview');
-    if (!preg_match('/_(?:test|preview)$/D',$targetDb)) { throw new RuntimeException('HTTP test database must end in _test or _preview'); }
+    $dbConfig=Config::installed()?Config::read()['db']:[];
+    $driver=getenv('TEST_INSTALL_DB_DRIVER')?:'mysql';
+    if ($dbConfig&&($dbConfig['driver']??'mysql')!==$driver) { throw new RuntimeException('Unexpected installed database type'); }
+    if ($driver==='sqlite') {
+        if ($testWork!==Config::storage('test-http')) { throw new RuntimeException('SQLite HTTP tests require a dedicated test-http directory under isolated storage'); }
+    } else {
+        $targetDb=$dbConfig['name']??(getenv('TEST_INSTALL_DB_NAME')?:'cf_panel_preview');
+        if (!preg_match('/_(?:test|preview)$/D',$targetDb)) { throw new RuntimeException('HTTP test database must end in _test or _preview'); }
+    }
     if (Config::installed()&&Validator::panelUrl(Config::read()['app_url'])!==Validator::panelUrl($base)) { throw new RuntimeException('HTTP target must match this isolated storage installation URL'); }
     $health=requestHttp('/health');expectHttp($health['status']===200,'health endpoint responds');
     $englishPage=requestHttp('/login','GET',null,['Accept-Language: en-US'],false);
@@ -49,7 +56,12 @@ try {
         $token=(new Installer())->token();$install=requestHttp('/install');$csrf=csrfHttp($install['text']);
         expectHttp(str_contains($install['text'],'安装自动接入面板'),'installer page rendered');
         $password=bin2hex(random_bytes(16));
-        $data=['install_token'=>$token,'app_url'=>$base,'db_host'=>getenv('TEST_INSTALL_DB_HOST')?:'127.0.0.1','db_port'=>(int)(getenv('TEST_INSTALL_DB_PORT')?:13316),'db_name'=>getenv('TEST_INSTALL_DB_NAME')?:'cf_panel_preview','db_user'=>getenv('TEST_INSTALL_DB_USER')?:'root','db_password'=>getenv('TEST_INSTALL_DB_PASSWORD')?:'','username'=>'preview-admin','password'=>$password];
+        $data=['install_token'=>$token,'app_url'=>$base,'db_driver'=>$driver,'username'=>'preview-admin','password'=>$password];
+        if ($driver==='sqlite') {
+            expectHttp((bool)preg_match('/value="sqlite"\s+selected/', $install['text'])&&str_contains($install['text'],'data-mysql-fields hidden disabled'),'SQLite Docker installer preselects SQLite and hides connection settings');
+        } else {
+            $data+=['db_host'=>getenv('TEST_INSTALL_DB_HOST')?:'127.0.0.1','db_port'=>(int)(getenv('TEST_INSTALL_DB_PORT')?:13316),'db_name'=>getenv('TEST_INSTALL_DB_NAME')?:'cf_panel_preview','db_user'=>getenv('TEST_INSTALL_DB_USER')?:'root','db_password'=>getenv('TEST_INSTALL_DB_PASSWORD')?:''];
+        }
         $installed=requestHttp('/install','POST',$data,['X-CSRF-Token: '.$csrf]);
         expectHttp($installed['status']===200&&($installed['json']['data']['redirect']??'')==='/login','HTTP Web installer initializes empty database');
         file_put_contents($loginFile,json_encode(['username'=>'preview-admin','password'=>$password]));
@@ -84,6 +96,9 @@ try {
     expectHttp(requestHttp('/api/v1/domains','POST',['hostnames'=>['test.example.com']],$auth,false)['status']===403,'API read-only scope restricts mutations');
     expectHttp(requestHttp('/api/admin/tokens','GET',null,$auth,false)['status']===403,'API key cannot administer other keys');
     expectHttp(requestHttp('/storage/config.php','GET',null,[],false)['status']===404,'private config not downloadable');
+    if ($driver==='sqlite') {
+        expectHttp(requestHttp('/storage/panel.sqlite3','GET',null,[],false)['status']===404,'SQLite database not downloadable');
+    }
     requestHttp('/api/admin/tokens/'.$id.'/revoke','POST',[],['X-CSRF-Token: '.$csrf]);
     expectHttp(requestHttp('/api/v1/domains','GET',null,$auth,false)['status']===401,'revoked API key fails at HTTP boundary');
     $writeKeyResult=requestHttp('/api/admin/tokens','POST',['name'=>'HTTP lifecycle test','scopes'=>['config:read','domains:read','domains:write','logs:read']],['X-CSRF-Token: '.$csrf]);

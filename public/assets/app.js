@@ -30,6 +30,19 @@ async function busy(button, operation) {
     try { return await operation(); } catch (error) { toast(error.message, true); }
     finally { if (button) button.disabled = false; }
 }
+const installDriver = $('form[data-auth="/install"] select[name="db_driver"]');
+if (installDriver) {
+    const mysqlFields = $('[data-mysql-fields]');
+    const sqliteHint = $('[data-sqlite-hint]');
+    const updateDatabaseFields = () => {
+        const sqlite = installDriver.value === 'sqlite';
+        mysqlFields.hidden = sqlite;
+        mysqlFields.disabled = sqlite;
+        sqliteHint.hidden = !sqlite;
+    };
+    installDriver.addEventListener('change', updateDatabaseFields);
+    updateDatabaseFields();
+}
 $$('form[data-auth]').forEach(form => form.addEventListener('submit', event => {
     event.preventDefault(); busy($('button[type="submit"],button.primary', form), async () => {
         const result = await api(form.dataset.auth, 'POST', fields(form)); window.location.assign(result.redirect);

@@ -2,14 +2,14 @@
 
 本文随实现同步维护。当前实际验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。
 
-## Docker Compose
+## Docker Compose 与 MySQL
 
 准备能够运行 Linux amd64 容器的 Docker Engine 与 Compose 2.20+。默认拉取公开 GHCR 镜像，无需登录、克隆源码或在服务器构建：
 
 ```sh
 mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.21/compose.yaml
-curl -fsSL https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.21/.env.example -o .env
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.22/compose.yaml
+curl -fsSL https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.22/.env.example -o .env
 ```
 
 填写 `.env` 中两个不同的强随机数据库密码后执行：
@@ -31,17 +31,70 @@ Web 启动日志显示首次安装口令。访问 `http://localhost:8080/install
 
 Web、MySQL 和 Worker 均提供健康检查。Web 等待数据库健康，Worker 等待 Web 健康；尚未安装时 Worker 处于等待状态，安装完成后执行任务。不要把“健康且等待安装”误认为已经创建管理员。
 
-环境参数：`PANEL_IMAGE` 固定 Web / Worker 镜像（默认 `ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.21`，也可固定 `@sha256:...`），`PANEL_PORT` 为 Web 端口，`MYSQL_DATABASE` / `MYSQL_USER` / `MYSQL_PASSWORD` 为应用数据库，`MYSQL_ROOT_PASSWORD` 为独立管理员密码，`API_RATE_LIMIT` 为每个 API Key 每分钟请求限制。MySQL 不默认公开端口。
+环境参数：`PANEL_IMAGE` 固定 Web / Worker 镜像（默认 `ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.22`，也可固定 `@sha256:...`），`PANEL_PORT` 为 Web 端口，`MYSQL_DATABASE` / `MYSQL_USER` / `MYSQL_PASSWORD` 为应用数据库，`MYSQL_ROOT_PASSWORD` 为独立管理员密码，`API_RATE_LIMIT` 为每个 API Key 每分钟请求限制。MySQL 不默认公开端口。
+
+## Docker Compose 与 SQLite
+
+单机新安装可直接拉取与 MySQL 部署相同的公开镜像。
+
+```sh
+mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.22/compose.sqlite.yaml
+docker compose -f compose.sqlite.yaml pull
+docker compose -f compose.sqlite.yaml up -d --wait
+docker compose -f compose.sqlite.yaml logs web
+```
+
+打开 `http://localhost:8080/install`。安装向导已选中 SQLite，填写一次性口令、面板地址和管理员信息即可。两个容器在同一台主机上运行，通过本地文件系统共用 `./data`。需要自定义路径时，可在 `.env` 设置 `PANEL_DATA_DIR=/var/lib/cloudflare-saas-panel`，指向源码目录之外的专用本地目录。用 `PANEL_PORT` 调整端口，或用 `PANEL_SQLITE_IMAGE` 指定 Web 和 Worker 的镜像名。
+
+<a id="sqlite-backup"></a>
+
+### SQLite 备份、升级与恢复
+
+`panel.sqlite3` 保存管理员、加密凭据、接入配置、任务和日志。`config.php` 保存解密凭据所需的应用密钥及面板地址，`installed.lock` 标识安装已完成。升级时保留整个数据目录。首次部署用到的 `PANEL_DATA_DIR` 应指向面板专用目录，容器会调整其中的文件属主。
+
+在原部署目录操作。以下示例从正在运行的 Web 容器读取实际挂载路径，适用于默认目录和自定义路径。请使用有权读取数据目录的账号。
+
+```sh
+set -eu
+web_id=$(docker compose -f compose.sqlite.yaml ps -q web)
+data_dir=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/www/panel/storage"}}{{.Source}}{{end}}{{end}}' "$web_id")
+test -n "$data_dir"
+test -s "$data_dir/panel.sqlite3"
+test -s "$data_dir/config.php"
+test -f "$data_dir/installed.lock"
+umask 077
+backup=$(mktemp -d ../panel-backup.XXXXXX)
+echo "$backup"
+cp compose.sqlite.yaml "$backup/"
+if [ -f .env ]; then cp .env "$backup/"; fi
+docker compose -f compose.sqlite.yaml stop worker web
+tar -C "$data_dir" -czf "$backup/storage.tar.gz" .
+tar -tzf "$backup/storage.tar.gz" >/dev/null
+```
+
+在原目录的 `.env` 中新增或更新 `PANEL_SQLITE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.22`。以后升级时改为目标标签，保留原挂载路径和端口。使用本地构建版的 SQLite 安装也可通过设置这个变量切到发布镜像。
+
+```sh
+docker compose -f compose.sqlite.yaml pull
+docker compose -f compose.sqlite.yaml up -d --wait
+docker compose -f compose.sqlite.yaml ps
+docker compose -f compose.sqlite.yaml exec -T web php bin/console.php version
+```
+
+用原账号登录并检查域名及任务。若重新出现安装页，先检查挂载路径。恢复备份时停止两个服务，将 `storage.tar.gz` 解压到空的专用目录，恢复配套的 Compose 文件和 `.env`，将 `PANEL_DATA_DIR` 指向该目录，使用备份对应的镜像版本启动。已有 MySQL 部署请沿用原数据库和卷。切换 Compose 文件不会将 MySQL 数据转入 SQLite。
 
 ## 镜像与源码构建
 
-镜像发布到 [Sigusama 的 GHCR](https://github.com/Sigusama/cloudflare-saas-panel/pkgs/container/cloudflare-saas-panel)，公开版本可匿名拉取，不需要 Docker Hub 账号。仅包含公开源码及运行环境；数据库和私有 storage 在自己的卷内，不打入镜像。源码仓库公开与包可见性分别管理。
+镜像发布到 [Sigusama 的 GHCR](https://github.com/Sigusama/cloudflare-saas-panel/pkgs/container/cloudflare-saas-panel)，公开版本可匿名拉取。数据库和私有配置保存在 Docker 卷或宿主机挂载目录内。
 
 需要修改源码时，克隆项目，在 `.env` 中设 `PANEL_IMAGE=cf-saas-panel:local`，显式加载构建配置：
 
 ```sh
 docker compose -f compose.yaml -f compose.build.yaml up -d --build --wait
 ```
+
+构建 SQLite 本地版时，先在 `.env` 中设置 `PANEL_SQLITE_IMAGE=cf-saas-panel:sqlite-local`，再执行 `docker compose -f compose.sqlite.yaml -f compose.build.yaml up -d --build --wait`。
 
 源码及 AGPLv3 许可随版本提供，运行版本的源码入口在页脚。当前发行镜像为 Linux amd64，其他架构尚未验收。
 
@@ -53,22 +106,22 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build --wait
 
 beta.20 起，在「系统设置 → 面板访问地址」可修改完整 URL，例如 `https://panel.example.com` 或 `http://192.168.1.10:8080`。先将新域名解析、反向代理 / Web 站点与 HTTPS 配好，再保存。保存保留当前页面，可点击「打开填写的地址」自行验证；换域名后使用原管理员账号重新登录。
 
-该设置保存到私有 storage 配置，Docker 的 panel_storage 卷会保留修改。不会轮换应用密钥、修改数据库连接或重新安装。CF 业务解析与 SaaS 回源使用各自的管理页面。公开 beta.20 镜像已包含此功能，更新镜像时保留原数据库和 panel_storage 卷。
+该设置保存在私有目录的 `config.php`。MySQL 部署通过 `panel_storage` 卷保留修改，SQLite 部署通过宿主机数据目录保留修改。CF 业务解析与 SaaS 回源使用各自的管理页面。
 
 ## 界面语言
 
 安装页、登录页及控制台右上角提供简体中文和 English。首次按浏览器 `Accept-Language` 选择支持的语言，否则默认中文；主动选择通过 `panel_locale` Cookie 保存一年。切换会刷新页面，请先保存正在编辑的表单。不会修改数据库配置或 Cloudflare 解析。
 
-## 普通 PHP / MySQL 环境
+## 普通 PHP 环境
 
-需要 PHP 8.3+，扩展 PDO、pdo_mysql、curl、openssl、mbstring、intl，及 MySQL 8.0+。Web 根目录设为 `public/`，允许 PHP 用户写入 storage。
+需要 PHP 8.3+，扩展 PDO、curl、openssl、mbstring、intl。选择 MySQL 需 `pdo_mysql` 与 MySQL 8.0+，选择 SQLite 需 `pdo_sqlite` 与 SQLite 3.38+。Web 根目录设为 `public/`，允许 PHP 用户写入私有 `storage`；可用 `PANEL_STORAGE` 指定同一主机上 Web 和 Worker 共用的私有目录。
 
 ```sh
 php bin/console.php install:token
 php -S 127.0.0.1:8080 -t public public/router.php
 ```
 
-访问 `/install`，用已有数据库和一次性口令完成安装。PHP 内置服务器只供本地开发；生产环境使用 Apache / Nginx 与相应 PHP 配置。
+访问 `/install`，选择数据库并用一次性口令完成安装。SQLite 会自动创建 `storage/panel.sqlite3`，MySQL 需事先创建空库。PHP 内置服务器只供本地开发；生产环境使用 Apache / Nginx 与相应 PHP 配置。
 
 PHP cURL 必须能验证 Cloudflare 的 HTTPS 证书。Windows 独立 PHP 如出现 cURL 60 / unable to get local issuer certificate，从 [curl 官方 CA 页面](https://curl.se/docs/caextract.html)下载证书包并核对官方 SHA-256，在实际加载的 php.ini 中配置 `curl.cainfo="D:/php/cacert.pem"`，必要时同时设置 `openssl.cafile`，再重启 Web / Worker。路径必须是实际证书文件的绝对路径，见 [PHP curl.cainfo 说明](https://www.php.net/manual/en/curl.configuration.php)。不要通过关闭 TLS 校验解决连接问题。
 
@@ -84,7 +137,7 @@ php bin/console.php worker
 
 ## 备份与升级
 
-当前版本 `0.1.0-beta.21`（源码与公开 GHCR 镜像一致）。页面页脚、/health 与 CLI version 可查询版本。升级前备份 MySQL 和私有配置，再运行 migrate；beta.16 至 beta.21 均没有新增数据库迁移，最新为 009_dns_operations.sql（beta.15 原有 DNS 修改任务）。从 beta.13 或更早升级会先应用 008，beta.12 或更早会先应用 007；更旧版本按编号继续补齐。升级不自动转换或改写 DNS。Docker Web 启动时自动迁移。不要重装或更换应用密钥；早于 beta.7 的会话升级需要重新登录。CSS / JS 带版本参数，部署时同时替换模板与静态资源。
+页面页脚、`/health` 与 CLI version 可查询版本。已有 MySQL 安装升级前备份数据库和私有配置，再运行 migrate；beta.16 至 beta.22 的 MySQL 最新迁移仍为 `009_dns_operations.sql`。从 beta.13 或更早升级会先应用 008，beta.12 或更早会先应用 007；更旧版本按编号继续补齐。Docker Web 启动时自动迁移。保留原安装锁和应用密钥；早于 beta.7 的会话升级需要重新登录。CSS / JS 带版本参数，部署时同时替换模板与静态资源。
 
 原有 DNS 的编辑、删除和模式切换采用「预览 → 确认提交 → 后台执行」。确认前不改解析，确认后需要 Worker 运行，Docker Compose 已包含该服务；普通安装需保持 `php bin/console.php worker` 运行。看见 queued / waiting 仅表示未完成，任务详情可查看原值、目标、冲突和重试。只读同步、页面轮询和演示 Worker 不会自动执行未提交的方案。
 
@@ -94,11 +147,12 @@ php bin/console.php worker
 
 同时备份数据库及 storage 中的应用配置和密钥，不上传公开仓库。丢失加密密钥会导致云端凭据无法解密。升级前备份，使用迁移命令更新数据库，保留安装锁和管理员。
 
-Docker 升级：先备份数据库和 storage，将 `.env` 的 `PANEL_IMAGE` 更新为 `ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.21`，检查对应版本 Compose 变更后执行：
+MySQL Docker 升级：先备份数据库和 storage，将 `.env` 的 `PANEL_IMAGE` 更新为 `ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.22`，检查对应版本 Compose 变更后执行：
 
 ```sh
 docker compose pull
 docker compose up -d --wait
+docker compose ps
 docker compose logs --tail=100 web worker
 ```
 
@@ -110,11 +164,12 @@ Web 容器在已安装状态下会先运行数据库迁移，再启动 Apache；
 
 ```sh
 sh tests/docker-smoke.sh
+PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh
 ```
 
-需要 Linux Docker 主机及 curl。脚本创建独立测试 Compose 项目与随机 Web 端口，验证构建、主机映射端口、空库 Web 安装、公开 API、服务重启及全部容器替换后的数据库 / 应用配置持久化、Worker 健康及 MySQL 集成测试。结束时只清理该测试项目的容器与卷，不要用生产 Compose 项目替代该隔离测试。仓库的 GitHub Actions 运行同一脚本，并支持手动触发。版本标签 `v<VERSION>` 或手动运行在源码验收成功后发布 GHCR 镜像，再用该镜像运行同一套安装验收；普通 main / PR 仅测试。发布任务仅对本仓库授予 `packages:write`。
+需要 Linux Docker 主机及 curl。脚本在隔离 Compose 项目中使用随机 Web 端口，验证构建、安装、公开 API、Worker 健康、重启和容器重建，并执行所选数据库的集成测试。GitHub Actions 对两种数据库运行相同检查。版本标签 `v<VERSION>` 或手动触发的发布任务还会用发布的 GHCR 镜像重复验收。
 
-测试实际镜像可使用 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.21 sh tests/docker-smoke.sh`，该模式只拉取镜像，不加载构建覆盖配置。
+测试实际镜像可使用 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.22 sh tests/docker-smoke.sh`，该模式只拉取镜像，不加载构建覆盖配置。
 
 HTTP 测试显式启用 `TEST_HTTP_ISOLATED=1` 并在生成模拟任务前写入私有 `preview_mode=1`，禁止测试 Worker 使用模拟 Token 调用真实 Cloudflare；Worker 仍更新心跳，演示心跳不获取域名操作锁。这只用于测试库，正常安装不设置该值。脚本完成重启与心跳检查后停止该测试 Worker，再运行自己驱动的模拟云端集成测试；使用同一 MySQL 的集成 / HTTP 套件应顺序执行，避免操作锁竞争。
 

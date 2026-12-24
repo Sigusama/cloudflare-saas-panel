@@ -79,7 +79,7 @@ final class DnsOperations
     {
         $op=$this->db->one("SELECT * FROM dns_operations WHERE status IN ('queued','waiting','waiting_domain') AND run_at<=UTC_TIMESTAMP() ORDER BY (status='queued') DESC,run_at,id LIMIT 1");
         if(!$op){return false;}
-        $lock='cf_panel_dns_'.$op['zone_ref'];if(!(int)$this->db->value('SELECT GET_LOCK(?,0)',[$lock])){return false;}
+        $lock='cf_panel_dns_'.$op['zone_ref'];if(!$this->db->acquireLock($lock)){return false;}
         try{
             $zone=(new ZoneRecords($this->db))->zone((int)$op['zone_ref'],true);$options=json_decode($op['options_json'],true);$before=json_decode($op['before_json'],true);$after=$op['after_json']===null?null:json_decode($op['after_json'],true);
             if($op['action']==='preferred'){return $this->preferred($op,$zone,$options,$before);}
@@ -96,11 +96,12 @@ final class DnsOperations
             }
             $this->complete($op,$result);return true;
         }catch(\Throwable $e){
+            if($this->db->isBusy($e)){throw $e;}
             $attempt=(int)$op['attempts']+1;$retry=$e instanceof AppException&&$e->status>=500&&$attempt<=8;$message=$e instanceof AppException?$e->getMessage():'DNS 执行异常，请查看服务器日志';
             if(!$e instanceof AppException){error_log('DNS operation '.$op['id'].' '.get_class($e).' '.$e->getMessage());}
             $this->db->run('UPDATE dns_operations SET status=?,attempts=?,last_error=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?',[$retry?'waiting':($e instanceof AppException&&$e->status<500?'needs_attention':'failed'),$attempt,$message,max(min(300,10*2**min($attempt,5)),$e instanceof AppException?($e->retryAfter??0):0),$op['id']]);
             (new Audit($this->db))->write('worker','dns.error','DNS 任务 #'.$op['id'].'：'.$message);return true;
-        }finally{$this->db->value('SELECT RELEASE_LOCK(?)',[$lock]);}
+        }finally{$this->db->releaseLock($lock);}
     }
     private function matchesChanges(array $record,array $changes):bool
     {

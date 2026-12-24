@@ -90,7 +90,7 @@ final class DomainService
                 $items[] = ['hostname'=>(string)$raw,'error'=>$e->getMessage()];
             } catch (\PDOException $e) {
                 if (in_array($e->errorInfo[1]??0,[1205,1213],true)) { throw new AppException('并发请求发生锁冲突，请使用相同幂等键稍后重试',503,'concurrent_request'); }
-                if (($e->errorInfo[1]??0)!==1062) { throw $e; }
+                if (!$this->db->duplicateKey($e)) { throw $e; }
                 $this->db->pdo->exec('ROLLBACK TO SAVEPOINT '.$savepoint);$this->db->pdo->exec('RELEASE SAVEPOINT '.$savepoint);
                 $existing=$this->db->one('SELECT * FROM domains WHERE hostname=? FOR UPDATE',[$hostname]);
                 $same=$existing&&!(bool)$existing['deleted_at'];

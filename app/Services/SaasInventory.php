@@ -41,7 +41,7 @@ final class SaasInventory
     }
     public function step(int $id,string $actor):array
     {
-        $lock='cf_panel_inventory_'.$id;if(!(int)$this->db->value('SELECT GET_LOCK(?,0)',[$lock])){throw new AppException('该批次正在读取，请稍后继续',409);}
+        $lock='cf_panel_inventory_'.$id;if(!$this->db->acquireLock($lock)){throw new AppException('该批次正在读取，请稍后继续',409);}
         try{
             $run=$this->db->one('SELECT * FROM discovery_runs WHERE id=?',[$id]);if(!$run){throw new AppException('读取批次不存在',404);}$this->assertMode($run);
             if($run['state']==='completed'){return $this->status($id);}$cursor=json_decode($run['cursor_json'],true);
@@ -84,7 +84,7 @@ final class SaasInventory
                 }
             }
             $this->db->run('UPDATE discovery_runs SET cursor_json=?,steps=steps+1 WHERE id=?',[Validator::json($cursor),$id]);return $this->status($id);
-        }finally{$this->db->value('SELECT RELEASE_LOCK(?)',[$lock]);}
+        }finally{$this->db->releaseLock($lock);}
     }
     private function next(array $cursor):array
     {

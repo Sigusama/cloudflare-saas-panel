@@ -14,7 +14,12 @@ try {
         if (Config::installed()) { echo "站点已安装，安装入口已锁定。\n";exit(0); }
         echo '一次性安装口令：'.(new Installer())->token()."\n请访问 /install 完成初始化。\n";exit(0);
     }
-    if ($command==='check') { foreach ((new Installer())->checks() as $name=>$ok) { echo ($ok?'OK ':'FAIL ').$name."\n"; }exit(0); }
+    if ($command==='check') {
+        $installer=new Installer();
+        $driver=Config::installed()?(Config::read()['db']['driver']??'mysql'):$installer->defaultDriver();
+        foreach ($installer->checks($driver) as $name=>$ok) { echo ($ok?'OK ':'FAIL ').$name."\n"; }
+        exit(0);
+    }
     if ($command==='health:worker') {
         if (!Config::installed()) { echo "等待安装。\n";exit(0); }
         $db=new Database(Config::read()['db']);$heartbeat=$db->value("SELECT value FROM settings WHERE name='worker_heartbeat'");
@@ -25,7 +30,14 @@ try {
         do {
             if (!Config::installed()) { if ($once) { break; }sleep(3);continue; }
             $config=Config::read();$db=new Database($config['db']);$worker=new Worker($db,new Cloud($db,new Crypto($config['key'])));
-            do { $worked=$worker->once();if (!$once) { sleep($worked?1:3); } } while (!$once);
+            do {
+                try { $worked=$worker->once(); }
+                catch (\PDOException $e) {
+                    if (!$db->isBusy($e)||$once) { throw $e; }
+                    $worked=false;
+                }
+                if (!$once) { sleep($worked?1:3); }
+            } while (!$once);
         } while (!$once);
         exit(0);
     }
