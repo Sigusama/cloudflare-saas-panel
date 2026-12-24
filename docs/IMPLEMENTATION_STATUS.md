@@ -1,6 +1,12 @@
 # 验证状态与后续规划
 
-当前应用版本为 `0.1.0-beta.24`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+当前应用版本为 `0.1.0-beta.25`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+## beta.25 优选接入与证书重试
+
+- 使用模拟 Cloudflare 客户端验证 CNAME 关云和开云切换优选、直接接入、自定义回源前缀与导入导出。覆盖申请被拒后的恢复、重试时记录 ID 变化，以及检测到外部修改后停止覆盖。
+- 验证已有 SaaS 证书过期及 TXT 超时后的重试、替换证书已生效时跳过刷新、临时 TXT 归属和响应丢失后的清理。未在真实业务域名上执行这些写操作。
+- 使用隔离浏览器检查中英文桌面与手机宽度的表单、预览和提交反馈。源码与镜像的双数据库及公开 API 验收结果见 [beta.25 预发布](https://github.com/Sigusama/cloudflare-saas-panel/releases/tag/v0.1.0-beta.25) 和 [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions)。
 
 ## beta.24 已有 SaaS 域名全选
 

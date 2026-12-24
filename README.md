@@ -19,7 +19,7 @@
 基于 PHP 的 Cloudflare for SaaS 域名自动接入面板。集中管理自定义主机名、DNS 解析、TXT 验证、访问入口和回源配置。新安装可选择 MySQL 或 SQLite。
 
 > [!IMPORTANT]
-> **[0.1.0-beta.24](https://github.com/Sigusama/cloudflare-saas-panel/releases/tag/v0.1.0-beta.24)** 支持在已有 SaaS 域名列表全选本页，在纳管前批量勾选优选确认项。运行 `php bin/console.php version` 可查看已安装版本。
+> **[0.1.0-beta.25](https://github.com/Sigusama/cloudflare-saas-panel/releases/tag/v0.1.0-beta.25)** 修复 CNAME 切换优选时的冲突，支持直接接入优选、自定义回源前缀，并在导入已有 SaaS 时自动重试证书过期或 TXT 验证超时的记录。运行 `php bin/console.php version` 可查看已安装版本。
 
 <a id="preview"></a>
 
@@ -109,11 +109,11 @@ DNSPod 和其他 DNS 服务商属于后续规划；首版只实现 Cloudflare DN
 
 ## 快速部署
 
-使用支持 Linux amd64 容器的 Docker 和 Compose 2.20.0+。已有安装请先看[升级说明](#upgrade)。新安装只需下载 [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.24/compose.yaml)，再选下面一种数据库启动。首次运行会拉取公开的 GHCR 镜像并生成 `.env`，已有文件会保留。
+使用支持 Linux amd64 容器的 Docker 和 Compose 2.20.0+。已有安装请先看[升级说明](#upgrade)。新安装只需下载 [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.25/compose.yaml)，再选下面一种数据库启动。首次运行会拉取公开的 GHCR 镜像并生成 `.env`，已有文件会保留。
 
 ```sh
 mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.24/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.25/compose.yaml
 ```
 
 ### SQLite（默认）
@@ -148,7 +148,7 @@ docker compose logs web
 - **SQLite** 先停止 Web 和 Worker，备份整个 `./data` 或自定义的 `PANEL_DATA_DIR`。[备份与恢复](docs/DEPLOYMENT.md#sqlite-backup)
 - **MySQL** 备份 `mysql_data` 中的数据库及 `panel_storage` 中的私有配置，保留原密码。请勿执行 `docker compose down -v`。
 
-在现有 `.env` 中设置 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.24`，然后执行以下命令。
+在现有 `.env` 中设置 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.25`，然后执行以下命令。
 
 ```sh
 docker compose pull
@@ -225,7 +225,11 @@ API Token 需具备 Zone Read、DNS Edit，SaaS 账号另需 SSL and Certificate
 
 回源 IP 和手动 CNAME 都由面板在 SaaS Zone 创建独立橙云别名，绑定到该条业务记录；修改不会改动其他记录的源站。关云 / 开小黄云则直接写回源 IP 或 CNAME，不调用 SaaS 接入流程。
 
-标准 SaaS CNAME 用于新建接入。已经正常运行的 SaaS 与优选配置可按现状纳管，不要求补建标准橙云 CNAME，不切换原有解析。公共优选域名和自定义 IP 需验证实际兼容性；配置记录成功不等于业务访问成功。多回源选择表示每个域名选择一个配置，不包含自动负载均衡。
+新建记录时直接选「优选」，填写源站 IP 或 CNAME，再选优选目标。可在「回源前缀」填 `web01`，例如生成 `web01.example.com`，也可点「生成」或留空。后缀取自 SaaS 站点。批量切换会为各记录分别确定回源名称。
+
+如果没有专用标准 CNAME，面板核对已生效的默认回源后，可用它进行接入验证。已有正常运行的 SaaS 仍可按现状纳管，保留原解析。公共优选域名和自定义 IP 需验证实际兼容性。
+
+从关云或开小黄云切到优选时，无需手动删除原 CNAME。预览不会修改 DNS。确认后，如果申请 SaaS 主机名需要替换冲突的 CNAME，后台会先保存并移除这条记录，申请后立即写入验证解析。期间可能短暂中断。申请失败会尝试恢复原记录，发现外部改动时停止覆盖并记录原因。
 
 例如填写 `aaa.aaa.com → 源站 IP`，客户 DNS 实际为 `aaa.aaa.com CNAME cn.aaa.com`，入口再指向所选优选域名或 IP 组，面板在 SaaS Zone 创建独立的橙云回源记录并绑定该源站 IP。使用独立回源前，核对源站 TLS / SNI 的配置条件，见[部署说明](docs/DEPLOYMENT.md)。
 
@@ -249,7 +253,8 @@ API Token 需具备 Zone Read、DNS Edit，SaaS 账号另需 SSL and Certificate
 3. 点击「全选本页」勾选本页可纳管的域名，自动跳过已纳管和不可选项。可跨页选择，每批最多 20 条。更换搜索条件会清空选择。
 4. 在「核对并纳入管理」中检查每条解析的用途，再点「全选优选确认项」。遇到多个 DNS 关联方案时需手动选择。全选不会提交，修改勾选后需重新检查计划。
 5. 点击「检查纳管计划」，核对通过的条目后再点「确认纳入管理」。预览回滚本地写入，确认时重新读取云端配置。部分失败时可重试，已成功项会跳过。
-6. 纳管保留现有 DNS 和回源，先排队进行只读检查。CF 状态、解析 / 回源基线及实际 HTTPS 均检查通过后才显示接入完成。原有主机名、源站与验证 TXT 不会被认领为面板新建资源。后续明确编辑 / 切换时进入正常变更流程。
+6. 纳管保留原 SaaS 主机名、优选解析和回源。一般只做只读检查。若显示「证书已过期」或「TXT 验证超时」，确认后后台会自动重试验证，按需添加临时 TXT。若替换证书已生效，跳过重试。
+7. 主机名、证书、解析、回源和 HTTPS 检查通过后才显示接入完成。后台只清理本轮创建的临时 TXT。旧版本导入时卡在这两种状态的记录，可在域名详情点「重试证书验证」，无需删除或重新导入。
 
 读取按页推进，可暂停及恢复；权限不足、分页失败、循环或不支持的记录会显示原因。读取范围以 Token 授权为准，外部 DNS 作为链路边界。泛域名、开启代理的业务解析、缺少可核验回源等条目当前只读展示，不能强行纳管。多地址源站保留完整预设，不自动挑选一个 IP。
 
@@ -273,7 +278,7 @@ API Token 需具备 Zone Read、DNS Edit，SaaS 账号另需 SSL and Certificate
 
 本地集成测试见[贡献指南](CONTRIBUTING.md)。具备 Docker Engine、Compose 和 curl 的 Linux 环境可执行 `sh tests/docker-smoke.sh`，验证安装、API、重启 / 容器重建持久化和 Worker；GitHub Actions 使用同一脚本并支持手动运行。已完成隔离 Linux Docker 实测，环境与检查结果见[Docker 验收记录](docs/IMPLEMENTATION_STATUS.md#docker)，每次提交的实际 CI 状态见 [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml)。
 
-用 `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` 验证 SQLite 安装和持久化。Docker 验收结果见[验证状态](docs/IMPLEMENTATION_STATUS.md)。可执行 `node tests/i18n.js` 单独检查浏览器翻译、语言切换和未知文本回退。测试发布镜像时，任选一种数据库并设置 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.24`。
+用 `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` 验证 SQLite 安装和持久化。Docker 验收结果见[验证状态](docs/IMPLEMENTATION_STATUS.md)。可执行 `node tests/i18n.js` 单独检查浏览器翻译、语言切换和未知文本回退。测试发布镜像时，任选一种数据库并设置 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.25`。
 
 <details>
 <summary>查看当前版本的功能与验收记录</summary>

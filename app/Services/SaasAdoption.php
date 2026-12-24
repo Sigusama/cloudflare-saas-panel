@@ -5,7 +5,7 @@ namespace Panel\Services;
 
 use Panel\Core\{Database,Validator,AppException};
 
-/** Creates local management snapshots, with GET-only revalidation of pre-existing resources. */
+/** Adoption itself is GET-only. A confirmed import may queue a separate certificate recheck. */
 final class SaasAdoption
 {
     public function __construct(private Database $db,private Cloud $cloud,private Configuration $configuration) {}
@@ -33,6 +33,7 @@ final class SaasAdoption
             $remote=$item['remote'];
             if(!$preview){
                 $fresh=$inventory->currentHostname($zone,$remote['id']);
+                if(in_array($fresh['status'],SaasInventory::BLOCKED_HOST_STATUSES,true)){throw new AppException('云端主机名已删除、迁移或被阻止，先在 CF 核对状态',409);}
                 foreach(['id','hostname','custom_origin_server','custom_origin_sni'] as $field){if($fresh[$field]!==$remote[$field]){throw new AppException('SaaS 域名或回源已变化，请重新读取后确认',409,'inventory_stale');}}$remote=$fresh;
                 $fallback=$inventory->readPage($zone,'fallback',1)['result']??[];
                 if(($fallback['origin']??'')!==$item['profile']['fallback_origin']){throw new AppException('SaaS 默认回源已变化，请重新读取',409,'inventory_stale');}
@@ -83,8 +84,10 @@ final class SaasAdoption
             foreach($route['baselines'] as $baseline){$owner=$links->zones[$baseline['zone_ref']];$config['observed_dns'][]=['account_id'=>(int)$owner['account_id'],'zone_id'=>$owner['zone_id'],'hostname'=>$baseline['hostname'],'records'=>$baseline['records']];}
             (new EntryAlias($this->db))->assertBusiness($item['hostname'],$config);(new DomainConfig($this->db))->assertAvailable($config,(int)$dnsZone['account_id']);
             $domainId=$this->db->insert("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,adopted,cf_hostname_id,hostname_created,hostname_status,ssl_status,cleanup_status,remote_json,applied_config) VALUES(?,?,?,?,?,?,1,?,0,?,?,'not_managed',?,?)",[$item['hostname'],$profileId,$dnsZone['account_id'],$dnsZone['zone_id'],$entryId,$originId,$remote['id'],$remote['status'],$remote['ssl']['status'],Validator::json($remote),Validator::json($config)]);
-            $jobId=(new DomainService($this->db))->queue($domainId,'inspect','inspect');
+            $retry=$remote['ssl']['retry_reason']??null;
+            $jobId=(new DomainService($this->db))->queue($domainId,$retry?'revalidate':'inspect',$retry?'refresh_ssl':'inspect');
             $resolution=['inventory_run_id'=>$runId,'route_id'=>$route['id'],'preferred_confirmed'=>true,'confirmation_source'=>$route['known']?'automatic':'manual','cname_target'=>$standard];
+            if($retry){$resolution['validation_retry']=$retry;}
             $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($resolution),$jobId]);
             $defaults=(new Settings($this->db))->read();
             if(!$defaults['profile_id']){
@@ -92,6 +95,10 @@ final class SaasAdoption
                 (new Settings($this->db))->save(['profile_id'=>$profileId,'origin_id'=>$shared?:null,'dns_account_id'=>$defaults['dns_account_id']?:$dnsZone['account_id'],'entry_id'=>$defaults['entry_id']?:$entryId],$actor);
             }
             $result=['hostname'=>$item['hostname'],'domain_id'=>$domainId,'job_id'=>$jobId,'reused'=>false,'profile_id'=>$profileId,'entry_id'=>$entryId,'origin_id'=>$originId,'chain'=>$route['chain'],'origin'=>$origin['hostname'],'source_targets'=>$origin['targets'],'message'=>'保留当前 DNS 与回源，纳管后执行只读检查'];
+            if($retry){
+                $result['validation_retry']=$retry;
+                $result['message']='复用已有 SaaS 主机名，自动重试验证并按需写入临时 TXT，保留原优选解析和回源';
+            }
             if($preview){throw new AdoptionPreview($result);}
             (new Audit($this->db))->write($actor,'inventory.adopted','从批次 #'.$runId.' 纳入已有 SaaS：'.$item['hostname'].'；现有云端资源按外部归属保留；确认方案：'.Validator::json($resolution),$domainId,$jobId);
             return $result+['preview'=>false];

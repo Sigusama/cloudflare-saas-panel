@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Panel\Jobs;
 
 use Panel\Core\{Database, Validator, AppException};
-use Panel\Services\{Cloud, Audit, DnsChanges, DomainService, Diagnostics,DomainConfig,DomainChange,ManagedOrigin,DnsMode};
+use Panel\Services\{Cloud, Audit, DnsChanges, DomainService, Diagnostics,DomainConfig,DomainChange,ManagedOrigin,DnsMode,SaasProvision,OriginCheck,ObservedDns};
 
 final class Worker
 {
@@ -71,34 +71,6 @@ final class Worker
         $this->db->run('UPDATE domains SET hostname_status=?,ssl_status=?,remote_json=? WHERE id=?',[$remote['status']??'pending',$remote['ssl']['status']??'pending',Validator::json($remote),$domain['id']]);
         return $remote;
     }
-    private function desired(array $domain,array $profile,array $entry,bool $standard=false): array
-    {
-        if(!$standard&&!empty($entry['hostname'])){return DnsMode::desired($domain,['dns_mode'=>'preferred','profile'=>$profile,'entry'=>$entry]);}
-        $targets=json_decode($entry['targets'],true);
-        if ($standard||$entry['kind']==='standard') { $targets=[$profile['cname_target']]; }
-        return array_map(static fn(string $target):array=>['name'=>$domain['hostname'],'type'=>($standard||$entry['kind']!=='ip')?'CNAME':(str_contains($target,':')?'AAAA':'A'),'content'=>$target,'proxied'=>false,'ttl'=>60],$targets);
-    }
-    private function ensureVerification(array $domain,array $job,array $remote): void
-    {
-        $records=[];
-        if (($remote['status']??'')!=='active'&&!empty($remote['ownership_verification']['name'])) {
-            $r=$remote['ownership_verification'];
-            $records[]=['name'=>$r['name'],'value'=>$r['value'],'purpose'=>'ownership'];
-        }
-        if (($remote['ssl']['status']??'')!=='active') {
-            foreach ($remote['ssl']['validation_records']??[] as $r) {
-                if (!empty($r['txt_name'])&&!empty($r['txt_value'])) { $records[]=['name'=>$r['txt_name'],'value'=>$r['txt_value'],'purpose'=>'certificate']; }
-            }
-        }
-        $dns=$this->cloud->dns((int)$domain['dns_account_id']);
-        $zones=$this->db->all('SELECT * FROM zones WHERE account_id=? ORDER BY CHAR_LENGTH(name) DESC',[$domain['dns_account_id']]);
-        foreach ($records as $r) {
-            $zone=null;
-            foreach ($zones as $candidate) { if (Validator::zoneMatches(strtolower(rtrim($r['name'],'.')),$candidate['name'])) { $zone=$candidate;break; } }
-            if (!$zone) { throw new AppException('没有权限管理验证名称：'.$r['name']); }
-            $this->changes->ensureTxt($domain,$job,$dns,$zone['cf_id'],strtolower(rtrim($r['name'],'.')),$r['value'],$r['purpose']);
-        }
-    }
     private function direct(array $domain,array $job,array $config):void
     {
         $dns=$this->cloud->dns((int)$domain['dns_account_id']);
@@ -116,9 +88,9 @@ final class Worker
         if (in_array($job['kind'],['change','change_rollback'],true)) { (new DomainChange($this->db,$this->cloud,$this->diagnostics))->step($domain,$job);return; }
         $configs=new DomainConfig($this->db);$applied=$configs->applied($domain);
         if (!in_array($job['kind'],['rollback','remove'],true)) { $configs->assertAvailable($applied,(int)$domain['dns_account_id']); }
-        if($job['kind']==='inspect'||(!empty($domain['adopted'])&&in_array($job['kind'],['diagnose','renew'],true))){(new \Panel\Services\AdoptedDomain($this->db,$this->cloud,$this->diagnostics))->inspect($domain,$job,$applied);return;}
+        if(in_array($job['kind'],['inspect','revalidate'],true)||(!empty($domain['adopted'])&&in_array($job['kind'],['diagnose','renew'],true))){(new \Panel\Services\AdoptedDomain($this->db,$this->cloud,$this->diagnostics))->inspect($domain,$job,$applied);return;}
         if (!DnsMode::preferred($applied)&&!in_array($job['kind'],['rollback','remove'],true)) { $this->direct($domain,$job,$applied);return; }
-        $profile=$applied['profile'];$entry=$applied['entry'];$origin=$applied['origin'];
+        $profile=$applied['profile'];$origin=$applied['origin'];
         $client=$this->cloud->client((int)$profile['account_id']);
         $dns=$this->cloud->dns((int)$domain['dns_account_id']);
         $this->changes->reconcile($domain,$job,$dns,!in_array($job['kind'],['rollback','remove'],true));
@@ -147,44 +119,24 @@ final class Worker
                 $this->audit->write('worker','domain.removed',$message.($deletedRemote?'；已清理面板创建的主机名':'；云端主机名保留（复用的主机名不自动删除）'),(int)$domain['id'],(int)$job['id']);
                 break;
             case 'precheck':
-                if(empty($profile['cname_target'])){throw new AppException('新建接入缺少标准 CNAME，已停止，未修改解析');}
+                $bootstrap=SaasProvision::bootstrap($domain,$profile);
                 (new \Panel\Services\EntryAlias($this->db))->ensure($domain,$job,$applied,$this->cloud);
                 (new ManagedOrigin($this->db))->ensure($domain,$job,$applied,$this->cloud);
-                $fallback=$client->request('GET','/zones/'.$profile['zone_id'].'/custom_hostnames/fallback_origin')['result'];
-                if (($fallback['status']??'')!=='active'||($fallback['origin']??'')!==$profile['fallback_origin']) { throw new AppException('SaaS 默认回源尚未就绪或与配置不一致'); }
-                if ($origin['mode']==='custom') {
-                    $zone=null;
-                    foreach ($this->db->all('SELECT * FROM zones WHERE account_id=? ORDER BY CHAR_LENGTH(name) DESC',[$profile['account_id']]) as $z) { if (Validator::zoneMatches($origin['hostname'],$z['name'])) { $zone=$z;break; } }
-                    if (!$zone) { throw new AppException('独立回源需为 SaaS 账号可管理的主机名，请创建代理 DNS 记录并同步 Zone'); }
-                    $source=$this->cloud->dns((int)$profile['account_id'])->records($zone['cf_id'],$origin['hostname']);
-                    if (!array_filter($source,static fn($r):bool=>in_array($r['type'],['A','AAAA','CNAME'],true)&&!empty($r['proxied']))) { throw new AppException('独立回源缺少有效橙云记录：'.$origin['hostname']); }
-                }
+                OriginCheck::validate($this->db,$this->cloud,$profile,$origin);
                 $current=$dns->records($domain['dns_zone_id'],$domain['hostname']);
-                $standard=$this->desired($domain,$profile,$entry,true);
                 foreach ($current as $r) {
-                    if (in_array($r['type'],['A','AAAA','CNAME'],true)&&!DnsChanges::same($r,$standard[0])&&!$domain['replace_existing']) { throw new AppException('接入需先配置 SaaS 标准 CNAME，已有记录需授权替换后继续'); }
-                    if (!in_array($r['type'],['A','AAAA','CNAME'],true)) { throw new AppException('接入名称有其他记录，与标准 CNAME 冲突：'.$r['type']); }
+                    if (in_array($r['type'],['A','AAAA','CNAME'],true)&&!DnsChanges::same($r,$bootstrap)&&!$domain['replace_existing']) { throw new AppException('接入需先配置 SaaS 标准 CNAME，已有记录需授权替换后继续'); }
+                    if ($r['type']==='NS') { throw new AppException('此名称已有 NS 委派，不能直接替换其他记录'); }
                 }
-                $this->advance($domain,$job,'hostname','预检完成，使用 Cloudflare 标准 CNAME 完成实时接入验证');
+                $context=json_decode($job['context_json']??'{}',true);
+                $context['onboard_dns']=ObservedDns::records($current);
+                $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
+                $this->advance($domain,$job,'hostname','预检完成，使用接入 CNAME 完成实时验证');
                 break;
             case 'hostname':
-                if (!$domain['cf_hostname_id']) {
-                    $matches=$client->pages('/zones/'.$profile['zone_id'].'/custom_hostnames',['hostname'=>$domain['hostname']]);
-                    $matches=array_values(array_filter($matches,static fn($r):bool=>strtolower($r['hostname'])===$domain['hostname']));
-                    $remote=$matches[0]??null;
-                    $context=json_decode($job['context_json']??'{}',true);
-                    $created=false;
-                    if (!$remote) {
-                        $context['creation_pending']=true;
-                        $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
-                        $body=['hostname'=>$domain['hostname'],'ssl'=>['method'=>'txt','type'=>'dv','settings'=>['min_tls_version'=>'1.2']]];
-                        if ($origin['mode']==='custom') { $body['custom_origin_server']=$origin['hostname']; }
-                        $remote=$client->request('POST','/zones/'.$profile['zone_id'].'/custom_hostnames',$body)['result'];
-                        $created=true;
-                    } elseif (($remote['custom_origin_server']??null)!==($origin['mode']==='custom'?$origin['hostname']:null)) { throw new AppException('已有 Custom Hostname 的回源与所选回源不同，不会擅自接管'); }
-                    $this->db->run('UPDATE domains SET cf_hostname_id=?,hostname_created=? WHERE id=?',[$remote['id'],$created?1:0,$domain['id']]);
-                }
-                $this->changes->route($domain,$job,$dns,$this->desired($domain,$profile,$entry,true));
+                $context=json_decode($job['context_json']??'{}',true);
+                $domain=(new SaasProvision($this->db,$this->cloud))->hostname($domain,$job,$applied,$context['onboard_dns']??[]);
+                $this->changes->route($domain,$job,$dns,[SaasProvision::bootstrap($domain,$profile)],$context['onboard_dns']??null);
                 $this->advance($domain,$job,'waiting','标准接入解析已配置，继续同步 TXT 与证书');
                 break;
             case 'waiting':
@@ -193,14 +145,14 @@ final class Worker
                     $this->advance($domain,$job,'routing','域名与证书均已就绪');
                 } else {
                     if ((int)$job['checks']>2880) { throw new AppException('验证等待已超时，请查看 Cloudflare 状态并重试'); }
-                    $this->ensureVerification($domain,$job,$remote);
+                    (new SaasProvision($this->db,$this->cloud))->verification($domain,$job,$remote);
                     $this->db->run("UPDATE jobs SET status='waiting',checks=checks+1,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?",[min(300,15+15*(int)$job['checks']),$job['id']]);
                     $this->db->run("UPDATE domains SET status='waiting',last_error=NULL WHERE id=?",[$domain['id']]);
                 }
                 break;
             case 'routing':
                 (new \Panel\Services\EntryAlias($this->db))->ensure($domain,$job,$applied,$this->cloud);
-                $this->changes->route($domain,$job,$dns,$this->desired($domain,$profile,$entry));
+                $this->changes->route($domain,$job,$dns,DnsMode::desired($domain,$applied),json_decode($job['context_json']??'{}',true)['onboard_dns']??null);
                 $this->advance($domain,$job,'diagnose','已应用目标入口，检查实际 HTTPS');
                 break;
             case 'diagnose':

@@ -10,29 +10,59 @@ final class ManagedOrigin
 {
     public function __construct(private Database $db) {}
 
-    public function select(array $profile,string $hostname,mixed $input): int
+    public static function prefix(mixed $value):string
+    {
+        if(!is_string($value)){throw new AppException('回源前缀必须是字符串');}
+        $prefix=strtolower(trim($value));
+        if($prefix!==''&&!preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/D',$prefix)){
+            throw new AppException('回源前缀只能填写 1 至 63 位字母、数字或连字符，不能以连字符开头或结尾');
+        }
+        return $prefix;
+    }
+    public static function generatedPrefix(array $profile,string $hostname,?string $ip,?string $source):string
+    {
+        return 'src-'.substr(hash('sha256',$profile['id'].'|'.$hostname.'|'.($ip??('cname|'.$source))),0,24);
+    }
+    public function select(array $profile,string $hostname,mixed $input,mixed $prefix=''): int
     {
         $ip=Validator::publicIp($input);
-        return $this->selectSource($profile,$hostname,$ip,null);
+        return $this->selectSource($profile,$hostname,$ip,null,self::prefix($prefix));
     }
-    public function selectHostname(array $profile,string $hostname,mixed $input):int
+    public function selectHostname(array $profile,string $hostname,mixed $input,mixed $prefix=''):int
     {
         if(!is_string($input)){throw new AppException('CNAME 回源必须是域名');}
         $source=Validator::hostname($input);
         if(filter_var($source,FILTER_VALIDATE_IP)||$source===$hostname){throw new AppException('CNAME 回源需填写其他源站域名，不能填 IP 或业务域名自身');}
-        return $this->selectSource($profile,$hostname,null,$source);
+        return $this->selectSource($profile,$hostname,null,$source,self::prefix($prefix));
     }
-    private function selectSource(array $profile,string $hostname,?string $ip,?string $source):int
+    private function selectSource(array $profile,string $hostname,?string $ip,?string $source,string $prefix):int
     {
-        $value=$ip??$source;
-        $alias=Validator::hostname('src-'.substr(hash('sha256',$profile['id'].'|'.$hostname.'|'.($ip??('cname|'.$source))),0,24).'.'.$profile['zone_name']);
+        [$alias,$existing]=$this->checkSource($profile,$hostname,$ip,$source,$prefix);
+        if($existing!==null){return $existing;}
+        return $this->db->insert("INSERT INTO origins(name,profile_id,mode,hostname,source_ip,source_hostname) VALUES(?,?,'custom',?,?,?)",[mb_substr($hostname.' → '.($ip??$source),0,100),$profile['id'],$alias,$ip,$source]);
+    }
+
+    /** Check a normalized source without allocating an origin during a DNS preview. */
+    public function checkSource(array $profile,string $hostname,?string $ip,?string $source,string $prefix):array
+    {
+        if($prefix===''){$prefix=self::generatedPrefix($profile,$hostname,$ip,$source);}
+        $alias=Validator::hostname($prefix.'.'.$profile['zone_name']);
+        if(in_array($alias,[$hostname,$profile['fallback_origin'],$profile['cname_target']],true)
+            ||$this->db->value('SELECT id FROM entries WHERE hostname=? AND deleted_at IS NULL',[$alias])
+            ||$this->db->value('SELECT id FROM domains WHERE hostname=? AND deleted_at IS NULL',[$alias])){
+            throw new AppException('回源前缀与业务域名、入口或默认回源冲突，请换一个前缀',409);
+        }
         if($source===$alias){throw new AppException('CNAME 回源不能指向自身代理别名');}
         $old=$this->db->one('SELECT id,source_ip,source_hostname FROM origins WHERE profile_id=? AND hostname=? AND deleted_at IS NULL',[$profile['id'],$alias]);
         if ($old) {
-            if ($old['source_ip']!==$ip||$old['source_hostname']!==$source) { throw new AppException('自动回源名称冲突，请检查回源配置',409); }
-            return (int)$old['id'];
+            if ($old['source_ip']!==$ip||$old['source_hostname']!==$source
+                ||$this->db->value('SELECT id FROM domains WHERE origin_id=? AND hostname<>? AND deleted_at IS NULL',[$old['id'],$hostname])
+                ||$this->db->value("SELECT s.id FROM managed_sources s JOIN domains d ON d.id=s.domain_id WHERE s.hostname=? AND s.state<>'deleted' AND d.hostname<>?",[$alias,$hostname])) {
+                throw new AppException('回源前缀已被占用，请更换或重新生成',409);
+            }
+            return [$alias,(int)$old['id']];
         }
-        return $this->db->insert("INSERT INTO origins(name,profile_id,mode,hostname,source_ip,source_hostname) VALUES(?,?,'custom',?,?,?)",[mb_substr($hostname.' → '.$value,0,100),$profile['id'],$alias,$ip,$source]);
+        return [$alias,null];
     }
 
     public function ensure(array $domain,array $job,array $config,Cloud $cloud): void

@@ -1,6 +1,6 @@
 # 技术方案
 
-对应应用版本 `0.1.0-beta.24`。本页说明当前代码的模块职责、数据与任务设计。功能概览见 [README](../README.md)，接口约定见 [API](API.md)，实际验证范围见 [验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.25`。本页说明当前代码的模块职责、数据与任务设计。功能概览见 [README](../README.md)，接口约定见 [API](API.md)，实际验证范围见 [验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## 源码目录
 
@@ -31,7 +31,9 @@ Web 保留全部授权 Zone 的缓存，用本地 account_id 筛选账号和主�
 
 迁移 009 增加 dns_operations。列表为原有记录返回 cf: 标识和指纹，BulkRecords 支持与整数纳管 ID 混合提交，逐项校验。DnsRecordInput 验证字段，DnsOperations 预览只 GET 核对，不写 CF、不创建可执行任务；确认后持久化原值、目标和执行选项，由 Worker 在操作锁与 Zone 锁下执行。执行前再次核对原值，先记录 write_planned，再按记录 ID PATCH 或 DELETE，读回确认并更新快照。响应丢失时检查目标是否已生效，保留其他字段，不盲目重复请求。参见 CF 官方 [PATCH 记录](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/edit/) 与 [删除记录](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/delete/)。
 
-DnsPreference 为普通 A / AAAA / CNAME 准备优选计划：已有 SaaS 复用只读纳管，新记录在确认后保存本地原 DNS 配置，再委托 DomainChange。批准的完整同名 RRset 写入任务上下文，change_precheck 在创建任何云端资源前再次核对。preserve_dns_until_ready 使验证阶段保留原业务解析，用 CF 返回的 TXT 验证信息等待就绪，再切换目标。没有标准 CNAME 时不虚构入口。同名多个地址必须明确源站并确认完整替换范围；保留非地址类型，NS 委派单独阻止。观察的完整地址组随原配置保存，用于回滚恢复原 TTL、类型和代理状态。
+DnsPreference 为普通 A / AAAA / CNAME 准备优选计划。已有 SaaS 复用纳管流程。新记录在确认后保存本地原 DNS 配置，再交给 DomainChange。任务保存同名记录快照，在预检、申请和写入前核对。多地址必须明确源站并确认完整替换范围。NS 委派会阻止替换。
+
+SaasProvision 统一处理新建和模式切换。申请前先精确查询现有主机名，匹配则复用。需要创建时，只移除已确认且冲突的业务 CNAME，立即提交主机名并写入临时验证解析。默认使用标准 CNAME，缺省时使用已核对的 active 默认回源。DNS 变更按任务写入日志，申请失败时尝试恢复原解析，记录恢复后返回的新 ID 供重试核对。非冲突的原有地址可先等待 TXT 验证，Cloudflare 返回验证错误或两轮检查仍未就绪时使用实时路由。验证完成后切到选定的优选入口。
 
 原有记录操作状态在列表、任务详情和审计中提供；确认只是排队，不标记云端已经修改。普通失败可重试，外部变化始终要求重新核对。预览、表单修改、模式选择和取消都不会产生云端写入。Demo 的 Worker 在执行队列前退出，不得将真实凭据填入 Demo。
 
@@ -61,7 +63,11 @@ DNS 表格在 720px 以下改为带字段说明的记录卡片，三个模式及
 
 InventoryLinks 按最具体的授权 Zone 建索引，关联业务记录、标准 CNAME、自定义入口、后续 CNAME 链及显式 / 默认回源。相同 CF Zone 和 DNS 通过重复凭据读取时合并，不同 Zone 的同名记录保持歧义。IP 集合比较忽略排列，IPv6 使用规范化 / 二进制等价比较。外部目标作为边界，不把解析当作速度证据；循环、缺权限和不支持的结构明确列出。
 
-SaasAdoption 接受快照 key 和候选选择，预览事务回滚所有本地写入；确认先重新 GET 校验配置未变化，再在全局操作锁内创建配置 / 域名 / inspect 任务。新入口以 applied 只读 DNS 基线保存，原源站通过 external_dns 保存观察身份，不创建 owned managed_sources。已有相同记录可复用，旧生效快照不同则拒绝覆盖。标准 CNAME 存在多个合法别名时复用本地已确定的服务配置，并保留业务原有别名。
+SaasAdoption 接受快照 key 和候选选择，预览事务回滚所有本地写入。确认先重新 GET 校验配置未变化，再在全局操作锁内创建配置、域名和 inspect 或 revalidate 任务。新入口以 applied 只读 DNS 基线保存，原源站通过 external_dns 保存观察身份，不创建 owned managed_sources。已有相同记录可复用，旧生效快照不同则拒绝覆盖。标准 CNAME 存在多个合法别名时复用本地已确定的服务配置，并保留业务原有别名。
+
+确认导入时，仅对已过期的证书包或 TXT 验证超时的订单自动重试。Worker 每次核对原主机名 ID、回源、SNI 与 DNS 快照。替换证书已生效则跳过 PATCH。否则按 [Cloudflare 证书验证故障排查](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/security/certificate-management/issue-and-validate/validate-certificates/troubleshooting/) 的说明，从详情读取原有 method、type 和 settings 并原样提交 SSL 设置，再从后续 GET 读取验证值。缺少必要参数、主机名被阻止或解析变化时停止写入。
+
+重试复用优选接入的 TXT 创建、复用和清理逻辑。面板只在当前业务域名下按需添加验证 TXT。验证通过且 HTTPS 正常后，依据记录 ID、内容和面板标记清理本轮新增记录。若 DNS 创建响应丢失，先核对变更日志和云端记录，不重放旧令牌。状态持续不变时停止自动重试，保留人工重试入口。
 
 AdoptedDomain 只读检查远端主机名、回源 / SNI、DNS 基线及 HTTPS；云端 active 与应用 active 分开。原记录的定期检查排队 inspect，不创建或清理历史 TXT。ManagedOrigin 对 external_dns 执行只读比对，独立源站修改才创建新的自有别名。首次纳管只补齐空的全局默认值，默认回源使用共享 fallback 预设，原有默认选择保持。
 
@@ -107,7 +113,7 @@ DNS 模式保存在 `applied_config.dns_mode` 及变更快照中，不额外增�
 
 `ZoneRecords` 使用本地 Zone ID 展示分组，以 `account_id + cf_id` 限定记录查询。记录写入仍由 `DomainService` 完成，并复查最具体的 Zone，避免父 Zone 接管已委托子 Zone。A / AAAA 是表单中的源站类型；实际访问 DNS 由入口配置生成。
 
-迁移 `003_zone_records.sql` 为 origins 增加 `source_ip`，并创建 `managed_sources` 意图与归属表。`ManagedOrigin` 为每个业务域名与源站 IP 生成稳定的 `src-<hash>.<saas-zone>` 主机名，在 SaaS 账号中创建橙云 A / AAAA，然后将其作为独立回源。访问 DNS、验证 TXT 与回源 DNS 使用各自账号，不混用 DNS 撤销日志。自动回源不出现在共享预设列表。
+迁移 `003_zone_records.sql` 为 origins 增加 `source_ip`，并创建 `managed_sources` 意图与归属表。`ManagedOrigin` 默认根据业务域名、站点和源站生成稳定的 `src-<hash>.<saas-zone>`。单条记录传 `source_prefix` 可自定义一个 DNS 标签，后缀固定为 SaaS Zone。确认无命名冲突后，在 SaaS 账号中创建橙云 A / AAAA / CNAME 作为独立回源。访问 DNS、验证 TXT 与回源 DNS 使用各自账号，不混用 DNS 撤销日志。自动回源不出现在共享预设列表。
 
 源站 IP 与自动主机名进入不可变生效快照。修改源站生成新的回源，旧记录保留以供恢复；未知创建响应通过唯一归属 comment 对账。外部创建、修改、删除的回源记录触发人工处理，不接管。移除云端主机名后，才清理本域名的自动回源；保留主机名时保留回源。
 

@@ -19,7 +19,7 @@
 A PHP panel for Cloudflare for SaaS. Manage custom hostnames, DNS records, TXT validation, entry hostnames, and origin settings in one place. New installations can use MySQL or SQLite.
 
 > [!IMPORTANT]
-> **[0.1.0-beta.24](https://github.com/Sigusama/cloudflare-saas-panel/releases/tag/v0.1.0-beta.24)** lets you select eligible SaaS hostnames on the current page and check preferred routing confirmations in bulk. Run `php bin/console.php version` to check the installed version.
+> **[0.1.0-beta.25](https://github.com/Sigusama/cloudflare-saas-panel/releases/tag/v0.1.0-beta.25)** fixes CNAME conflicts when switching to preferred mode, supports direct onboarding and custom origin prefixes, and retries expired certificates and timed-out TXT validation on import. Run `php bin/console.php version` to check the installed version.
 
 <a id="preview"></a>
 
@@ -93,11 +93,11 @@ Cloudflare is the only implemented DNS provider. DNSPod and other providers are 
 
 ## Quick start
 
-Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.24/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
+Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.25/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
 
 ```sh
 mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.24/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.25/compose.yaml
 ```
 
 ### SQLite (default)
@@ -132,7 +132,7 @@ Back up `.env`, the Compose file and your data. Keep the original directory, pro
 - **SQLite** Stop Web and worker before backing up the entire `./data` directory or your custom `PANEL_DATA_DIR`. The previous `PANEL_SQLITE_IMAGE` setting still works if `PANEL_IMAGE` is unset.
 - **MySQL** Back up the database and private configuration. For the previous default volumes, keep your original passwords and add both `COMPOSE_PROFILES=mysql` and `PANEL_DATA_DIR=panel_storage` to the existing `.env` before the first start. Avoid `docker compose down -v`, which deletes volumes.
 
-Set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.24` in the existing `.env` and run the following commands.
+Set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.25` in the existing `.env` and run the following commands.
 
 ```sh
 docker compose pull
@@ -207,7 +207,11 @@ An entry's zone, prefix, and targets are protected once it is referenced or depl
 
 In preferred mode, origin IPs and CNAME origins receive an independent proxied alias in the SaaS zone for that business record. Changing one origin does not modify other records. DNS-only and proxied modes write the origin directly and skip SaaS onboarding.
 
-New SaaS onboarding requires a standard SaaS CNAME. Existing working SaaS and preferred configurations can be adopted as they are, without creating another standard proxied CNAME or switching DNS. Preferred targets require real compatibility checks. Saved configuration alone does not establish working access; origin presets do not provide automatic load balancing.
+Choose **Preferred** when creating a record, enter the origin IP or CNAME, and select an entry. Enter an optional origin prefix such as `web01` for `web01.example.com`, click **Generate**, or leave it blank. The suffix comes from the SaaS zone. Bulk changes use separate origin names for each record.
+
+If there is no dedicated standard CNAME, the panel can use the verified active fallback origin for onboarding. Already working SaaS configurations can still be adopted with DNS unchanged. Check actual connectivity through the selected preferred entry.
+
+When switching a DNS-only or proxied CNAME to preferred mode, leave the existing record in place. Preview makes no DNS changes. After confirmation, the worker saves and removes a conflicting CNAME before requesting a new SaaS hostname, then writes the validation route immediately. This may briefly interrupt service. If the request fails, the worker attempts to restore the original record and stops if it detects conflicting external changes.
 
 For example, business DNS may be `aaa.aaa.com CNAME cn.aaa.com`, with the entry pointing to a preferred hostname or IP group and an independent alias pointing to that record's origin. Check the origin's virtual host, certificate, TLS, and SNI requirements in the [deployment instructions](docs/DEPLOYMENT.md).
 
@@ -231,7 +235,8 @@ Each domain has its own applied snapshot. After editing an entry or origin prese
 3. Choose **Select all on page** to select eligible hostnames. The panel skips managed and unavailable rows. You can select up to 20 across pages. Changing the search clears the selection.
 4. In **Review and import**, check the DNS chains before using **Select all preferred routing confirmations**. Choose ambiguous DNS routes individually. Changing a checkbox requires a new preview.
 5. Check the import plan and submit the verified rows separately. Preview writes are rolled back locally. Confirmation rereads cloud resources to detect changes and preserves their external ownership. Retries skip successful rows.
-6. Adoption retains existing DNS and origins and queues read-only inspection. Completion requires Cloudflare status, DNS and origin baselines, and actual HTTPS checks to pass. Existing hostnames, origins, and validation TXT are not treated as panel-created resources. Later explicit edits use the normal change workflow.
+6. Adoption preserves the existing SaaS hostname, preferred route and origin. Checks are normally read-only. For expired certificates and timed-out TXT validation, confirmation queues an automatic retry. The worker skips the retry if a replacement is already active.
+7. The worker checks hostname and certificate status, DNS, origin and HTTPS before reporting success. It removes only temporary TXT records it created. For imports stalled on either error in an older version, select **Retry certificate validation** in the domain details.
 
 Discovery is paginated and can pause or resume. Permission errors, failed pages, loops, and unsupported records are reported. Scope follows account permissions; external DNS marks the discovery boundary. Wildcards, proxied business records, and unverifiable origins are currently read-only. Multi-address origins are retained as a complete set rather than choosing an arbitrary IP.
 
@@ -255,7 +260,7 @@ The detailed documents below are currently maintained in Simplified Chinese.
 
 ## Testing and development
 
-Run `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.24`.
+Run `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.25`.
 
 Run `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` to verify SQLite installation and persistence. Version-specific results are recorded in the [verification status](docs/IMPLEMENTATION_STATUS.md). CI results for published commits are available in [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml).
 

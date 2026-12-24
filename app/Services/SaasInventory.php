@@ -8,6 +8,7 @@ use Panel\Core\{Database,Validator,AppException};
 /** Each step performs at most one remote request. Reads never write Cloudflare. */
 final class SaasInventory
 {
+    public const BLOCKED_HOST_STATUSES=['deleted','pending_deletion','moved','blocked','pending_blocked','test_failed','test_blocked'];
     private const PAGE_SIZE=100;
     public function __construct(private Database $db,private Cloud $cloud) {}
     public function demo():bool{return $this->db->value("SELECT value FROM settings WHERE name='preview_mode'")==='1';}
@@ -95,7 +96,13 @@ final class SaasInventory
     {
         $ssl=$row['ssl']??[];
         $normalize=static function(string $name):string{try{return Validator::hostname($name);}catch(AppException){return strtolower(rtrim($name,'.'));}};
-        return ['id'=>(string)($row['id']??''),'hostname'=>$normalize((string)($row['hostname']??'')),'status'=>(string)($row['status']??'unknown'),'ssl'=>['status'=>(string)($ssl['status']??'unknown')],'custom_origin_server'=>$normalize((string)($row['custom_origin_server']??'')),'custom_origin_sni'=>(string)($row['custom_origin_sni']??'')];
+        $certificate=['status'=>(string)($ssl['status']??'unknown')];
+        $reason=SaasProvision::retryReason($row);
+        if($reason!==null){
+            $certificate['retry_reason']=$reason;
+            if(!preg_match('/^[a-z_]{1,50}$/D',$certificate['status'])){$certificate['status']=$reason;}
+        }
+        return ['id'=>(string)($row['id']??''),'hostname'=>$normalize((string)($row['hostname']??'')),'status'=>(string)($row['status']??'unknown'),'ssl'=>$certificate,'custom_origin_server'=>$normalize((string)($row['custom_origin_server']??'')),'custom_origin_sni'=>(string)($row['custom_origin_sni']??'')];
     }
     public function readPage(array $zone,string $phase,int $page):array
     {

@@ -72,6 +72,12 @@ if (document.body.hasAttribute('data-panel')) {
     Object.assign(labels,{inspect:L('只读检查已有配置'),not_managed:L('原有验证记录保留')});
     const inventoryPhase={pending:L('待读取'),reading:L('读取中'),completed:L('已读取'),failed:L('读取失败'),retry:L('等待重试'),not_configured:L('未配置（普通 DNS 不受影响）')};
     const inventoryCloudStatus={active:L('正常'),pending:L('待验证'),pending_validation:L('待验证'),initializing:L('初始化中'),pending_issuance:L('签发中'),pending_deployment:L('部署中'),active_redeploying:L('重新部署中')};
+    Object.assign(inventoryCloudStatus,{expired:L('证书已过期'),validation_timed_out:L('验证已超时')});
+    Object.assign(labels,{expired:inventoryCloudStatus.expired,validation_timed_out:inventoryCloudStatus.validation_timed_out,
+        refresh_ssl:L('重新发起证书验证'),verify_ssl:L('等待证书验证')});
+    function validationReason(reason){
+        return reason==='validation_timed_out'?L('TXT 验证超时'):L('证书已过期');
+    }
     function renderInventoryState(data){
         inventoryState=data;const run=data.run,reading=run&&run.state!=='completed';
         const issues=(run?.cursor?.sync_errors?.length??0)+(data.zones??[]).reduce((count,zone)=>count+Object.keys(zone.errors).length,0);
@@ -98,7 +104,7 @@ if (document.body.hasAttribute('data-panel')) {
             const reasons=item.managed?[]:[...item.blockers,...item.reasons,...item.routes.flatMap(route=>[...route.reasons,...route.blockers])];
             const chains=[...new Set(item.routes.map(route=>route.chain.join(' → ')))],routes=item.routes.filter(route=>!route.blockers.length);
             const choices=!item.managed&&routes.length>1?L.tpl`<small>候选：${routes.map(route=>escapeHtml(route.account_name)+(route.entry_account_name?' / '+escapeHtml(route.entry_account_name):'')).join('；')}</small>`:'';
-            return L.tpl`<tr><td><input type="checkbox" aria-label="选择纳管 ${escapeHtml(item.hostname)}" data-inventory-key="${item.key}" ${inventorySelection.has(item.key)?'checked':''} ${selectable?'':'disabled'}></td><td><strong>${escapeHtml(item.hostname)}</strong><small>${escapeHtml(item.account_name)} · ${escapeHtml(item.zone_name)}</small><small>CF 主机名：${escapeHtml(inventoryCloudStatus[item.remote.status]??item.remote.status)} · 证书：${escapeHtml(item.remote.ssl.status==='active'?L('有效'):(inventoryCloudStatus[item.remote.ssl.status]??item.remote.ssl.status))}</small></td><td>${chains.map(chain=>`<span class="inventory-chain">${escapeHtml(chain)}</span>`).join('')||L('DNS 未关联')}${choices}</td><td>${item.origin?`<strong>${escapeHtml(item.origin.hostname)}</strong><small>${item.origin.targets.map(escapeHtml).join(' / ')}</small>`:L('回源未确认')}</td><td><span class="badge ${item.managed?'active':item.confidence==='confirmed'?'completed':'needs_attention'}">${item.managed?L('已纳管'):names[item.confidence]}</span>${[...new Set(reasons)].map(reason=>`<small>${escapeHtml(L.message(reason))}</small>`).join('')}</td></tr>`;
+            return L.tpl`<tr><td><input type="checkbox" aria-label="选择纳管 ${escapeHtml(item.hostname)}" data-inventory-key="${item.key}" ${inventorySelection.has(item.key)?'checked':''} ${selectable?'':'disabled'}></td><td><strong>${escapeHtml(item.hostname)}</strong><small>${escapeHtml(item.account_name)} · ${escapeHtml(item.zone_name)}</small><small>CF 主机名：${escapeHtml(inventoryCloudStatus[item.remote.status]??item.remote.status)} · 证书：${escapeHtml(item.remote.ssl.retry_reason?validationReason(item.remote.ssl.retry_reason):item.remote.ssl.status==='active'?L('有效'):(inventoryCloudStatus[item.remote.ssl.status]??item.remote.ssl.status))}</small></td><td>${chains.map(chain=>`<span class="inventory-chain">${escapeHtml(chain)}</span>`).join('')||L('DNS 未关联')}${choices}</td><td>${item.origin?`<strong>${escapeHtml(item.origin.hostname)}</strong><small>${item.origin.targets.map(escapeHtml).join(' / ')}</small>`:L('回源未确认')}</td><td><span class="badge ${item.managed?'active':item.confidence==='confirmed'?'completed':'needs_attention'}">${item.managed?L('已纳管'):names[item.confidence]}</span>${[...new Set(reasons)].map(reason=>`<small>${escapeHtml(L.message(reason))}</small>`).join('')}</td></tr>`;
         }).join('');
         $('#inventory-empty').hidden=inventoryItems.length>0;$('#inventory-empty').textContent=inventoryState?.run?.state==='completed'?L('没有匹配的已有 SaaS 域名，可展开读取结果查看权限或服务配置问题。'):L('读取完成后显示已有 SaaS；每次最多选择 20 条纳管。');
         $('#inventory-page').textContent=L.tpl`第 ${inventoryPage} 页 · 共 ${inventoryTotal} 条`;$('#inventory-prev').disabled=inventoryPage<=1;$('#inventory-next').disabled=inventoryPage*20>=inventoryTotal;
@@ -216,7 +222,13 @@ if (document.body.hasAttribute('data-panel')) {
         if(adoptionBusy||!adoptionContext)return;adoptionContext.ready=[];setAdoptionBusy(true);let failed=0;
         try{for(const card of $$('[data-adoption-key]:not([data-adopted])')){
             const request={key:card.dataset.adoptionKey,route_id:$('[data-adoption-route]',card).value,cname_target:$('[data-adoption-standard]',card).value,confirm_preferred:$('[data-adoption-confirm]',card).checked};
-            try{const result=await api(`/api/admin/saas-inventory/${adoptionContext.run}/adopt`,'POST',{...request,preview:true});adoptionContext.ready.push({request,key:crypto.randomUUID(),card});$('[data-adoption-status]',card).textContent=result.reused?L('检查通过，复用已有相同配置。'):L.tpl`检查通过：${result.chain.join(' → ')}；纳管后只读检查。`;}
+            try{
+                const result=await api(`/api/admin/saas-inventory/${adoptionContext.run}/adopt`,'POST',{...request,preview:true});
+                adoptionContext.ready.push({request,key:crypto.randomUUID(),card});
+                $('[data-adoption-status]',card).textContent=result.validation_retry
+                    ?L.tpl`${validationReason(result.validation_retry)}。确认后复用原主机名重试验证，按需写入临时 TXT。保留 ${result.chain.join(' → ')}。`
+                    :result.reused?L('检查通过，复用已有相同配置。'):L.tpl`检查通过：${result.chain.join(' → ')}；纳管后只读检查。`;
+            }
             catch(error){failed++;$('[data-adoption-status]',card).textContent=error.message;}
         }$('#inventory-adopt-result').textContent=L.tpl`检查完成：${adoptionContext.ready.length} 条可纳管，${failed} 条需处理。确认仅提交检查通过的条目。`;}
         finally{setAdoptionBusy(false);}
@@ -226,7 +238,9 @@ if (document.body.hasAttribute('data-panel')) {
         try{for(const item of adoptionContext.ready){
             try{
                 const result=await api(`/api/admin/saas-inventory/${adoptionContext.run}/adopt`,'POST',{...item.request,preview:false},{'Idempotency-Key':item.key});
-                $('[data-adoption-status]',item.card).textContent=result.reused?L('已复用原有管理记录。'):L.tpl`已纳管，任务 #${result.job_id} 将只读检查现有配置与 HTTPS。`;
+                $('[data-adoption-status]',item.card).textContent=result.validation_retry
+                    ?L.tpl`已纳管，任务 #${result.job_id} 将重新验证原证书并检查 HTTPS。`
+                    :result.reused?L('已复用原有管理记录。'):L.tpl`已纳管，任务 #${result.job_id} 将只读检查现有配置与 HTTPS。`;
                 item.card.dataset.adopted='true';
                 for(const field of $$('input,select',item.card))field.disabled=true;
                 inventorySelection.delete(item.request.key);saved++;
@@ -286,7 +300,7 @@ if (document.body.hasAttribute('data-panel')) {
             choices.value=data.cname_target??'';choices.required=data.cname_candidates.length>1;
             $('#profile-candidate-label').hidden=data.cname_candidates.length<2;
             $('#profile-manual').open=data.cname_candidates.length===0;
-            $('#profile-discovery-status').textContent=(data.source==='demo'?L('已读取本地演示配置（未连接 CF）。'):L.tpl`已读取 CF 默认回源：${data.fallback_origin}（${data.fallback_status}）。`)+(data.cname_target?L('接入域名已自动填好，直接保存即可。'):(data.cname_candidates.length?L('找到多个接入域名，请选一个后保存。'):L('未找到指向该默认回源的橙云 CNAME，请在高级设置补充标准接入域名。')));
+            $('#profile-discovery-status').textContent=(data.source==='demo'?L('已读取本地演示配置（未连接 CF）。'):L.tpl`已读取 CF 默认回源：${data.fallback_origin}（${data.fallback_status}）。`)+(data.cname_target?L('接入域名已自动填好，直接保存即可。'):(data.cname_candidates.length?L('找到多个接入域名，请选一个后保存。'):L('未找到标准 CNAME。默认回源生效后，可直接选择优选目标接入。')));
         }catch(error){if(revision===discoveryRevision){$('#profile-discovery-status').textContent=error.message;$('#profile-manual').open=true;}}
         finally{if(revision===discoveryRevision)$('#profile-discover').disabled=false;}
     }
@@ -324,7 +338,7 @@ if (document.body.hasAttribute('data-panel')) {
         $('[data-cancel-edit]',form).hidden=true;
         if(resource==='accounts') {delete form.dataset.previousAuth;accountAuthFields();}
         if(resource==='entries'){$('#entry-legacy-option').hidden=true;$('#entry-shared-help').hidden=true;entryPreview();}
-        if(resource==='profiles'){discoveryRevision++;$('#profile-discover').disabled=false;$('#profile-candidate-label').hidden=true;$('#profile-candidates').required=false;$('[name="cname_target"]',form).required=true;$('#profile-manual').open=false;$('#profile-discovery-status').textContent=L('选择主域名后自动读取默认回源与标准接入域名。');}
+        if(resource==='profiles'){discoveryRevision++;$('#profile-discover').disabled=false;$('#profile-candidate-label').hidden=true;$('#profile-candidates').required=false;$('[name="cname_target"]',form).required=false;$('#profile-manual').open=false;$('#profile-discovery-status').textContent=L('选择主域名后自动读取默认回源与标准接入域名。');}
     }
     function configActions(resource, row) {
         return L.tpl`<div class="actions config-actions"><span class="badge">${Number(row.active)?L('启用'):L('停用')} · ${row.references} 处引用</span><button class="secondary small" data-config-edit="${resource}" data-config-id="${row.id}">编辑</button><button class="secondary small" data-config-toggle="${resource}" data-config-id="${row.id}">${Number(row.active)?L('停用'):L('启用')}</button><button class="secondary small" data-config-delete="${resource}" data-config-id="${row.id}" ${Number(row.references)?L('disabled title="先处理引用关系"'):''}>删除</button></div>`;
@@ -340,7 +354,10 @@ if (document.body.hasAttribute('data-panel')) {
         const heartbeat = config.worker_heartbeat ? new Date(config.worker_heartbeat).getTime() : 0;
         $('#worker-state').textContent = heartbeat && Date.now() - heartbeat < 120000 ? L('后台执行器运行中') : L('后台尚未运行或已离线');
         $('#accounts-list').innerHTML = config.accounts.map(item => L.tpl`<div class="list-item"><strong>${escapeHtml(item.name)}</strong> <span class="badge">${item.auth_type==='global_key'?'Global API Key':'API Token'}</span><p>${config.zones.filter(z => z.account_id === item.id).map(z => escapeHtml(z.name)).join(' · ') || L('尚未同步 Zone')}</p><button class="secondary small" data-sync="${item.id}" ${Number(item.active)?'':'disabled'}>同步 Zone</button></div>`).join('') || empty;
-        $('#profiles-list').innerHTML = config.profiles.map(item => L.tpl`<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml(item.zone_name)}<br>标准入口：${escapeHtml(item.cname_target||L('按已有优选配置纳管'))}<br>默认回源：${escapeHtml(item.fallback_origin)}</p><div class="actions"><button class="secondary small" data-profile-check="${item.id}">检查状态</button><button class="secondary small" data-profile-setup="${item.id}">设置入口与默认回源</button></div></div>`).join('') || empty;
+        $('#profiles-list').innerHTML = config.profiles.map(item => L.tpl`<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml(item.zone_name)}<br>标准入口：${escapeHtml(item.cname_target||L('未配置，验证时使用默认回源'))}<br>默认回源：${escapeHtml(item.fallback_origin)}</p><div class="actions"><button class="secondary small" data-profile-check="${item.id}">检查状态</button><button class="secondary small" data-profile-setup="${item.id}">设置入口与默认回源</button></div></div>`).join('') || empty;
+        for(const button of $('[data-profile-setup]')){
+            button.hidden=!config.profiles.find(profile=>String(profile.id)===button.dataset.profileSetup)?.cname_target;
+        }
         $('#entries-list').innerHTML = config.entries.map(item => `<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml((item.hostname?item.hostname+' → ':'')+(item.kind === 'standard' ? L('使用所属 SaaS 标准 CNAME') : item.targets.join(' · ')))}</p><span class="badge">${escapeHtml(item.hostname?(item.route_state==="applied"?L("入口已配置"):L("待首次接入创建")):item.kind)}</span></div>`).join('') || empty;
         $('#origins-list').innerHTML = config.origins.map(item => `<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml(item.hostname)}<br>${escapeHtml(config.profiles.find(p => p.id === item.profile_id)?.name ?? '')} · ${item.mode === 'custom' ? L('独立回源') : L('SaaS 默认回源')}</p></div>`).join('') || empty;
         ['accounts','profiles','entries','origins'].forEach(resource=>$$(`#${resource}-list .list-item`).forEach((node,index)=>node.insertAdjacentHTML('beforeend',configActions(resource,config[resource][index]))));
@@ -402,10 +419,43 @@ if (document.body.hasAttribute('data-panel')) {
     function recordReference(item){return {id:item.managed===false?item.id:Number(item.id),hostname:item.hostname,...(item.managed===false?{expected_fingerprint:item.expected_fingerprint}:{expected_version:Number(item.config_version)})};}
     function requestReference(item){return {id:item.id,...(typeof item.id==='string'?{expected_fingerprint:item.expected_fingerprint,...(item.expected_rrset?{expected_rrset:item.expected_rrset}:{}),...(item.changes?{changes:item.changes}:{})}:{expected_version:item.expected_version})};}
     const bulkDeleteNames={delete_records:L('删除当前接入解析及面板创建的 SaaS 资源'),restore:L('恢复原 DNS，保留主机名'),delete_remote:L('恢复原 DNS 并删除自有主机名'),forget:L('仅移除面板管理')};
+    function availableEntries(select,profile,preferred){
+        const standard=new Set(config.entries.filter(entry=>entry.kind==='standard').map(entry=>String(entry.id)));
+        const unavailable=preferred&&profile&&!profile.cname_target;
+        for(const option of select.options)option.disabled=Boolean(unavailable&&standard.has(option.value));
+        if(select.selectedOptions[0]?.disabled){
+            const choices=Array.from(select.options).filter(option=>option.value&&!option.disabled);
+            select.value=choices.length===1?choices[0].value:'';
+        }
+    }
+    function sourcePrefix(scope,zone,visible){
+        const input=$('#'+scope+'-prefix');
+        $('#'+scope+'-prefix-wrap').hidden=!visible;
+        input.disabled=!visible;
+        $('#'+scope+'-suffix').textContent=zone?'.'+zone:'';
+    }
+    for(const generate of $$('[data-generate-prefix]')){
+        generate.addEventListener('click',()=>{
+            const input=$('#'+generate.dataset.generatePrefix+'-prefix');
+            input.value='src-'+Array.from(crypto.getRandomValues(new Uint8Array(6)),n=>n.toString(16).padStart(2,'0')).join('');
+            input.dispatchEvent(new Event('input',{bubbles:true}));
+        });
+    }
+    function bulkPrefix(){
+        const row=visibleRecords.get(String(bulkContext.records[0].id));
+        const managed=row?.applied_config,origin=managed?.origin;
+        const profile=managed?.profile??config.profiles.find(p=>String(p.id)===$('#bulk-profile').value);
+        const editable=bulkContext.hasRaw||Boolean(origin&&!origin.external_dns&&(origin.source_ip||origin.source_hostname));
+        availableEntries($('#bulk-entry'),bulkContext.records.length===1?profile:null,bulkContext.mode==='preferred');
+        sourcePrefix('bulk',profile?.zone_name,bulkContext.mode==='preferred'&&bulkContext.records.length===1&&editable);
+        $('#bulk-profile').closest('label').hidden=!bulkContext.hasRaw;
+        $('#bulk-source').closest('details').hidden=!bulkContext.hasRaw;
+    }
+    $('#bulk-profile').addEventListener('change',bulkPrefix);
     function setBulkBusy(value){
         bulkBusy=value;$$('#bulk-dialog button,#bulk-delete-mode').forEach(element=>element.disabled=value);
         if(!value){$('#bulk-confirm').disabled=!bulkContext?.ready?.length||bulkContext.submitted;$('#bulk-preview').disabled=Boolean(bulkContext?.submitted);$('#bulk-delete-mode').disabled=Boolean(bulkContext?.submitted);}
-        for(const input of $$('#bulk-preferred-options input,#bulk-preferred-options select'))input.disabled=value||Boolean(bulkContext?.submitted);
+        for(const input of $$('#bulk-preferred-options input,#bulk-preferred-options select'))input.disabled=value||Boolean(bulkContext?.submitted)||Boolean(input.closest('[hidden]'));
         $('#raw-back-edit').disabled=value||Boolean(bulkContext?.submitted);
     }
     function renderBulk(items,submitted=false){
@@ -421,11 +471,13 @@ if (document.body.hasAttribute('data-panel')) {
         context.payload={action:context.action,records:context.records.map(requestReference),...(context.action==='set_mode'?{dns_mode:context.mode}:context.action==='delete'?{mode:context.hasRaw?'delete_records':$('#bulk-delete-mode').value}:{})};
         if(context.action==='set_mode'&&context.mode==='preferred'){
             if($('#bulk-entry').value)context.payload.entry_id=Number($('#bulk-entry').value);if($('#bulk-profile').value)context.payload.profile_id=Number($('#bulk-profile').value);
+            const prefix=$('#bulk-prefix').value.trim();
+            if(prefix&&!$('#bulk-prefix-wrap').hidden)context.payload.source_prefix=prefix;
             const source=$('#bulk-source').value.trim();if(source)context.payload[source.includes(':')||/^[\d.]+$/.test(source)?'source_ip':'source_hostname']=source;context.payload.include_same_name=$('#bulk-same-name').checked;
         }
         $('#bulk-title').textContent=context.action==='update'?L('确认 DNS 修改'):context.action==='set_mode'?`${context.records.length===1?'':L('批量')}${dnsModeNames[context.mode]}`:L('删除所选记录');
         $('#bulk-description').textContent=L.tpl`已选择 ${context.records.length} 条记录。确认前逐条检查版本和任务状态；失败记录会跳过。`;
-        $('#bulk-mode-help').textContent=context.action==='update'?L('请核对字段差异，确认后才执行修改。'):context.action==='set_mode'?(context.mode==='preferred'?L('原有记录按所选 SaaS 与优选目标转换，验证就绪后切换；未提交前保留原解析。'):L('原有记录仅调整代理状态；已纳管记录使用其当前源站配置。确认后执行。')):(context.hasRaw?L('仅删除所选原记录 ID；已纳管记录按既有归属规则清理，无关 DNS 保留。'):bulkDeleteNames[context.payload.mode]);
+        $('#bulk-mode-help').textContent=context.action==='update'?L('请核对字段差异，确认后才执行修改。'):context.action==='set_mode'?(context.mode==='preferred'?L('确认后会先移除冲突的业务 CNAME，再申请 SaaS 并写入验证解析，期间可能短暂中断。预览不会修改解析。'):L('原有记录仅调整代理状态；已纳管记录使用其当前源站配置。确认后执行。')):(context.hasRaw?L('仅删除所选原记录 ID；已纳管记录按既有归属规则清理，无关 DNS 保留。'):bulkDeleteNames[context.payload.mode]);
         $('#bulk-summary').textContent=L('正在检查选中的记录…');
         try{
             const result=await api(`/api/v1/zones/${context.zoneId}/records/bulk`,'POST',{...context.payload,preview:true});
@@ -439,6 +491,12 @@ if (document.body.hasAttribute('data-panel')) {
         bulkContext={zoneId:selectedZoneId,action,mode,records,hasRaw:records.some(row=>typeof row.id==='string'),ready:[],submitted:false};$('#bulk-delete-mode').value='delete_records';$('#bulk-delete-options').hidden=action!=='delete'||bulkContext.hasRaw;
         $('#bulk-preferred-options').hidden=action!=='set_mode'||mode!=='preferred';$('#raw-back-edit').hidden=action!=='update';
         options($('#bulk-entry'),config.entries.filter(row=>Number(row.active)));options($('#bulk-profile'),config.profiles.filter(row=>Number(row.active)));$('#bulk-entry').value=config.defaults.entry_id??'';$('#bulk-profile').value=config.defaults.profile_id??'';$('#bulk-source').value='';$('#bulk-same-name').checked=false;
+        if(bulkContext.hasRaw){
+            for(const select of [$('#bulk-profile'),$('#bulk-entry')]){
+                if(!select.value&&select.options.length===2)select.selectedIndex=1;
+            }
+        }
+        $('#bulk-prefix').value='';bulkPrefix();
         $('#bulk-result-rows').replaceChildren();$('#bulk-dialog').showModal();await previewBulk();
     }
     function rawEditFields(){const form=$('#raw-dns-form'),type=$('[name="type"]',form).value.trim().toUpperCase();$('#raw-priority-label').hidden=!['MX','URI'].includes(type);$('#raw-proxy-label').hidden=!['A','AAAA','CNAME'].includes(type);if($('#raw-proxy-label').hidden)$('[name="proxied"]',form).checked=false;}
@@ -488,12 +546,20 @@ if (document.body.hasAttribute('data-panel')) {
         $('#record-origin').disabled=type!=='preset';$('#record-origin').required=type==='preset';
         $('#record-entry-label').hidden=mode!=='preferred';
         $('[value="preset"]',$('#record-type')).disabled=mode!=='preferred';
-        const entry=config.entries.find(e=>String(e.id)===$('#record-entry').value),profile=config.profiles.find(p=>String(p.id)===$('#record-profile').value);
+        const profile=config.profiles.find(p=>String(p.id)===$('#record-profile').value);
+        availableEntries($('#record-entry'),profile,mode==='preferred');
+        const entry=config.entries.find(e=>String(e.id)===$('#record-entry').value);
+        sourcePrefix('record',profile?.zone_name,mode==='preferred'&&type!=='preset'&&form.dataset.externalSource!=='1');
         const destinations=entry?.kind==='standard'?profile?.cname_target:(entry?.targets??[]).join(' / ');
         const targets=entry?.hostname?`${entry.hostname} → ${destinations}`:destinations;
         const origin=config.origins.find(item=>String(item.id)===$('#record-origin').value);
         const source=ip?($('[name="source_ip"]',form).value||L('回源 IP')):(cname?($('[name="source_hostname"]',form).value||L('回源 CNAME 域名')):origin?.hostname);
-        $('#record-preview').textContent=mode==='preferred'?L.tpl`业务 CNAME → ${targets||L('请选择优选目标')}；网站回源 → ${source||L('请选择回源地址')}。`:L.tpl`${mode==='proxied'?L('开云'):L('关云')}：${cname?'CNAME':'A / AAAA'} 指向 ${source}。`;
+        const prefix=$('#record-prefix').disabled?'':$('#record-prefix').value.trim().toLowerCase();
+        const destination=prefix&&profile?prefix+'.'+profile.zone_name+' → '+source:source;
+        $('#record-preview').textContent=mode==='preferred'?L.tpl`业务 CNAME → ${targets||L('请选择优选目标')}；网站回源 → ${destination||L('请选择回源地址')}。`:L.tpl`${mode==='proxied'?L('开云'):L('关云')}：${cname?'CNAME':'A / AAAA'} 指向 ${source}。`;
+        if(mode==='preferred'&&($('[name="replace_existing"]',form).checked||form.dataset.oldMode&&form.dataset.oldMode!=='preferred')){
+            $('#record-preview').textContent+=' '+L('替换冲突的业务 CNAME 时可能短暂中断。');
+        }
         $('button.primary',form).textContent=$('[name="domain_id"]',form).value?L('保存修改'):(mode==='preferred'?L('保存并自动接入'):L('保存 DNS 记录'));
     }
     async function openRecord(id){
@@ -509,6 +575,10 @@ if (document.body.hasAttribute('data-panel')) {
         $('#record-profile').disabled=Boolean(detail);recordOrigins();
         if(!detail&&config.defaults.origin_id)$('#record-origin').value=config.defaults.origin_id;
         const source=detail?.applied_config.origin;
+        form.dataset.externalSource=source?.external_dns?'1':'';
+        form.dataset.oldMode=detail?.applied_config.dns_mode??'';
+        $('#record-prefix').placeholder=source&&!source.external_dns&&detail.applied_config.dns_mode==='preferred'
+            ?source.hostname.split('.')[0]:L('留空自动生成');
         $('[value="preset"]',$('#record-type')).hidden=!source||Boolean(source.source_ip||source.source_hostname);
         if(source){$('#record-type').value=source.source_ip?'auto':(source.source_hostname?'CNAME':'preset');$('[name="source_ip"]',form).value=source.source_ip??'';$('[name="source_hostname"]',form).value=source.source_hostname??'';if(!source.source_ip&&!source.source_hostname)$('#record-origin').value=detail.origin_id;}
         else{$('#record-type').value='auto';}
@@ -696,7 +766,10 @@ if (document.body.hasAttribute('data-panel')) {
     $('#record-origin').addEventListener('change',recordPreview);
     $('[name="source_ip"]',$('#record-form')).addEventListener('input',recordPreview);
     $('[name="source_hostname"]',$('#record-form')).addEventListener('input',recordPreview);
+    $('#record-prefix').addEventListener('input',recordPreview);
+    $('[name="replace_existing"]',$('#record-form')).addEventListener('change',recordPreview);
     $('#record-form').addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;busy($('button.primary',form),async()=>{const data=fields(form),id=data.domain_id;delete data.domain_id;
+        if(!data.source_prefix?.trim())delete data.source_prefix;
         if(data.type==='auto')data.type=data.source_ip.includes(':')?'AAAA':'A';
         if(data.type==='preset'){delete data.source_ip;delete data.source_hostname;}
         if(data.source_ip&&(data.type==='AAAA')!==data.source_ip.includes(':'))throw new Error(L('回源类型与源站 IP 不匹配'));
@@ -722,7 +795,7 @@ if (document.body.hasAttribute('data-panel')) {
             const resource = form.dataset.resource; const data=fields(form);
             const editing=form.dataset.editId||(resource==='profiles'?config.profiles.find(profile=>String(profile.account_id)===String(data.account_id)&&profile.zone_id===data.zone_id)?.id:null);
             if(resource==='profiles'){
-                if(!data.name||!data.cname_target||!data.fallback_origin)$('#profile-manual').open=true;
+                if(!data.name||!data.fallback_origin)$('#profile-manual').open=true;
                 if(!form.reportValidity())return;
             }
             const makeDefault=resource==='entries'&&$('[name="make_default"]',form).checked;delete data.make_default;
@@ -805,7 +878,7 @@ if (document.body.hasAttribute('data-panel')) {
             if(resource==='entries')$('[name="make_default"]',form).checked=Number(config.defaults.entry_id)===Number(row.id);
             if(resource==='origins') options($('[name="profile_id"]',form),config.profiles);
             for(const [key,value] of Object.entries(row)){const input=$(`[name="${key}"]`,form);if(input) input.value=Array.isArray(value)?value.join('\n'):(value??'');}
-            if(resource==='profiles'&&!row.cname_target)$('[name="cname_target"]',form).required=false;
+            if(resource==='profiles')$('[name="cname_target"]',form).required=Boolean(row.cname_target);
             if(resource==='entries'){
                 $('#entry-legacy-option').hidden=Boolean(row.hostname);$('#entry-use-alias').checked=Boolean(row.hostname);
                 if(row.hostname){const zone=config.zones.find(item=>Number(item.id)===Number(row.zone_ref));$('#entry-zone').value=row.zone_ref;$('#entry-record').value=zone?row.hostname.slice(0,-zone.name.length-1):row.hostname;}
@@ -827,6 +900,9 @@ if (document.body.hasAttribute('data-panel')) {
             const detail = await api(`/api/v1/domains/${button.dataset.detail}`); $('#detail-title').textContent = detail.hostname;
             const actions = ['diagnose','retry','pause','resume','cancel','rollback'];
             const actionNames = {diagnose:L('重新诊断'),retry:L('重试任务'),pause:L('暂停'),resume:L('继续'),cancel:L('取消任务'),rollback:L('回滚最近变更')};
+            if(Number(detail.adopted)&&['inspect','revalidate'].includes(detail.jobs[0]?.kind)&&['expired','validation_timed_out'].includes(detail.ssl_status)&&['needs_attention','failed'].includes(detail.jobs[0]?.status)&&JSON.parse(detail.jobs[0].context_json||'{}').inventory_run_id){
+                actionNames.retry=L('重试证书验证');
+            }
             const verificationLabels = {present:L('待清理'),deleted:L('已删除'),retained:L('保留原有记录'),external_change:L('发现外部修改')};
             const verificationRows = detail.verification_records.map(record => `<tr><td>${record.purpose === 'ownership' ? L('域名所有权') : L('证书验证')}</td><td>${escapeHtml(record.name)}</td><td>${Number(record.owned) ? L('面板创建') : L('原有记录')}</td><td>${escapeHtml(verificationLabels[record.status] ?? record.status)}</td></tr>`).join('');
             const jobRows = detail.jobs.map(job => `<tr><td>#${job.id}</td><td>${escapeHtml(labels[job.stage] ?? job.stage)}</td><td>${badge(job.status)}</td><td>${escapeHtml(L.message(job.last_error ?? '—'))}</td></tr>`).join('');

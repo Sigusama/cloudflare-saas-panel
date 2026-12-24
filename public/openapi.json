@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.24",
+    "version": "0.1.0-beta.25",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -4000,6 +4000,12 @@
             "type": "string",
             "description": "Public IPv4 or IPv6 origin; mutually exclusive with source_hostname. One hostname per request when set."
           },
+          "source_prefix": {
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)?$",
+            "description": "Optional single DNS label for a managed IP or CNAME origin in the SaaS zone. Omit for automatic naming on creation or to keep the current alias when the source is unchanged. Bulk requests accept a prefix only when switching one record to preferred mode."
+          },
           "source_hostname": {
             "type": "string",
             "description": "CNAME origin, normalized as a hostname; mutually exclusive with source_ip. One hostname per request when set."
@@ -4058,6 +4064,12 @@
           "source_ip": {
             "type": "string",
             "description": "Public IPv4 or IPv6 origin; mutually exclusive with source_hostname. One hostname per request when set."
+          },
+          "source_prefix": {
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)?$",
+            "description": "Optional single DNS label for a managed IP or CNAME origin in the SaaS zone. Omit for automatic naming on creation or to keep the current alias when the source is unchanged. Bulk requests accept a prefix only when switching one record to preferred mode."
           },
           "source_hostname": {
             "type": "string",
@@ -4128,6 +4140,12 @@
           "source_ip": {
             "type": "string",
             "description": "Public IPv4 or IPv6 origin; mutually exclusive with source_hostname. One hostname per request when set."
+          },
+          "source_prefix": {
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)?$",
+            "description": "Optional single DNS label for a managed IP or CNAME origin in the SaaS zone. Omit for automatic naming on creation or to keep the current alias when the source is unchanged. Bulk requests accept a prefix only when switching one record to preferred mode."
           },
           "source_hostname": {
             "type": "string",
@@ -4325,6 +4343,12 @@
           },
           "source_ip": {
             "type": "string"
+          },
+          "source_prefix": {
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)?$",
+            "description": "Optional single DNS label for a managed IP or CNAME origin in the SaaS zone. Omit for automatic naming on creation or to keep the current alias when the source is unchanged. Bulk requests accept a prefix only when switching one record to preferred mode."
           },
           "source_hostname": {
             "type": "string"
@@ -4581,7 +4605,7 @@
     }
   },
   "externalDocs": {
-    "url": "https://github.com/Sigusama/cloudflare-saas-panel/blob/v0.1.0-beta.24/docs/API.md",
+    "url": "https://github.com/Sigusama/cloudflare-saas-panel/blob/v0.1.0-beta.25/docs/API.md",
     "description": "Detailed Chinese API contract and administrator-only endpoints"
   }
 }

@@ -20,6 +20,8 @@ final class DnsPreference
         $entryConfig=(new EntryAlias($this->db))->capture($entry);$entryTargets=json_decode($entry['targets'],true);
         if($entry['kind']==='standard'&&empty($profile['cname_target'])){throw new AppException('该站点未设置标准 CNAME，请选择已配置的优选入口');}
         $options=['profile_id'=>(int)$profile['id'],'entry_id'=>(int)$entry['id'],'include_same_name'=>Validator::boolean($input['include_same_name']??false)];
+        $prefix=ManagedOrigin::prefix($input['source_prefix']??'');
+        if($prefix!==''){$options['source_prefix']=$prefix;}
         if(array_key_exists('check',$input)){$options['check']=DomainConfig::checkOptions($input['check'],$defaults['check']);}
         if(array_key_exists('source_ip',$input)&&array_key_exists('source_hostname',$input)){throw new AppException('回源 IP 和 CNAME 只能填写一个');}
         if(!empty($input['source_ip'])){$options['source_ip']=Validator::publicIp($input['source_ip']);}
@@ -31,6 +33,7 @@ final class DnsPreference
                 (new SaasAdoption($this->db,$this->cloud,new Configuration($this->db,new \Panel\Core\Crypto(\Panel\Core\Config::read()['key']),$this->cloud)))->adopt($options['adopt']['run_id'],[...$options['adopt'],'preview'=>true],'preview');break 2;
             }
         }
+        if(isset($options['adopt'])&&$prefix!==''){throw new AppException('已有 SaaS 保留原回源，请在纳管后编辑回源前缀');}
         if(!isset($options['adopt'])){
             $addresses=array_values(array_filter($rrset,fn($r)=>in_array($r['type'],['A','AAAA','CNAME'],true)));
             if(count($addresses)>1&&(!$options['include_same_name']||!isset($options['source_ip'])&&!isset($options['source_hostname']))){throw new AppException('同名有多条地址记录：请明确填写回源，并勾选替换同名全部地址记录；预览将显示完整范围');}
@@ -40,11 +43,12 @@ final class DnsPreference
                     $options['source_hostname']=Validator::hostname($record['content']);
                 }else{$options['source_ip']=Validator::publicIp($record['content']);}
             }
+            (new ManagedOrigin($this->db))->checkSource($profile,$host,$options['source_ip']??null,$options['source_hostname']??null,$prefix);
         }
         $options['profile_guard']=array_intersect_key($profile,array_flip(['id','account_id','zone_id','zone_name','cname_target','fallback_origin']));$options['entry_guard']=$entryConfig;
         $target=!empty($entry['hostname'])?$entry['hostname']:($entry['kind']==='standard'?$profile['cname_target']:($entryTargets[0]??''));
         $desired=!empty($entry['hostname'])||$entry['kind']!=='ip'?[['name'=>$host,'type'=>'CNAME','content'=>$target,'ttl'=>60,'proxied'=>false]]:array_map(fn($ip)=>['name'=>$host,'type'=>str_contains($ip,':')?'AAAA':'A','content'=>$ip,'ttl'=>60,'proxied'=>false],$entryTargets);
-        return ['options'=>$options,'after'=>[...array_values(array_filter($rrset,fn($r)=>!in_array($r['type'],['A','AAAA','CNAME'],true))),...$desired],'message'=>'确认后准备 SaaS / TXT 验证与回源，再切换优选；原有无关 DNS 保留'];
+        return ['options'=>$options,'after'=>[...array_values(array_filter($rrset,fn($r)=>!in_array($r['type'],['A','AAAA','CNAME'],true))),...$desired],'message'=>'确认后自动处理冲突的 CNAME、SaaS 与 TXT 验证，保留无关 DNS'];
     }
     public function start(array $zone,array $record,array $options,string $actor):array
     {
@@ -68,6 +72,6 @@ final class DnsPreference
     public function configure(int $domain,array $options,string $actor):array
     {
         $row=$this->db->one('SELECT * FROM domains WHERE id=?',[$domain]);
-        return (new DomainService($this->db))->configure($domain,['dns_mode'=>'preferred','entry_id'=>$options['entry_id'],'expected_version'=>(int)$row['config_version'],'replace_existing'=>true,'preserve_dns_until_ready'=>true]+array_intersect_key($options,array_flip(['source_ip','source_hostname','approved_dns','check'])),$actor);
+        return (new DomainService($this->db))->configure($domain,['dns_mode'=>'preferred','entry_id'=>$options['entry_id'],'expected_version'=>(int)$row['config_version'],'replace_existing'=>true,'preserve_dns_until_ready'=>true]+array_intersect_key($options,array_flip(['source_ip','source_hostname','source_prefix','approved_dns','check'])),$actor);
     }
 }

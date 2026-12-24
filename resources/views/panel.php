@@ -53,7 +53,7 @@
 <label><?= e(tr('已开通 SaaS 的主域名')) ?><select name="zone_id" id="profile-zone" required></select></label>
 <button type="button" class="secondary" id="profile-discover"><?= e(tr('从 CF 自动读取')) ?></button><p class="hint" id="profile-discovery-status" role="status"><?= e(tr('选择主域名后自动读取默认回源与标准接入域名。')) ?></p>
 <label id="profile-candidate-label" hidden><?= e(tr('选择标准接入域名')) ?><select id="profile-candidates"></select></label>
-<details id="profile-manual"><summary><?= e(tr('高级：手动填写或修改')) ?></summary><label><?= e(tr('配置名称')) ?><input name="name" required></label><label><?= e(tr('标准 CNAME 目标')) ?><input name="cname_target" required placeholder="saas.example.com"></label><label><?= e(tr('默认回源主机名')) ?><input name="fallback_origin" required placeholder="origin.example.com"></label></details>
+<details id="profile-manual"><summary><?= e(tr('高级：手动填写或修改')) ?></summary><label><?= e(tr('配置名称')) ?><input name="name" required></label><label><?= e(tr('标准 CNAME 目标（选填）')) ?><input name="cname_target" placeholder="saas.example.com"></label><label><?= e(tr('默认回源主机名')) ?><input name="fallback_origin" required placeholder="origin.example.com"></label></details>
 <button class="primary"><?= e(tr('保存接入配置')) ?></button></form><div class="card"><h2><?= e(tr('已保存 CF SaaS服务设置')) ?></h2><div id="profiles-list"></div></div></div></section>
 <section id="page-entries" class="page-section" hidden><div class="split"><form class="card" data-resource="entries">
 <h2><?= e(tr('添加优选目标')) ?></h2><label id="entry-legacy-option" class="checkbox" hidden><input type="checkbox" id="entry-use-alias" checked><?= e(tr('绑定自定义入口域名')) ?></label>
@@ -87,7 +87,7 @@ GET  /api/v1/logs</pre><p class="hint"><?= e(tr('完整参数与示例见仓库 
 </main><footer><?= e(tr('Cloudflare SaaS自动接入面板 · v')) ?><?= e(\Panel\Core\Version::current()) ?> <a href="https://github.com/Sigusama/cloudflare-saas-panel/tree/v<?= e(rawurlencode(\Panel\Core\Version::current())) ?>"><?= e(tr('源码')) ?> · AGPLv3</a><span><?= e(tr('所有检测以实际执行结果为准')) ?></span></footer></div>
 <dialog id="inventory-adopt-dialog" class="wide-dialog">
   <div class="dialog-head"><h2><?= e(tr('核对并纳入管理')) ?></h2><button class="text-button" data-close="inventory-adopt-dialog" aria-label="<?= e(tr('关闭')) ?>">×</button></div>
-  <p class="hint"><?= e(tr('保存当前解析与回源快照，随后执行只读检查。原有 SaaS 主机名、回源与 TXT 保留外部归属。')) ?></p>
+  <p class="hint"><?= e(tr('预览不会改动 Cloudflare。确认纳管时，证书已过期或 TXT 验证超时的域名将自动重试验证，按需添加临时 TXT。原有主机名、解析和回源保持不变。')) ?></p>
   <fieldset id="inventory-adopt-fields">
     <div class="actions inventory-confirm-actions">
       <button type="button" class="secondary small" id="inventory-toggle-confirm" aria-controls="inventory-adopt-plans" disabled><?= e(tr('全选优选确认项')) ?></button>
@@ -99,7 +99,11 @@ GET  /api/v1/logs</pre><p class="hint"><?= e(tr('完整参数与示例见仓库 
   <div class="dialog-actions"><button type="button" class="secondary" data-close="inventory-adopt-dialog"><?= e(tr('关闭')) ?></button><button type="button" class="secondary" id="inventory-preview"><?= e(tr('检查纳管计划')) ?></button><button type="button" class="primary" id="inventory-commit" disabled><?= e(tr('确认纳入管理')) ?></button></div>
 </dialog>
 <dialog id="bulk-dialog" class="wide-dialog"><div class="dialog-head"><h2 id="bulk-title"><?= e(tr('批量操作')) ?></h2><button class="text-button" data-close="bulk-dialog" aria-label="<?= e(tr('关闭')) ?>">×</button></div>
-  <div id="bulk-preferred-options" hidden><div class="form-grid"><label><?= e(tr('优选目标')) ?><select id="bulk-entry"></select></label><label><?= e(tr('原有记录接入使用的 SaaS')) ?><select id="bulk-profile"></select></label></div><details><summary><?= e(tr('回源与同名多地址设置')) ?></summary><p class="hint"><?= e(tr('单条原有记录默认使用当前 IP / CNAME 回源；已有 SaaS 保留原回源。多个同名地址需明确回源。')) ?></p><label><?= e(tr('回源 IP 或 CNAME（选填）')) ?><input id="bulk-source" placeholder="<?= e(tr('不填则保留各记录当前源站')) ?>"></label><label class="checkbox"><input type="checkbox" id="bulk-same-name"><?= e(tr('允许将同名全部 A / AAAA / CNAME 合并切换为优选')) ?></label></details></div>
+  <div id="bulk-preferred-options" hidden>
+    <div class="form-grid"><label><?= e(tr('优选目标')) ?><select id="bulk-entry"></select></label><label><?= e(tr('原有记录接入使用的 SaaS')) ?><select id="bulk-profile"></select></label></div>
+    <?php $prefixScope='bulk';require __DIR__.'/source-prefix.php'; ?>
+    <details><summary><?= e(tr('回源与同名多地址设置')) ?></summary><p class="hint"><?= e(tr('单条原有记录默认使用当前 IP / CNAME 回源；已有 SaaS 保留原回源。多个同名地址需明确回源。')) ?></p><label><?= e(tr('回源 IP 或 CNAME（选填）')) ?><input id="bulk-source" placeholder="<?= e(tr('不填则保留各记录当前源站')) ?>"></label><label class="checkbox"><input type="checkbox" id="bulk-same-name"><?= e(tr('允许将同名全部 A / AAAA / CNAME 合并切换为优选')) ?></label></details>
+  </div>
   <p id="bulk-description" class="hint"></p><label id="bulk-delete-options" hidden><?= e(tr('删除处理方式')) ?><select id="bulk-delete-mode"><option value="delete_records"><?= e(tr('删除当前接入解析，并清理面板创建的 SaaS 资源')) ?></option><option value="restore"><?= e(tr('恢复原 DNS，保留云端主机名')) ?></option><option value="delete_remote"><?= e(tr('恢复原 DNS，并删除面板创建的主机名')) ?></option><option value="forget"><?= e(tr('仅移除面板管理，保留云端资源')) ?></option></select></label>
   <p id="bulk-mode-help" class="hint"></p><div id="bulk-summary" class="bulk-summary" role="status"></div>
   <div class="table-wrap"><table><thead><tr><th><?= e(tr('选中记录')) ?></th><th><?= e(tr('版本')) ?></th><th><?= e(tr('检查 / 提交结果')) ?></th><th><?= e(tr('详情')) ?></th></tr></thead><tbody id="bulk-result-rows"></tbody></table></div>
@@ -119,6 +123,7 @@ GET  /api/v1/logs</pre><p class="hint"><?= e(tr('完整参数与示例见仓库 
     <label id="record-source-label"><?= e(tr('回源 IP')) ?><input name="source_ip" required placeholder="<?= e(tr('填写网站源站的公网 IP')) ?>"></label>
     <label id="record-hostname-label" hidden><?= e(tr('回源 CNAME 域名')) ?><input name="source_hostname" placeholder="origin.example.com" list="record-origin-suggestions"><datalist id="record-origin-suggestions"></datalist></label>
     <label id="record-entry-label"><?= e(tr('优选目标')) ?><select name="entry_id" id="record-entry" required></select><small><?= e(tr('选择已配置的自定义入口，业务记录 CNAME 到该入口。')) ?></small></label>
+    <?php $prefixScope='record';require __DIR__.'/source-prefix.php'; ?>
     <label id="record-preset-label" hidden><?= e(tr('当前回源配置')) ?><select name="origin_id" id="record-origin"></select></label>
     <details id="record-advanced"><summary><?= e(tr('高级设置（通常无需修改）')) ?></summary><label><?= e(tr('CF SaaS服务设置')) ?><select name="profile_id" id="record-profile" required></select></label><div class="form-grid"><label><?= e(tr('检查路径')) ?><input name="check_path" required value="/"></label><label><?= e(tr('预期状态码')) ?><input name="check_statuses" required></label></div><label><?= e(tr('响应关键字（可选）')) ?><input name="check_keyword" maxlength="512"></label></details>
     <p class="hint" id="record-preview"></p><label class="checkbox"><input type="checkbox" name="replace_existing"><?= e(tr('授权替换该记录已有的 A / AAAA / CNAME 解析')) ?></label>

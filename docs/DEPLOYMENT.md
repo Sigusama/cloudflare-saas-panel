@@ -9,7 +9,7 @@
 在空目录中下载一次配置文件，再根据数据库类型选择一组启动命令。
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.24/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.25/compose.yaml
 ```
 
 ### 默认使用 SQLite
@@ -19,7 +19,7 @@ docker compose up -d --wait
 docker compose logs web
 ```
 
-第一次启动会拉取 `ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.24`，在 `compose.yaml` 旁生成 `.env`，并创建 `./data`。Web 和 Worker 共用该目录，无需数据库容器。两者应在同一主机上使用本地文件系统。
+第一次启动会拉取 `ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.25`，在 `compose.yaml` 旁生成 `.env`，并创建 `./data`。Web 和 Worker 共用该目录，无需数据库容器。两者应在同一主机上使用本地文件系统。
 
 如需在首次启动前更改端口或目录，可先执行 `docker compose run --rm init sqlite`，编辑生成的 `.env`，再执行上面的启动命令。请使用面板专用数据目录，Web 启动时会调整其中的文件属主。
 
@@ -69,7 +69,7 @@ COMPOSE_PROFILES=mysql
 PANEL_DATA_DIR=panel_storage
 ```
 
-将原 `.env` 中的镜像设置更新为 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.24`。核对后执行 `docker compose pull` 和 `docker compose up -d --wait`，用原账号登录。若出现安装页，请先检查项目名和数据挂载，避免重新安装。旧 MySQL 配置有密码却缺少服务或存储设置时，初始化会停止并给出提示，可用 `docker compose logs init` 查看。
+将原 `.env` 中的镜像设置更新为 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.25`。核对后执行 `docker compose pull` 和 `docker compose up -d --wait`，用原账号登录。若出现安装页，请先检查项目名和数据挂载，避免重新安装。旧 MySQL 配置有密码却缺少服务或存储设置时，初始化会停止并给出提示，可用 `docker compose logs init` 查看。
 
 <a id="sqlite-backup"></a>
 
@@ -97,7 +97,7 @@ tar -C "$data_dir" -czf "$backup/storage.tar.gz" .
 tar -tzf "$backup/storage.tar.gz" >/dev/null
 ```
 
-在原目录的 `.env` 中新增或更新 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.24`。以后升级时改为目标标签，保留原挂载路径和端口。使用本地构建版的 SQLite 安装也可通过设置这个变量切到发布镜像。
+在原目录的 `.env` 中新增或更新 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.25`。以后升级时改为目标标签，保留原挂载路径和端口。使用本地构建版的 SQLite 安装也可通过设置这个变量切到发布镜像。
 
 ```sh
 docker compose pull
@@ -162,7 +162,7 @@ php bin/console.php worker
 
 ## 备份与升级
 
-页面页脚、`/health` 与 CLI version 可查询版本。已有 MySQL 安装升级前备份数据库和私有配置，再运行 migrate；beta.16 至 beta.24 的 MySQL 最新迁移仍为 `009_dns_operations.sql`。从 beta.13 或更早升级会先应用 008，beta.12 或更早会先应用 007；更旧版本按编号继续补齐。Docker Web 启动时自动迁移。保留原安装锁和应用密钥；早于 beta.7 的会话升级需要重新登录。CSS / JS 带版本参数，部署时同时替换模板与静态资源。
+页面页脚、`/health` 与 CLI version 可查询版本。已有 MySQL 安装升级前备份数据库和私有配置，再运行 migrate；beta.16 至 beta.25 的 MySQL 最新迁移仍为 `009_dns_operations.sql`。从 beta.13 或更早升级会先应用 008，beta.12 或更早会先应用 007；更旧版本按编号继续补齐。Docker Web 启动时自动迁移。保留原安装锁和应用密钥；早于 beta.7 的会话升级需要重新登录。CSS / JS 带版本参数，部署时同时替换模板与静态资源。
 
 原有 DNS 的编辑、删除和模式切换采用「预览 → 确认提交 → 后台执行」。确认前不改解析，确认后需要 Worker 运行，Docker Compose 已包含该服务；普通安装需保持 `php bin/console.php worker` 运行。看见 queued / waiting 仅表示未完成，任务详情可查看原值、目标、冲突和重试。只读同步、页面轮询和演示 Worker 不会自动执行未提交的方案。
 
@@ -172,7 +172,7 @@ php bin/console.php worker
 
 同时备份数据库及 storage 中的应用配置和密钥，不上传公开仓库。丢失加密密钥会导致云端凭据无法解密。升级前备份，使用迁移命令更新数据库，保留安装锁和管理员。
 
-MySQL Docker 升级：先备份数据库和 storage，将 `.env` 的 `PANEL_IMAGE` 更新为 `ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.24`，检查对应版本 Compose 变更后执行：
+MySQL Docker 升级：先备份数据库和 storage，将 `.env` 的 `PANEL_IMAGE` 更新为 `ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.25`，检查对应版本 Compose 变更后执行：
 
 ```sh
 docker compose pull
@@ -194,7 +194,7 @@ PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh
 
 需要 Linux Docker 主机及 curl。脚本在隔离 Compose 项目中使用随机 Web 端口，验证构建、首次生成并保留 `.env`、安装、公开 API、Worker 健康、重启和容器重建，并执行所选数据库的集成测试。GitHub Actions 对两种数据库运行相同检查。版本标签 `v<VERSION>` 或手动触发的发布任务还会用发布的 GHCR 镜像重复验收。
 
-测试实际镜像可使用 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.24 sh tests/docker-smoke.sh`，该模式直接测试已发布镜像。
+测试实际镜像可使用 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.25 sh tests/docker-smoke.sh`，该模式直接测试已发布镜像。
 
 HTTP 测试显式启用 `TEST_HTTP_ISOLATED=1` 并在生成模拟任务前写入私有 `preview_mode=1`，禁止测试 Worker 使用模拟 Token 调用真实 Cloudflare；Worker 仍更新心跳，演示心跳不获取域名操作锁。这只用于测试库，正常安装不设置该值。脚本完成重启与心跳检查后停止该测试 Worker，再运行自己驱动的模拟云端集成测试；使用同一 MySQL 的集成 / HTTP 套件应顺序执行，避免操作锁竞争。
 
@@ -226,7 +226,11 @@ Cloudflare for SaaS、客户 DNS 操作权限和公共入口兼容性在应用�
 
 记录提供「关云 · 仅 DNS」「开小黄云」「优选」。前两种直接写客户 Zone 的源站 A / AAAA，分别关闭或开启代理；只有优选模式执行下面的 SaaS 回源接入。普通 DNS 记录保存后核对云端 DNS 内容和代理状态，不代表已验证网站 HTTPS 可用。Cloudflare 的代理语义参见[代理状态文档](https://developers.cloudflare.com/dns/proxy-status/)。
 
-填写源站 IP 时，SaaS Token 还需能编辑 SaaS Zone 的 DNS。面板创建独立的橙云主机名作为 Custom Origin，客户侧 CNAME 指向自定义优选入口，入口再指向优选 CNAME / IP 组。自动回源与共享 fallback 分离，不会因为修改一条记录而改动其他域名。
+填写源站 IP 或 CNAME 时，SaaS Token 还需能编辑 SaaS Zone 的 DNS。面板创建独立的橙云主机名作为 Custom Origin。可填写回源前缀、点「生成」或留空。客户侧 CNAME 指向自定义优选入口，入口再指向优选 CNAME 或 IP 组。
+
+新建优选记录可直接填写独立源站并选择优选目标。没有单独的标准 CNAME 时，面板会先核对已生效的默认回源，再用它作为临时验证目标。请确认该回源已在 Cloudflare 启用代理且状态为 active。参见 [Cloudflare SaaS 初始设置](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/start/getting-started/)和[实时验证](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/domain-support/hostname-validation/realtime-validation/)。
+
+切换已有 CNAME 时请保留原记录供面板核对和恢复。确认后后台会在申请主机名前移除冲突的记录，随后写入验证 CNAME。两次写入之间可能短暂中断，建议在低流量时操作。申请失败后检查任务日志和恢复结果。
 
 Cloudflare 的独立回源要求有效的代理主机名。独立回源默认使用该回源主机名作为 SNI，Host 为业务域名；SNI 重写受账号能力限制。因此需核对源站的虚拟主机、证书及 TLS / SNI 配置，不能假定只填 IP 后任意源站都兼容。本项目不会关闭 TLS 验证或自动降低云端 SSL 安全等级；实际业务访问检查通过后才标记接入完成。相关条件见 [Cloudflare 独立回源说明](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/start/advanced-settings/custom-origin/)。
 
@@ -236,7 +240,9 @@ Cloudflare 的独立回源要求有效的代理主机名。独立回源默认使
 
 Web 添加 / 同步账号后，自动同步所有启用 CF 账号的 Zone 并开始读取；在「导入已有 SaaS」可重新读取或继续未完成批次。此页用于首次接管历史配置，日常在域名管理创建或编辑记录。业务 DNS Zone 可以与 SaaS 服务 Zone 不同，未配置 SaaS 默认回源时会显示「未配置（普通 DNS 不受影响）」，不需要为每个主域名都配置 SaaS。仅用于读取的 Token 可使用 Zone Read、DNS Read、SSL and Certificates Read；现有 DNS Edit / SSL Edit 权限也覆盖相应读取。Token 资源须包含 SaaS、业务 DNS、入口与回源涉及的 Zone。读取成功不代表已验证写权限，后续编辑仍需对应 Edit 权限。
 
-读取、预览和纳管确认均不写 CF；确认重新 GET 核对快照，并创建本地 inspect 任务。正常安装需运行 Worker 才能完成只读访问检查。Demo 显示本地示例来源且禁止 Worker 执行，排队不等于真实 CF 已验收。已有源站、主机名和 TXT 归属保留；从其他服务器接管现有资源用读取 / 纳管，JSON 导入表示创建接入计划，不能代替原资源接管或完整灾备。
+读取和预览只读。确认后，面板重新核对快照并排队，默认由 Worker 执行只读检查。若原证书已过期或 TXT 验证超时，Worker 会自动刷新原 SaaS 主机名的证书验证，按需添加临时 TXT。此时 SaaS 站点需要 SSL and Certificates Edit，验证记录所在 Zone 需要 DNS Edit。主机名、优选解析和回源保持不变。检查通过后仅清理本次创建的 TXT。若替换证书已生效，则跳过刷新。
+
+遇到缺少写权限或验证委托冲突，请先核对账号权限和验证名称，再从域名详情重试任务。定期检查仍为只读。Demo 禁止 Worker 执行。从其他服务器接管现有资源请使用「导入已有 SaaS」。JSON 导入用于创建接入计划，完整灾备请备份数据库和私有配置。
 
 ## 通过面板添加 Cloudflare 主域名
 

@@ -38,6 +38,11 @@ final class Transfer
                 $document['origins'][]=['ref'=>$originRef,'name'=>$origin['name'],'profile_ref'=>(string)$row['profile_id'],'mode'=>$origin['mode'],'hostname'=>$origin['hostname'],'active'=>true];
                 $record['origin_ref']=$originRef;
             }
+            if(empty($origin['external_dns'])&&(isset($record['source_ip'])||isset($record['source_hostname']))){
+                $generated=ManagedOrigin::generatedPrefix($applied['profile'],$row['hostname'],$record['source_ip']??null,$record['source_hostname']??null);
+                $label=explode('.',$origin['hostname'],2)[0];
+                if($label!==$generated&&$origin['hostname']===$label.'.'.$applied['profile']['zone_name']){$record['source_prefix']=$label;}
+            }
             $document['records'][]=$record;
         }
         if (array_filter($document['records'],static fn($r):bool=>$r['dns_mode']!=='preferred')) { $document['format_version']=2; }
@@ -165,6 +170,8 @@ final class Transfer
             if (isset($row['source_ip'])) { $data['source_ip']=$row['source_ip']; }
             elseif(isset($row['source_hostname'])){if($doc['format_version']<3){throw new AppException('CNAME 回源需要导出格式版本 3 或以上');}$data['source_hostname']=$row['source_hostname'];}
             else { $data['origin_id']=$this->mapped($origins,$row['origin_ref']??null,'记录回源'); }
+            $data['source_prefix']=ManagedOrigin::prefix($row['source_prefix']??'');
+            if($data['source_prefix']!==''&&isset($data['origin_id'])){throw new AppException('请先填写回源 IP 或 CNAME 再指定前缀');}
             $data['dns_mode']=DnsMode::validate($row['dns_mode']??'preferred');
             if ($doc['format_version']===1&&$data['dns_mode']!=='preferred') { throw new AppException('非优选记录需要使用导出格式版本 2'); }
             $existing=$this->db->one('SELECT * FROM domains WHERE hostname=? AND deleted_at IS NULL FOR UPDATE',[$hostname]);
@@ -172,8 +179,8 @@ final class Transfer
                 $profileRow=$this->db->one('SELECT * FROM profiles WHERE id=?',[$data['profile_id']]);
                 $configs=new DomainConfig($this->db);
                 $applied=$configs->applied($existing);
-                $sameSource=!empty($applied['origin']['external_dns'])&&((isset($data['source_ip'])&&$data['source_ip']===($applied['origin']['source_ip']??null))||(isset($data['source_hostname'])&&$data['source_hostname']===($applied['origin']['source_hostname']??null)));
-                $originId=$sameSource?(int)$applied['origin']['id']:(isset($data['source_ip'])?(new ManagedOrigin($this->db))->select($profileRow,$hostname,$data['source_ip']):(isset($data['source_hostname'])?(new ManagedOrigin($this->db))->selectHostname($profileRow,$hostname,$data['source_hostname']):$data['origin_id']));
+                $sameSource=$data['source_prefix']===''&&!empty($applied['origin']['external_dns'])&&((isset($data['source_ip'])&&$data['source_ip']===($applied['origin']['source_ip']??null))||(isset($data['source_hostname'])&&$data['source_hostname']===($applied['origin']['source_hostname']??null)));
+                $originId=$sameSource?(int)$applied['origin']['id']:(isset($data['source_ip'])?(new ManagedOrigin($this->db))->select($profileRow,$hostname,$data['source_ip'],$data['source_prefix']):(isset($data['source_hostname'])?(new ManagedOrigin($this->db))->selectHostname($profileRow,$hostname,$data['source_hostname'],$data['source_prefix']):$data['origin_id']));
                 $expected=$configs->capture(['profile_id'=>$data['profile_id'],'entry_id'=>$data['entry_id'],'origin_id'=>$originId],null,null,$data['check']);
                 $expected['dns_mode']=$data['dns_mode'];
                 $configs->assertAvailable($expected,$data['dns_account_id']);

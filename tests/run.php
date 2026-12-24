@@ -262,8 +262,10 @@ try {
     require __DIR__.'/targets-origins.php';
     require __DIR__.'/entry-aliases.php';
     require __DIR__.'/saas-inventory.php';
+    require __DIR__.'/adoption-validation.php';
     require __DIR__.'/existing-dns.php';
     require __DIR__.'/dns-actions.php';
+    require __DIR__.'/preferred-onboarding.php';
     require __DIR__.'/saas-availability.php';
     require __DIR__.'/zone-accounts.php';
     require __DIR__.'/panel-settings.php';

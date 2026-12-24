@@ -46,9 +46,10 @@ final class Configuration
                 $zone = $this->db->one('SELECT * FROM zones WHERE account_id=? AND cf_id=? FOR UPDATE', [$account, $input['zone_id'] ?? '']);
                 if (!$zone) { throw new AppException('请先同步账号 Zone，再选择 SaaS Zone'); }
                 if ($this->db->value('SELECT id FROM profiles WHERE account_id=? AND zone_id=? AND deleted_at IS NULL',[$account,$zone['cf_id']])) { throw new AppException('该账号的 SaaS Zone 已有配置，请编辑现有配置或增加回源预设',409); }
-                $cname = Validator::hostname((string)($input['cname_target'] ?? ''));
+                $target=trim((string)($input['cname_target']??''));
+                $cname=$target===''?'':Validator::hostname($target);
                 $fallback = Validator::hostname((string)($input['fallback_origin'] ?? ''));
-                if (!Validator::zoneMatches($cname, $zone['name']) || !Validator::zoneMatches($fallback, $zone['name']) || $cname === $fallback) { throw new AppException('标准接入目标与默认回源需为 SaaS Zone 下不同的主机名'); }
+                if (($cname!==''&&!Validator::zoneMatches($cname, $zone['name'])) || !Validator::zoneMatches($fallback, $zone['name']) || $cname === $fallback) { throw new AppException('标准接入目标与默认回源需为 SaaS Zone 下不同的主机名'); }
                 $this->assertNotEntry([$cname,$fallback]);
                 $id = $this->db->insert('INSERT INTO profiles(name,account_id,zone_id,zone_name,cname_target,fallback_origin) VALUES(?,?,?,?,?,?)', [$name, $account, $zone['cf_id'], $zone['name'], $cname, $fallback]);
                 $this->db->run("INSERT INTO origins(name,profile_id,mode,hostname) VALUES(?,?,'fallback',?)",[mb_substr($name.' · 默认回源',0,100),$id,$fallback]);
@@ -84,7 +85,7 @@ final class Configuration
     }
     private function assertNotEntry(array $names):void
     {
-        foreach($names as $name){if($this->db->value('SELECT id FROM entries WHERE hostname=?',[$name])){throw new AppException('该名称已保留为优选入口，不能同时用作 SaaS 接入或回源',409);}}
+        foreach($names as $name){if($name!==''&&$this->db->value('SELECT id FROM entries WHERE hostname=?',[$name])){throw new AppException('该名称已保留为优选入口，不能同时用作 SaaS 接入或回源',409);}}
     }
     private function withUsage(string $resource,array $rows):array
     {

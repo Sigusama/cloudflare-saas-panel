@@ -42,7 +42,7 @@ final class DnsChanges
             } else {
                 $current=$dns->get($change['zone_id'],$change['record_id']);
                 if ($current!==null&&!$execute) { $this->db->run("UPDATE dns_changes SET state='cancelled' WHERE id=?",[$change['id']]);continue; }
-                if ($current !== null && (!self::same($current,$before) || ($current['comment']??'') !== ($before['comment']??'') || (int)($current['ttl']??1)!==(int)($before['ttl']??1))) { throw new AppException('计划删除的 DNS 已被外部修改，请检查：'.$before['name']); }
+                if ($current !== null && ObservedDns::fingerprint([$current])!==ObservedDns::fingerprint([$before])) { throw new AppException('计划删除的 DNS 已被外部修改，请检查：'.$before['name']); }
                 if ($current !== null) { $dns->delete($change['zone_id'],$change['record_id']); }
                 $this->db->run("UPDATE dns_changes SET state='applied' WHERE id=?", [$change['id']]);
             }
@@ -79,12 +79,67 @@ final class DnsChanges
             $owned=(bool)$this->db->value("SELECT COUNT(*) FROM dns_changes WHERE domain_id=? AND record_id=? AND action='create' AND state='applied' AND purpose='verification'",[$domain['id'],$found['id']]);
         }
         if ($saved && $saved['status']==='present' && $saved['record_id']===$found['id']) { return; }
-        $this->db->run("INSERT INTO verification_records(domain_id,purpose,name,value,fingerprint,zone_id,record_id,owned,status) VALUES(?,?,?,?,?,?,?,?,'present') ON DUPLICATE KEY UPDATE record_id=VALUES(record_id),owned=VALUES(owned),status='present'",[$domain['id'],$purpose,$name,$value,$fingerprint,$zone,$found['id'],$owned?1:0]);
+        $this->rememberTxt($domain,$job,$zone,$name,$value,$purpose,$found['id'],$owned);
+    }
+    private function rememberTxt(array $domain,array $job,string $zone,string $name,string $value,string $purpose,string $id,bool $owned):void
+    {
+        $fingerprint=hash('sha256',$purpose.'|'.$name.'|'.$value);
+        $this->db->run("INSERT INTO verification_records(domain_id,purpose,name,value,fingerprint,zone_id,record_id,owned,status) VALUES(?,?,?,?,?,?,?,?,'present') ON DUPLICATE KEY UPDATE record_id=VALUES(record_id),owned=VALUES(owned),status='present'",[$domain['id'],$purpose,$name,$value,$fingerprint,$zone,$id,$owned?1:0]);
         $this->audit->write('worker',$owned?'txt.created':'txt.reused',($owned?'已创建':'复用原有').' TXT：'.$name,(int)$domain['id'],(int)$job['id']);
     }
-    public function route(array $domain,array $job,DnsProvider $dns,array $desired): void
+    /** A TXT create can succeed even if its response is lost and the next GET is already active. */
+    public function recoverValidation(array $domain,array $job,DnsProvider $dns):void
+    {
+        $this->reconcile($domain,$job,$dns,false,(int)$job['id']);
+        $missing=$this->db->all("SELECT c.zone_id,c.record_id,c.after_json FROM dns_changes c
+            WHERE c.job_id=? AND c.domain_id=? AND c.purpose='verification' AND c.action='create' AND c.state='applied'
+            AND NOT EXISTS (SELECT 1 FROM verification_records v WHERE v.domain_id=c.domain_id AND v.zone_id=c.zone_id AND v.record_id=c.record_id)",[$job['id'],$domain['id']]);
+        foreach($missing as $change){
+            $record=json_decode($change['after_json'],true);
+            $purpose=str_starts_with($record['name'],'_cf-custom-hostname.')?'ownership':'certificate';
+            $this->rememberTxt($domain,$job,$change['zone_id'],$record['name'],trim($record['content'],'"'),$purpose,$change['record_id'],true);
+        }
+    }
+    /** Replay this job's changes against the snapshot, including new IDs returned by a restore. */
+    public function assertRoutingBaseline(array $job,array $baseline,array $current):void
+    {
+        $expected=array_column($baseline,null,'id');
+        foreach($this->db->all("SELECT action,state,record_id,after_json FROM dns_changes WHERE job_id=? AND purpose='routing' AND state IN ('applied','rolled_back') ORDER BY id",[$job['id']]) as $change){
+            $id=$change['record_id'];
+            if($change['state']==='rolled_back'){
+                if($change['action']==='delete'&&isset($expected[$id])&&$change['after_json']){
+                    $restored=json_decode($change['after_json'],true);
+                    $expected[$restored['id']]=array_replace($expected[$id],['id'=>$restored['id']]);
+                    if($restored['id']!==$id){unset($expected[$id]);}
+                }
+            }elseif($change['action']==='delete'){unset($expected[$id]);}
+            else{$expected[$id]=json_decode($change['after_json'],true);}
+        }
+        if(ObservedDns::fingerprint(array_values($expected))!==ObservedDns::fingerprint($current)){
+            throw new AppException('切换前 DNS 出现外部改动，已停止；请检查差异',409,'dns_external_change');
+        }
+    }
+    /** Release only the reviewed business CNAME. TXT and delegated validation names are out of scope. */
+    public function releaseCname(array $domain,array $job,DnsProvider $dns,array $approved,array $bootstrap):bool
+    {
+        $zone=$domain['dns_zone_id'];$name=$domain['hostname'];
+        $records=$dns->records($zone,$name);
+        $this->assertRoutingBaseline($job,$approved,$records);
+        $aliases=array_values(array_filter($records,static fn($r)=>$r['type']==='CNAME'));
+        if(!$aliases||self::same($aliases[0],$bootstrap)){return false;}
+        $record=$aliases[0];
+        if(empty($domain['replace_existing'])||count($aliases)!==1||strtolower(rtrim($record['name'],'.'))!==$name
+            ||!empty($record['locked'])||!empty($record['meta']['managed_by_apps'])||!empty($record['meta']['managed_by_argo_tunnel'])
+            ||array_filter($records,static fn($row)=>in_array($row['type'],['NS','A','AAAA'],true))){
+            throw new AppException('原 CNAME 不可替换，请核对记录和授权',409);
+        }
+        $this->mutation($domain,$job,$dns,$zone,'delete','routing',$record,null);
+        return true;
+    }
+    public function route(array $domain,array $job,DnsProvider $dns,array $desired,?array $baseline=null): void
     {
         $existing=$dns->records($domain['dns_zone_id'],$domain['hostname']);
+        if($baseline!==null){$this->assertRoutingBaseline($job,$baseline,$existing);}
         if(array_filter($existing,static fn($record)=>$record['type']==='NS')){throw new AppException('此名称已有 NS 委派，不能直接替换其他记录');}
         foreach ($existing as $record) {
             if (!in_array($record['type'],['A','AAAA','CNAME'],true)) {
@@ -158,7 +213,8 @@ final class DnsChanges
                     $compatible=in_array($before['type'],['A','AAAA','CNAME'],true)&&!array_filter($addresses,static fn($r):bool=>$r['type']==='NS'||($before['type']==='CNAME'?!in_array($r['type'],['CNAME'],true):!in_array($r['type'],['A','AAAA'],true)));
                     if ($compatible) { foreach($addresses as $record) { if (!array_filter($priorRecords,static fn($old):bool=>self::same($record,$old)&&(int)($record['ttl']??1)===(int)($old['ttl']??1)&&($record['comment']??'')===($old['comment']??''))) { $compatible=false;break; } } }
                     if ($records!==[]&&!$compatible) { throw new AppException('回滚目标已有不同记录，已停止：'.$before['name']); }
-                    $dns->create($change['zone_id'],self::payload($before));
+                    $restored=$dns->create($change['zone_id'],self::payload($before));
+                    $this->db->run("UPDATE dns_changes SET after_json=? WHERE id=?",[Validator::json($restored),$change['id']]);
                 }
             }
             $this->db->run("UPDATE dns_changes SET state='rolled_back' WHERE id=?",[$change['id']]);

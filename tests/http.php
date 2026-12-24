@@ -243,11 +243,12 @@ try {
     expectHttp($poolRecord['status']===202,'record API accepts one source IP with a separate preferred IP group');
     $poolList=requestHttp('/api/v1/zones/'.$zoneId.'/records?search='.$poolName,'GET',null,$writeAuth,false)['json']['data']['items'][0];
     expectHttp(count($poolList['dns_records'])===3&&$poolList['source']==='9.9.9.77'&&count(array_filter($poolList['dns_records'],fn($r)=>$r['type']==='AAAA'))===1,'public record view exposes every preferred IP without mixing in the source IP');
-    $cnameName='cname-'.bin2hex(random_bytes(4));$cnameRequest=['name'=>$cnameName,'type'=>'CNAME','source_hostname'=>'Origin.backend.test.','entry_id'=>$entryId];
+    $cnameName='cname-'.bin2hex(random_bytes(4));$cnameRequest=['name'=>$cnameName,'type'=>'CNAME','source_hostname'=>'Origin.backend.test.','entry_id'=>$entryId,'source_prefix'=>'web-'.$cnameName];
     $cnameRecord=requestHttp('/api/v1/zones/'.$zoneId.'/records','POST',$cnameRequest,$writeAuth,false);
     expectHttp($cnameRecord['status']===202,'public API accepts a manually selected CNAME origin');
     $cnameDetail=requestHttp('/api/v1/domains/'.$cnameRecord['json']['data']['items'][0]['domain_id'],'GET',null,$writeAuth,false);
     expectHttp($cnameDetail['json']['data']['applied_config']['origin']['source_hostname']==='origin.backend.test','HTTP CNAME origin plan preserves the normalized source address');
+    expectHttp($cnameDetail['json']['data']['applied_config']['origin']['hostname']==='web-'.$cnameName.'.customer.test','HTTP origin prefix is qualified in the selected SaaS zone');
     expectHttp(requestHttp('/api/v1/zones/'.$zoneId.'/records','POST',$cnameRequest+['source_ip'=>'9.9.9.77'],$writeAuth,false)['status']===422,'HTTP source IP and CNAME fields are mutually exclusive');
     expectHttp(requestHttp('/api/admin/export?zone_id='.$zoneId)['json']['data']['format_version']===3,'HTTP export advertises the CNAME origin format version');
     $aliasPrefix='entry-'.bin2hex(random_bytes(4));

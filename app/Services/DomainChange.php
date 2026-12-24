@@ -33,21 +33,10 @@ final class DomainChange
         $this->db->run("UPDATE jobs SET stage=?,status='queued',attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?",[$stage,$job['id']]);
         $this->audit->write('worker','change.'.$stage,$message,(int)$domain['id'],(int)$job['id']);
     }
-    private static function canonicalRecords(array $records):array
-    {
-        $out=array_map(static fn($r):string=>Validator::json(['type'=>$r['type'],'name'=>$r['name'],'content'=>$r['content'],'ttl'=>(int)($r['ttl']??1),'proxied'=>(bool)($r['proxied']??false),'comment'=>$r['comment']??'']),$records);
-        sort($out);return $out;
-    }
     private function assertDnsBaseline(array $domain,array $job,array $change):void
     {
-        $expected=[];
-        foreach (json_decode($change['baseline_dns_json']??'[]',true) as $record) { $expected[$record['id']]=$record; }
-        foreach ($this->db->all("SELECT * FROM dns_changes WHERE job_id=? AND purpose='routing' AND state='applied' ORDER BY id",[$job['id']]) as $mutation) {
-            if ($mutation['action']==='delete') { unset($expected[$mutation['record_id']]); }
-            else { $expected[$mutation['record_id']]=json_decode($mutation['after_json'],true); }
-        }
         $current=$this->cloud->dns((int)$domain['dns_account_id'])->records($domain['dns_zone_id'],$domain['hostname']);
-        if (self::canonicalRecords(array_values($expected))!==self::canonicalRecords($current)) { throw new AppException('切换前 DNS 出现外部改动，已停止；请检查差异',409,'dns_external_change'); }
+        $this->dnsChanges->assertRoutingBaseline($job,json_decode($change['baseline_dns_json'],true),$current);
     }
     public function step(array $domain,array $job):void
     {
@@ -84,15 +73,21 @@ final class DomainChange
                 $stage=!DnsMode::preferred($to)?'change_routing':($remote?'change_origin':'change_provision');
                 $this->advance($domain,$job,$stage,'切换预检通过，已保存 DNS 基线');break;
             case 'change_provision':
-                $domain=(new SaasProvision($this->db,$this->cloud))->hostname($domain,$job,$to);
+                $this->assertDnsBaseline($domain,$job,$change);
+                $copy=$domain;$copy['replace_existing']=1;
+                $domain=(new SaasProvision($this->db,$this->cloud))->hostname($copy,$job,$to,json_decode($change['baseline_dns_json'],true));
                 $remote=$this->remote($domain,$to);
                 $this->db->run('UPDATE domain_changes SET remote_before_json=?,remote_after_json=?,remote_write_planned=1 WHERE id=?',[Validator::json(self::originFields($remote)),Validator::json(self::originFields($remote)),$change['id']]);
                 $this->advance($domain,$job,'change_validation','SaaS 主机名已准备，开始标准入口和 TXT 验证');break;
             case 'change_validation':
                 $this->assertDnsBaseline($domain,$job,$change);
-                if(!empty($to['profile']['cname_target'])&&empty($context['preserve_dns_until_ready'])){$copy=$domain;$copy['replace_existing']=1;$standard=$to;$standard['entry']['kind']='standard';$this->dnsChanges->route($copy,$job,$dns,self::desired($domain,$standard));}
                 $remote=$this->remote($domain,$to);
                 if (($remote['status']??'')!=='active'||($remote['ssl']['status']??'')!=='active') {
+                    // Existing DNS can use TXT first, but Cloudflare-hosted names may require live routing.
+                    if(empty($context['preserve_dns_until_ready'])||!empty($remote['verification_errors'])||(int)$job['checks']>=2){
+                        $copy=$domain;$copy['replace_existing']=1;
+                        $this->dnsChanges->route($copy,$job,$dns,[SaasProvision::bootstrap($domain,$to['profile'])],json_decode($change['baseline_dns_json'],true));
+                    }
                     if ((int)$job['checks']>=2880) { throw new AppException('SaaS 验证等待超时，请检查后重试'); }
                     (new SaasProvision($this->db,$this->cloud))->verification($domain,$job,$remote);
                     $this->db->run("UPDATE jobs SET status='waiting',checks=checks+1,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 SECOND) WHERE id=?",[$job['id']]);return;
@@ -117,7 +112,7 @@ final class DomainChange
                 $this->assertDnsBaseline($domain,$job,$change);
                 (new EntryAlias($this->db))->ensure($domain,$job,$to,$this->cloud);
                 $copy=$domain;$copy['replace_existing']=1;
-                $this->dnsChanges->route($copy,$job,$dns,self::desired($domain,$to));
+                $this->dnsChanges->route($copy,$job,$dns,self::desired($domain,$to),json_decode($change['baseline_dns_json'],true));
                 $this->advance($domain,$job,'change_diagnose','入口已写入，验证新配置的业务访问');break;
             case 'change_diagnose':
                 (new EntryAlias($this->db))->ensure($domain,$job,$to,$this->cloud);

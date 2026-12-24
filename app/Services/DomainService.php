@@ -24,15 +24,20 @@ final class DomainService
         $dnsMode=DnsMode::validate($input['dns_mode']??'preferred');
         $check=DomainConfig::checkOptions($input['check']??[],$defaults['check']);
         $profile = $this->db->one('SELECT * FROM profiles WHERE id=? AND active=1 AND deleted_at IS NULL', [(int)($input['profile_id'] ?? 0)]);
-        if($profile&&$dnsMode==='preferred'&&empty($profile['cname_target'])){throw new AppException('该 SaaS 站点已按原配置纳管；新建接入需先设置标准接入 CNAME，已有域名不受影响');}
+        $prefix=ManagedOrigin::prefix($input['source_prefix']??'');
+        if($prefix!==''&&!isset($input['source_ip'])&&!isset($input['source_hostname'])){throw new AppException('请先填写回源 IP 或 CNAME 再指定前缀');}
+        if($profile&&$dnsMode==='preferred'&&empty($profile['cname_target'])&&
+            (empty($profile['fallback_origin'])||(!isset($input['source_ip'])&&!isset($input['source_hostname'])))){
+            throw new AppException('未设置标准 CNAME，请选择优选目标并填写独立回源 IP 或 CNAME');
+        }
         if(array_key_exists('source_ip',$input)&&array_key_exists('source_hostname',$input)){throw new AppException('回源 IP 和 CNAME 域名请选择一种');}
         if(array_key_exists('source_hostname',$input)){
             if(!$profile||count(array_unique($names))!==1){throw new AppException('指定 CNAME 回源时，每次提交一个域名并选择有效 CF 接入账号设置');}
-            $input['origin_id']=(new ManagedOrigin($this->db))->selectHostname($profile,Validator::hostname(reset($names)),$input['source_hostname']);
+            $input['origin_id']=(new ManagedOrigin($this->db))->selectHostname($profile,Validator::hostname(reset($names)),$input['source_hostname'],$prefix);
         }
         if (array_key_exists('source_ip',$input)) {
             if (!$profile||count(array_unique($names))!==1) { throw new AppException('指定源站 IP 时，每次提交一个域名并选择有效 SaaS 配置'); }
-            $input['origin_id']=(new ManagedOrigin($this->db))->select($profile,Validator::hostname(reset($names)),$input['source_ip']);
+            $input['origin_id']=(new ManagedOrigin($this->db))->select($profile,Validator::hostname(reset($names)),$input['source_ip'],$prefix);
         }
         $origin = $this->db->one('SELECT * FROM origins WHERE id=? AND active=1 AND deleted_at IS NULL', [(int)($input['origin_id'] ?? 0)]);
         $entry = $this->db->one('SELECT * FROM entries WHERE id=? AND active=1 AND deleted_at IS NULL', [(int)($input['entry_id'] ?? 0)]);
@@ -142,8 +147,25 @@ final class DomainService
                 }
             }
             if(array_key_exists('source_ip',$input)&&array_key_exists('source_hostname',$input)){throw new AppException('回源 IP 和 CNAME 域名请选择一种');}
-            if(array_key_exists('source_hostname',$input)){$input['origin_id']=!empty($before['origin']['external_dns'])&&Validator::hostname($input['source_hostname'])===($before['origin']['source_hostname']??null)?(int)$before['origin']['id']:(new ManagedOrigin($this->db))->selectHostname($before['profile'],$domain['hostname'],$input['source_hostname']);}
-            if (array_key_exists('source_ip',$input)) { $input['origin_id']=!empty($before['origin']['external_dns'])&&Validator::publicIp($input['source_ip'])===($before['origin']['source_ip']??null)?(int)$before['origin']['id']:(new ManagedOrigin($this->db))->select($before['profile'],$domain['hostname'],$input['source_ip']); }
+            $prefix=ManagedOrigin::prefix($input['source_prefix']??'');
+            $origin=$before['origin'];
+            if($prefix!==''&&!isset($input['source_hostname'])&&!isset($input['source_ip'])){
+                if(isset($input['origin_id'])||!empty($origin['external_dns'])||empty($origin['source_ip'])&&empty($origin['source_hostname'])){
+                    throw new AppException('请先填写回源 IP 或 CNAME 再指定前缀');
+                }
+                $field=!empty($origin['source_ip'])?'source_ip':'source_hostname';
+                $input[$field]=$origin[$field];
+            }
+            $sameAlias=$prefix===''||$prefix.'.'.$before['profile']['zone_name']===$origin['hostname'];
+            $managed=new ManagedOrigin($this->db);
+            if(array_key_exists('source_hostname',$input)){
+                $input['origin_id']=$sameAlias&&Validator::hostname($input['source_hostname'])===($origin['source_hostname']??null)
+                    ?(int)$origin['id']:$managed->selectHostname($before['profile'],$domain['hostname'],$input['source_hostname'],$prefix);
+            }
+            if(array_key_exists('source_ip',$input)){
+                $input['origin_id']=$sameAlias&&Validator::publicIp($input['source_ip'])===($origin['source_ip']??null)
+                    ?(int)$origin['id']:$managed->select($before['profile'],$domain['hostname'],$input['source_ip'],$prefix);
+            }
             $target=$configs->capture($domain,(int)($input['entry_id']??$domain['entry_id']),(int)($input['origin_id']??$domain['origin_id']),DomainConfig::checkOptions($input['check']??[],$before['check']));
             if (array_key_exists('dns_mode',$input)&&!array_intersect(['entry_id','origin_id','source_ip','source_hostname','check'],array_keys($input))) { $target=$before; }
             $target['dns_mode']=DnsMode::validate($input['dns_mode']??DnsMode::of($before));
@@ -178,6 +200,16 @@ final class DomainService
                 $this->db->run("UPDATE domain_changes SET status='failed',last_error='任务已取消' WHERE job_id=? AND status NOT IN ('applied','rolled_back')",[$job['id']]);
             } elseif (in_array($action, ['retry','resume'], true)) {
                 if (!in_array($job['status'], ['paused','needs_attention','failed'], true)) { throw new AppException('当前任务不需要恢复', 409); }
+                // Explicit retries can also repair imports that failed on versions with inspect-only jobs.
+                $context=json_decode($job['context_json']??'{}',true);
+                if($action==='retry'&&$job['status']!=='paused'&&!empty($domain['adopted'])&&!empty($context['inventory_run_id'])
+                    &&in_array($job['kind'],['inspect','revalidate'],true)){
+                    $remote=json_decode($domain['remote_json']??'{}',true);
+                    $reason=$remote['ssl']['retry_reason']??SaasProvision::retryReason($remote);
+                    if($reason||$job['kind']==='revalidate'){
+                        $this->db->run("UPDATE jobs SET kind='revalidate',stage=?,checks=0 WHERE id=?",[$reason?'refresh_ssl':'verify_ssl',$job['id']]);
+                    }
+                }
                 $this->db->run("UPDATE jobs SET status='queued',attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?", [$job['id']]);
             } elseif ($action === 'rollback') {
                 if(!empty($domain['adopted'])&&!$this->db->value('SELECT id FROM domain_changes WHERE domain_id=?',[$id])){throw new AppException('纳管尚未改动云端，无接入前解析可回滚；可选择仅移除面板管理',409);}

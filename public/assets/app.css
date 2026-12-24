@@ -289,6 +289,9 @@ dialog::backdrop { background: #27314066; }
     .dialog-head { margin-bottom: 18px; }
     .dialog-head h2 { font-size: 18px; }
     .dns-mode-switch button { padding: 8px 9px; font-size: 11px; gap: 4px; }
+    .dns-mode-field { min-width: 0; }
+    .dns-mode-field .dns-mode-switch { display: flex; }
+    .dns-mode-field .dns-mode-switch button { flex: 1; padding-inline: 4px; white-space: normal; }
     footer { display: block; padding: 14px 17px; line-height: 1.8; }
     footer span { display: block; }
     .setup-shell { margin: 28px auto; }
@@ -311,6 +314,12 @@ dialog::backdrop { background: #27314066; }
 #page-inventory .card-heading { flex-wrap: wrap; }
 #inventory-select-page, #inventory-rows input[type="checkbox"] { width: 15px; height: 15px; min-height: 0; margin: 0; accent-color: var(--accent); }
 .inventory-confirm-actions { padding: 10px 0; border-bottom: 1px solid var(--line); gap: 12px; }
+.source-prefix { margin-bottom: 17px; }
+.source-prefix label { margin-bottom: 6px; }
+.source-prefix-row { display: flex; align-items: center; gap: 7px; }
+.source-prefix-row input { flex: 1; min-width: 0; margin: 0; }
+.source-prefix-row span { max-width: 44%; overflow-wrap: anywhere; font-size: 13px; color: var(--muted); }
+.source-prefix-row button { flex-shrink: 0; }
 .inventory-intro > div:first-child { flex: 1 1 340px; }
 .inventory-zone { display: grid; gap: 5px; padding: 12px 0; border-bottom: 1px solid var(--border, #e5e7eb); font-size: 13px; overflow-wrap: anywhere; }
 .inventory-warning { color: #a25b08; }

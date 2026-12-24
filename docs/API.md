@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.24`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.25`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -93,7 +93,13 @@ Idempotency-Key: <UNIQUE_KEY>
 
 源站 IP 绑定到 SaaS 账号的自动代理回源，访客侧 DNS 按默认优选入口生成。该接口返回 202 和 `items[].domain_id / job_id`。默认不授权替换已有 DNS；明确需要时传布尔 `replace_existing: true`。查询记录支持 `page`、`per_page`、`search`，返回 `source`、`record_type`、`dns_records` 和 `applied_config`。
 
-修改已接入源站：`PATCH /api/v1/domains/{id}`，传 `source_ip` 和 `expected_version`；也可传 `type` 验证地址族。改回预设传 `origin_id`，不要同时传 `source_ip`。完成后从详情读取新生效快照，失败会恢复本次变更。
+修改已接入源站可向 `PATCH /api/v1/domains/{id}` 传 `source_ip` 和 `expected_version`，也可传 `type` 验证地址族。改回预设传 `origin_id`，不要同时传 `source_ip`。完成后从详情读取新生效快照。
+
+**独立回源前缀**。创建单条记录时可传 `{"name":"www","type":"CNAME","source_hostname":"origin.example.net","source_prefix":"web01","dns_mode":"preferred","entry_id":12}`。如果所选 SaaS 站点是 `example.com`，面板将使用 `web01.example.com` 作为代理回源。业务 CNAME 仍指向入口 12。
+
+`source_prefix` 只填一个 DNS 标签，限 1 至 63 位英文字母、数字或连字符，首尾不能为连字符。新建时留空或省略会自动生成。编辑时若源站不变，省略前缀保留原别名。可单独 PATCH `{"expected_version":2,"source_prefix":"web02"}` 更换面板管理的回源别名。更换源站时请留空自动生成或选择未占用的前缀。导出和导入保留自定义前缀。
+
+`records/bulk` 在 `action=set_mode`、`dns_mode=preferred` 且只有一条记录时支持该字段。预览和确认需传相同参数。预览只读。确认后如需创建 SaaS 主机名，后台会先核对并移除冲突的业务 CNAME，再写入验证解析，期间可能短暂中断。申请失败时尝试恢复原记录。已有 SaaS 按原配置纳管，不接受在纳管时重命名回源。
 
 回源默认使用 IP：`{"name":"dns","type":"A","source_ip":"<PUBLIC_IP>","entry_id":12}`。手动选择 CNAME 回源时传 `{"name":"dns","type":"CNAME","source_hostname":"origin.example.com","entry_id":12}`；source_ip 与 source_hostname 互斥，CNAME 不接受 IP 或业务域名自身。PATCH 同样支持 type=CNAME、source_hostname 和 expected_version。面板为 CNAME 源站创建独立代理别名，原有 type=preset / origin_id 只作历史配置兼容。
 
@@ -188,7 +194,7 @@ entry_id 只表示优选目标，与回源地址分开。kind=cname 的目标只
 | `GET /api/v1/dns-operations/{id}` | 原 DNS 修改任务及修改前后内容 | domains:read |
 | `POST /api/v1/dns-operations/{id}/retry` | 重试失败或待处理的 DNS 修改，保留原基线 | domains:write |
 | `GET /api/v1/jobs/{id}` | 查看任务状态 | domains:read |
-| `POST /api/v1/domains/{id}/retry` | 从可恢复阶段重试 | domains:write |
+| `POST /api/v1/domains/{id}/retry` | 从可恢复阶段重试。旧版首次纳管任务因证书过期或 TXT 验证超时而停滞时，会重新核对并尝试验证原主机名 | domains:write |
 | `POST /api/v1/domains/{id}/pause` | 暂停后续步骤 | domains:write |
 | `POST /api/v1/domains/{id}/resume` | 恢复执行 | domains:write |
 | `POST /api/v1/domains/{id}/cancel` | 取消后续步骤，保留已执行变更 | domains:write |
@@ -332,7 +338,9 @@ items[].confidence：confirmed（关系已确定）、pending（需确认）、b
 
 唯一有效关联、已确定标准 CNAME 可省略相应字段。没有标准 CNAME 候选时，cname_target 省略或为空字符串；按已读取的优选入口纳管，不猜测标准目标、不补建橙云记录。非已知优选用途必须 confirm_preferred=true，不能以确认绕过 blocked 或不属于快照的选择。preview 默认 true；预览使用读取快照并回滚本地配置 / 域名 / 任务，不调用云端写接口。确认传 preview=false 及新的幂等键，重新 GET 核对主机名、回源 / SNI、默认回源、已有标准候选及关联 DNS；变化返回 409。接口只接受快照中的方案，不能注入其他记录或覆盖本地不同的配置 / 归档历史。
 
-确认保存 domain.adopted=1、hostname_created=0 和已观察的 DNS 快照，排队 inspect 任务。仅 SaaS 及证书 active 不代表业务访问成功；只读检查通过后才将域名设为 active，失败进入待处理 / 重试。完整验证 TXT 保持外部归属，本功能不会清理导入前的 TXT。job.context_json 和审计记录保存批次、关联方案、标准 CNAME、确认来源（automatic / manual）。
+确认保存 `domain.adopted=1`、`hostname_created=0` 和 DNS 快照。默认排队 `inspect` 只读任务。主机名、证书、DNS、回源及 HTTPS 检查通过后，域名才会进入 `active`。任务上下文和日志记录批次、关联方案和确认来源。
+
+发现证书过期或 TXT 验证超时时，列表的 `remote.ssl.retry_reason` 和纳管计划的 `validation_retry` 返回 `expired` 或 `validation_timed_out`。确认时以最新查询为准。符合条件的首次纳管会排队 `revalidate`，无需单独提交验证请求。阶段 `refresh_ssl` 按原配置刷新证书，`verify_ssl` 轮询最新验证要求。保留原有业务解析、入口、回源和外部 TXT。只有本轮新增的 TXT 会被清理。重复纳管相同域名复用现有记录，不重复排队。
 
 未修改纳管记录的定期 / 手动诊断为只读，外部 DNS 增删改会停止检查并提示核对。明确 PATCH 切换成功后 adopted=0，进入原变更及续期流程；共享原源站保持外部归属，改源站时创建独立的新回源。无配置变更的纳管记录不能执行“撤销原始接入”，可选择 forget；显式变更仍支持按次回滚。delete_records 仅按明确请求删除业务 DNS，原有 SaaS 主机名、外部回源、共享入口和原 TXT 不自动删除。
 

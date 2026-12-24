@@ -13,6 +13,9 @@ final class FakeCloudflare extends CloudflareClient
     public bool $ready=false;
     public bool $failDelete=false;
     public bool $loseCreateResponse=false;
+    public bool $rejectBusinessCname=false;
+    public bool $rejectHostname=false;
+    public bool $failNextHostname=false;
     public int $order=1;
     public bool $includeOwnership=true;
     public bool $losePatchResponse=false;
@@ -23,6 +26,7 @@ final class FakeCloudflare extends CloudflareClient
     public bool $failFallbackRead=false;
     public array $readFailures=[];
     public bool $preserveHostStatus=false;
+    public array $validationRefreshes=[];
     private int $sequence=0;
     public function __construct(public string $zone,public string $zoneName) { parent::__construct('test-only'); }
     public function request(string $method,string $path,?array $body=null,array $query=[]):array
@@ -53,6 +57,11 @@ final class FakeCloudflare extends CloudflareClient
             $id=$m[1]??null;
             if ($method==='GET'&&!$id) { return $this->page(array_values(array_filter($this->hostnames,static fn($r):bool=>!isset($query['hostname'])||$r['hostname']===$query['hostname'])),$query); }
             if ($method==='POST') {
+                if($this->rejectBusinessCname&&array_filter($this->records,fn($r)=>$r['type']==='CNAME'&&$r['name']===$body['hostname'])){
+                    throw new AppException('Conflicting CNAME at hostname creation',409);
+                }
+                if($this->rejectHostname){throw new AppException('Simulated hostname rejection',409);}
+                if($this->failNextHostname){$this->failNextHostname=false;throw new AppException('Simulated transient rejection',503);}
                 $id='host-'.++$this->sequence;
                 $this->hostnames[$id]=$body+['id'=>$id,'status'=>'pending'];
                 if ($this->loseHostnameResponse) { $this->loseHostnameResponse=false;throw new AppException('模拟主机名创建响应丢失',503); }
@@ -61,6 +70,11 @@ final class FakeCloudflare extends CloudflareClient
             if ($method==='GET'&&$id) { if (!isset($this->hostnames[$id])) { throw new AppException('not found',404); }return ['success'=>true,'result'=>$this->host($id)]; }
             if ($method==='PATCH'&&$id) {
                 if (!isset($this->hostnames[$id])) { throw new AppException('not found',404); }
+                if(isset($body['ssl'])){
+                    $this->validationRefreshes[]=['id'=>$id,'body'=>$body];
+                    $body['ssl']=array_replace($this->hostnames[$id]['ssl'],$body['ssl'],['status'=>'pending_validation','validation_records'=>[]]);
+                    unset($body['ssl']['validation_errors']);
+                }
                 foreach ($body as $field=>$value) { if ($value==='') { unset($this->hostnames[$id][$field]); }else { $this->hostnames[$id][$field]=$value; } }
                 if ($this->losePatchResponse) { $this->losePatchResponse=false;throw new AppException('模拟 PATCH 响应丢失',503); }
                 return ['success'=>true,'result'=>$this->host($id)];

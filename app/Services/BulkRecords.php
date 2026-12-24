@@ -18,6 +18,10 @@ final class BulkRecords
         if ($action==='delete'&&!in_array($mode,['delete_records','forget','restore','delete_remote'],true)) { throw new AppException('批量删除方式不正确'); }
         $records=$input['records']??null;
         if (!is_array($records)||!array_is_list($records)||count($records)<1||count($records)>50) { throw new AppException('每批请选择 1 至 50 条记录'); }
+        $prefix=ManagedOrigin::prefix($input['source_prefix']??'');
+        if($prefix!==''&&($action!=='set_mode'||$mode!=='preferred'||count($records)!==1)){
+            throw new AppException('仅单条切换优选可指定回源前缀，批量切换请留空');
+        }
         $seen=[];
         foreach ($records as $record) {
             $managed=is_array($record)&&is_int($record['id']??null)&&$record['id']>0&&is_int($record['expected_version']??null)&&$record['expected_version']>0;
@@ -40,13 +44,13 @@ final class BulkRecords
             }
             $hostname=null;
             try {
-                $result=$this->db->transaction(function()use($record,$zone,$action,$mode,$preview,$service,$actor,$batchId,&$hostname):array {
+                $result=$this->db->transaction(function()use($record,$zone,$action,$mode,$preview,$service,$actor,$batchId,$prefix,&$hostname):array {
                     $domain=$this->db->one('SELECT * FROM domains WHERE id=? AND dns_account_id=? AND dns_zone_id=? AND deleted_at IS NULL FOR UPDATE',[$record['id'],$zone['account_id'],$zone['cf_id']]);
                     if (!$domain) { throw new AppException('记录不属于此主域名或已移除',404); }
                     $hostname=$domain['hostname'];
                     if($action==='update'){throw new AppException('已纳管地址请使用记录编辑接口修改回源或优选目标');}
                     if ((int)$domain['config_version']!==$record['expected_version']) { throw new AppException('记录版本已更新，请重新选择后预览',409,'version_conflict'); }
-                    $result=$action==='set_mode'?$service->configure($record['id'],['dns_mode'=>$mode,'expected_version'=>$record['expected_version']]+($mode==='preferred'&&isset($input['entry_id'])?['entry_id'=>(int)$input['entry_id']]:[]),$actor):$service->remove($record['id'],['mode'=>$mode,'expected_version'=>$record['expected_version']],$actor);
+                    $result=$action==='set_mode'?$service->configure($record['id'],['dns_mode'=>$mode,'expected_version'=>$record['expected_version'],'source_prefix'=>$prefix]+($mode==='preferred'&&isset($input['entry_id'])?['entry_id'=>(int)$input['entry_id']]:[]),$actor):$service->remove($record['id'],['mode'=>$mode,'expected_version'=>$record['expected_version']],$actor);
                     $status=$action==='set_mode'&&empty($result['changed'])?'unchanged':($preview?'ready':(!empty($result['removed'])?'removed':'queued'));
                     $item=['id'=>$record['id'],'hostname'=>$hostname,'expected_version'=>$record['expected_version'],'status'=>$status];
                     if (!$preview&&isset($result['job_id'])) {
