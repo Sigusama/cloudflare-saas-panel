@@ -1,6 +1,12 @@
 # 验证状态与后续规划
 
-当前源码和部署配置对应 `0.1.0-beta.22`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+当前应用版本为 `0.1.0-beta.23`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+## beta.23 单文件部署
+
+- beta.23 的源码和 GHCR 镜像分别运行 SQLite、MySQL 安装及公开 API 验收。对应提交、镜像摘要和结果见 [beta.23 预发布](https://github.com/Sigusama/cloudflare-saas-panel/releases/tag/v0.1.0-beta.23) 与 [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml)。
+- 通过 Linux Docker 和 beta.22 公开镜像验证 SQLite、MySQL 两条路径。首次生成 `.env`，重复初始化保留密码，重建容器后配置、应用密钥和安装锁保持一致。两种数据库各通过 387 组 HTTP 契约校验，覆盖全部 21 个公开操作。Cloudflare 使用模拟客户端。
+- 使用 beta.22 标签中的旧 Compose 文件分别安装，再切换到单文件配置。SQLite 沿用自定义目录，MySQL 在原 `.env` 补充服务和卷设置后复用两个旧卷。两种安装的数据摘要均保持一致，旧管理员可登录。
 
 ## beta.22 可选 SQLite
 

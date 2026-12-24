@@ -1,5 +1,11 @@
 # 版本记录
 
+## 0.1.0-beta.23
+
+- SQLite 和 MySQL 共用一个 `compose.yaml`。首次启动默认使用 SQLite 并生成 `.env`。新装内置 MySQL 时先运行 `docker compose run --rm init mysql` 生成两组随机密码。
+- 保留已有 `.env`。旧 MySQL 部署迁入新版配置前需在原文件中补充服务和卷设置，详见[部署说明](docs/DEPLOYMENT.md#legacy-compose)。
+- 源码构建改用 `docker build` 与 `PANEL_IMAGE`。验收脚本覆盖配置生成、重复启动和容器重建。
+
 ## 0.1.0-beta.22
 
 - 安装向导支持选择 MySQL 或 SQLite。新增 SQLite Docker 配置，Web 和 Worker 共用本地数据目录。

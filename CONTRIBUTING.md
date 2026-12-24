@@ -46,7 +46,7 @@ php tests/http.php
 
 保留该测试目录可重跑已安装检查；要重测安装，请使用另一套空库与私有目录。脚本退出时会尝试撤销本轮创建的测试 Key，但不删除审计与任务记录；结束后自行清理本轮测试库和目录。该隔离配置不应用于真实 DNS 联调。
 
-有 Docker Engine、Compose 和 curl 的 Linux 环境执行 `sh tests/docker-smoke.sh` 测试 MySQL，或执行 `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` 测试 SQLite。脚本使用独立 Compose 项目和随机端口，覆盖空库安装、公开 API、Worker 健康、服务重启和全容器替换。测试使用临时存储并核对管理员、凭据密文、应用密钥和安装锁。CI 对两种数据库运行同一脚本。
+有 Docker Engine、Compose 和 curl 的 Linux 环境执行 `sh tests/docker-smoke.sh` 测试 MySQL，或执行 `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` 测试 SQLite。脚本将 `compose.yaml` 单独复制到临时目录，使用独立项目和随机端口，验证首次生成 `.env` 及重建后配置保持不变。测试覆盖空库安装、公开 API、Worker 健康、服务重启和全容器替换。测试使用临时存储并核对管理员、凭据密文、应用密钥和安装锁。CI 对两种数据库运行同一脚本。
 
 语法检查可使用 `php -l`；前端脚本使用 `node --check public/assets/app.js`、`node --check public/assets/i18n.js` 、`node tests/i18n.js` 和 `node tests/zone-management.js`。语言目录为 `public/assets/locales/en.json`，PHP `I18n` 与浏览器 `L / L.tpl` 只翻译系统字面文本，插值前保持原有输出转义。修改任务逻辑时重点检查 API 超时后的对账、TXT 归属、外部改动保护和回滚。
 

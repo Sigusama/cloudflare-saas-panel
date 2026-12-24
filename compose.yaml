@@ -1,12 +1,112 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SQLite: docker compose up -d --wait
+# MySQL:  docker compose run --rm init mysql   (once, before the first up)
+x-panel-image: &panel-image ${PANEL_IMAGE:-${PANEL_SQLITE_IMAGE:-ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.23}}
+x-panel-storage: &panel-storage "${PANEL_DATA_DIR:-./data}:/var/www/panel/storage"
+
 services:
+  init:
+    image: *panel-image
+    network_mode: none
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    volumes:
+      - .:/deployment
+    environment:
+      PANEL_IMAGE: *panel-image
+      PANEL_PORT: ${PANEL_PORT:-8080}
+      API_RATE_LIMIT: ${API_RATE_LIMIT:-60}
+      PANEL_DATA_DIR: ${PANEL_DATA_DIR:-}
+      PROFILE: ${COMPOSE_PROFILES:-}
+      HAS_MYSQL_PASSWORD: ${MYSQL_PASSWORD:+yes}
+      HAS_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:+yes}
+    # Compose reads .env before creating containers. The default SQLite start
+    # uses the same settings the initializer writes for subsequent starts.
+    entrypoint:
+      - php
+      - -r
+      - |
+        function fail(string $$message): never {
+            fwrite(STDERR, $$message . PHP_EOL);
+            exit(1);
+        }
+        $$file = '/deployment/.env';
+        $$mode = $$argv[1] ?? 'auto';
+        if (!in_array($$mode, ['auto', 'mysql', 'sqlite'], true)) {
+            fail('Usage: docker compose run --rm init [mysql|sqlite]');
+        }
+        $$profile = getenv('PROFILE');
+        $$hasPassword = getenv('HAS_MYSQL_PASSWORD') || getenv('HAS_ROOT_PASSWORD');
+        if ($$profile && $$profile !== 'mysql') { fail('Only the mysql profile is supported.'); }
+        if ($$hasPassword && $$profile !== 'mysql') {
+            fail('Existing MySQL setup: keep your passwords and add COMPOSE_PROFILES=mysql and PANEL_DATA_DIR=panel_storage to .env.');
+        }
+        if (is_link($$file)) { fail('Expected a regular .env file.'); }
+        if (is_file($$file)) {
+            if ($$mode !== 'auto' && $$mode !== ($$profile ?: 'sqlite')) {
+                fail('Existing .env uses a different database. It was preserved.');
+            }
+            if ($$profile === 'mysql' && (!getenv('HAS_MYSQL_PASSWORD') || !getenv('HAS_ROOT_PASSWORD'))) {
+                fail('Restore MYSQL_PASSWORD and MYSQL_ROOT_PASSWORD in the existing .env.');
+            }
+            if ($$profile === 'mysql' && !getenv('PANEL_DATA_DIR')) {
+                fail('Keep the original storage mount. For the previous MySQL setup add PANEL_DATA_DIR=panel_storage to .env.');
+            }
+            exit(0);
+        }
+        if ($$profile || $$hasPassword) {
+            fail('For a new MySQL installation run docker compose run --rm init mysql before up. For an upgrade restore the original .env.');
+        }
+        $$mysql = $$mode === 'mysql';
+        $$settings = [
+            'PANEL_IMAGE' => getenv('PANEL_IMAGE'),
+            'PANEL_PORT' => getenv('PANEL_PORT'),
+            'API_RATE_LIMIT' => getenv('API_RATE_LIMIT'),
+            'PANEL_DATA_DIR' => getenv('PANEL_DATA_DIR') ?: ($$mysql ? 'panel_storage' : './data'),
+        ];
+        if ($$mysql) {
+            $$settings += [
+                'COMPOSE_PROFILES' => 'mysql',
+                'MYSQL_DATABASE' => 'cf_saas_panel',
+                'MYSQL_USER' => 'cf_panel',
+                'MYSQL_PASSWORD' => bin2hex(random_bytes(32)),
+                'MYSQL_ROOT_PASSWORD' => bin2hex(random_bytes(32)),
+            ];
+        }
+        $$content = '';
+        foreach ($$settings as $$name => $$value) {
+            if (strpbrk($$value, "\r\n'") !== false) { fail("Invalid value for " . $$name); }
+            if (strpbrk($$value, " #\t\x24") !== false) { $$value = "'" . $$value . "'"; }
+            $$content .= $$name . '=' . $$value . PHP_EOL;
+        }
+        umask(0077);
+        $$tmp = $$file . '.' . bin2hex(random_bytes(8)) . '.tmp';
+        try {
+            if (file_put_contents($$tmp, $$content, LOCK_EX) !== strlen($$content)
+                || !chown($$tmp, fileowner('/deployment'))
+                || !link($$tmp, $$file)) {
+                throw new RuntimeException('Could not safely create .env. Check directory permissions and retry.');
+            }
+        } finally {
+            if (is_file($$tmp)) { unlink($$tmp); }
+        }
+        echo "Created .env for " . ($$mysql ? 'MySQL' : 'SQLite') . PHP_EOL;
+      - --
+    command: ["auto"]
   db:
+    profiles: [mysql]
     image: mysql:8.4
     restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-cf_saas_panel}
       MYSQL_USER: ${MYSQL_USER:-cf_panel}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-}
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
@@ -16,19 +116,20 @@ services:
       retries: 20
       start_period: 30s
   web:
-    image: ${PANEL_IMAGE:-ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.22}
+    image: *panel-image
     restart: unless-stopped
     ports:
       - "${PANEL_PORT:-8080}:80"
     environment:
+      DB_DRIVER: ${COMPOSE_PROFILES:-sqlite}
       DB_HOST: db
       DB_PORT: 3306
       DB_NAME: ${MYSQL_DATABASE:-cf_saas_panel}
       DB_USER: ${MYSQL_USER:-cf_panel}
-      DB_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
+      DB_PASSWORD: ${MYSQL_PASSWORD:-}
       API_RATE_LIMIT: ${API_RATE_LIMIT:-60}
     volumes:
-      - panel_storage:/var/www/panel/storage
+      - *panel-storage
     healthcheck:
       test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1/health') !== false ? 0 : 1);"]
       interval: 15s
@@ -36,18 +137,19 @@ services:
       retries: 12
       start_period: 30s
     depends_on:
+      init:
+        condition: service_completed_successfully
       db:
         condition: service_healthy
+        required: false
   worker:
-    image: ${PANEL_IMAGE:-ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.22}
+    image: *panel-image
     restart: unless-stopped
     user: www-data
     command: ["php", "bin/console.php", "worker"]
     volumes:
-      - panel_storage:/var/www/panel/storage
+      - *panel-storage
     depends_on:
-      db:
-        condition: service_healthy
       web:
         condition: service_healthy
     healthcheck:

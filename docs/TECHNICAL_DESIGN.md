@@ -1,6 +1,6 @@
 # 技术方案
 
-对应应用版本 `0.1.0-beta.22`。本页说明当前代码的模块职责、数据与任务设计。功能概览见 [README](../README.md)，接口约定见 [API](API.md)，实际验证范围见 [验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.23`。本页说明当前代码的模块职责、数据与任务设计。功能概览见 [README](../README.md)，接口约定见 [API](API.md)，实际验证范围见 [验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## 源码目录
 
@@ -13,7 +13,7 @@
 | `bin/console.php` | 安装口令、迁移、Worker 与环境检查 |
 | `database/migrations`、`database/sqlite` | MySQL 与 SQLite 的编号 SQL 迁移，升级按序应用 |
 | `public`、`resources/views` | 唯一 Web 根目录、静态资源与 PHP 模板 |
-| `docker`、`compose.yaml`、`compose.sqlite.yaml` | Web / Worker 与 MySQL 或 SQLite 的部署配置 |
+| `docker`、`compose.yaml` | Web / Worker 与 MySQL 或 SQLite 的部署配置 |
 | `tests` | MySQL / SQLite 集成、HTTP、账号筛选与模拟 Cloudflare 检查 |
 | `scripts/package.ps1` | 白名单源码打包与摘要 |
 | `storage` | 私有持久配置、密钥与日志，内容不提交 |
@@ -126,9 +126,9 @@ DNS 模式保存在 `applied_config.dns_mode` 及变更快照中，不额外增�
 | 界面 | PHP 模板、原生 JavaScript、CSS | 无前端构建步骤，安装后可直接运行 |
 | 云端访问 | cURL、HTTPS、固定 Cloudflare API 基址 | 支持超时、错误分类及测试替身 |
 | 凭据加密 | OpenSSL AES-256-GCM | 应用密钥与数据库分离，认证加密防止密文被静默篡改 |
-| 后台任务 | MySQL 任务表 + PHP CLI Worker | 免 Redis，任务可恢复，支持常驻与单次运行 |
-| 部署 | PHP 8.4 Apache 镜像 + MySQL 8.4 + Worker | Web 根目录固定 public，后台与 Web 使用相同产物 |
-| 测试 | 无外部依赖的 PHP 测试脚本 + MySQL 集成测试 | 覆盖真实状态流转，模拟云端 API，避免改动真实 DNS |
+| 后台任务 | 数据库任务表 + PHP CLI Worker | 免 Redis，任务可恢复，支持常驻与单次运行 |
+| 部署 | PHP 8.4 Apache 镜像 + Worker + SQLite 或 MySQL 8.4 | Web 根目录固定 public，后台与 Web 使用相同产物 |
+| 测试 | PHP 测试脚本 + SQLite 和 MySQL 集成测试 | 覆盖真实状态流转，模拟云端 API，避免改动真实 DNS |
 
 不把“无框架”理解为页面混写业务：路由、控制器、服务、云端适配和数据访问分别承担职责。后续如迁移框架，应保留服务与适配器边界。
 
@@ -138,7 +138,7 @@ DNS 模式保存在 `applied_config.dns_mode` 及变更快照中，不额外增�
 flowchart LR
     U[浏览器] --> W[Apache / PHP Web]
     A[外部程序 API Key] --> W
-    W --> M[(MySQL)]
+    W --> M[(SQLite / MySQL)]
     J[PHP CLI Worker] --> M
     W --> S[私有 storage 配置与密钥]
     J --> S
@@ -146,7 +146,9 @@ flowchart LR
     J --> H[DNS / HTTPS 诊断]
 ```
 
-Web 只处理交互和短时配置查询，长任务放入队列。Docker 数据库使用健康检查，Worker 安装前等待，安装完成后执行任务。Web 和 Worker 共享 storage，数据库使用独立持久化卷。
+Web 处理交互和短时配置查询，长任务放入队列。Worker 等待 Web 健康，安装完成后开始处理任务。两个服务共享私有 storage。SQLite 把数据库存放在宿主机的 `./data` 内。内置 MySQL 使用独立的 `mysql_data` 卷，Web 等待其健康检查通过。
+
+单个 `compose.yaml` 默认启动 SQLite。仅一次性运行的 `init` 服务需要挂载部署目录，它关闭网络，以独占方式发布新 `.env`，保留已有文件。Compose 在启动容器前解析环境变量，内置 MySQL 因此先执行 `docker compose run --rm init mysql` 写入服务配置、存储卷名和随机密码。后续启动时 `init` 会核对服务配置，避免旧 MySQL 部署误用新的 SQLite 目录。
 
 ## 3. 核心模块
 
@@ -244,7 +246,7 @@ Docker 需要在具备 Docker Engine 的环境验证 `docker compose config`、�
 
 `I18n` 依据受支持的 Cookie 或浏览器语言选择 zh-CN / en，PHP 模板只翻译系统文本。浏览器 `L.tpl` 将插值作为不透明参数，在翻译字面文本后原样还原；域名、账号名和 DNS 内容不参与词条匹配，已有 HTML 转义保留。后端错误按来源消息及占位符翻译，状态码与 error.code 不变；持久化消息在展示时翻译，数据库内容不改写。
 
-默认 Compose 共用固定版本 GHCR 镜像；开发者显式加载 compose.build.yaml 构建。标签发布任务在源码验收后获得本仓库 packages:write，通过 GITHUB_TOKEN 推送，然后拉取发布版本再次运行隔离安装验收。镜像通过 OCI source / license / revision 关联公开源码与 AGPLv3。
+Compose 默认使用固定版本的 GHCR 镜像。开发者可通过 `docker build` 构建，再用 `PANEL_IMAGE` 指定本地镜像。标签发布任务在源码验收后获得本仓库 packages:write，通过 GITHUB_TOKEN 推送，然后拉取发布版本再次运行隔离安装验收。镜像通过 OCI source / license / revision 关联公开源码与 AGPLv3。
 
 ## 13. Cloudflare Zone 创建与 NS 查询
 

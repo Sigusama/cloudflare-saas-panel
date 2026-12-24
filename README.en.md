@@ -19,7 +19,7 @@
 A PHP panel for Cloudflare for SaaS. Manage custom hostnames, DNS records, TXT validation, entry hostnames, and origin settings in one place. New installations can use MySQL or SQLite.
 
 > [!IMPORTANT]
-> **[0.1.0-beta.22](https://github.com/Sigusama/cloudflare-saas-panel/releases/tag/v0.1.0-beta.22)** supports MySQL and SQLite in the same Docker image. Run `php bin/console.php version` to check the installed version.
+> **[0.1.0-beta.23](https://github.com/Sigusama/cloudflare-saas-panel/releases/tag/v0.1.0-beta.23)** uses one `compose.yaml` for SQLite and MySQL and creates `.env` on first run. Run `php bin/console.php version` to check the installed version.
 
 <a id="preview"></a>
 
@@ -93,96 +93,69 @@ Cloudflare is the only implemented DNS provider. DNSPod and other providers are 
 
 ## Quick start
 
-Use Docker Engine and Compose 2.20+ on Linux amd64. Web and worker share the public image `ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.22`, available without signing in. Choose one database for a new installation. For an existing installation, go to [Upgrade](#upgrade).
-
-### Install with MySQL
+Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.23/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
 
 ```sh
 mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.22/compose.yaml
-curl -fsSL https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.22/.env.example -o .env
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.23/compose.yaml
 ```
 
-Set different strong random passwords for `MYSQL_PASSWORD` and `MYSQL_ROOT_PASSWORD` in `.env`, then start the services.
+### SQLite (default)
 
 ```sh
-docker compose pull
 docker compose up -d --wait
 docker compose logs web
 ```
 
-Select **MySQL** in the installer. Use `db` as the host and enter the database name, user, and application password from `.env`. The `mysql_data` and `panel_storage` volumes store the database and private configuration respectively.
+Web and worker share the local `./data` directory containing the database, application key and installation settings. MySQL stays disabled.
 
-### Install with SQLite on a single host
+### MySQL
+
+Run the first command once before starting the services. It enables MySQL and generates separate application and root passwords. For later starts, use `docker compose up -d --wait`.
 
 ```sh
-mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.22/compose.sqlite.yaml
-docker compose -f compose.sqlite.yaml pull
-docker compose -f compose.sqlite.yaml up -d --wait
-docker compose -f compose.sqlite.yaml logs web
+docker compose run --rm init mysql
+docker compose up -d --wait
+docker compose logs web
 ```
 
-The installer preselects **SQLite**. Web and worker share the host's `./data` directory, which holds the database, application key, and installation configuration. To use a dedicated local directory elsewhere, set `PANEL_DATA_DIR` in `.env` before starting the containers.
+### Finish installation
 
-### Complete installation
-
-Copy the one-time token from the Web logs, open `http://localhost:8080/install`, and enter the site URL and administrator details. For a remote deployment, replace `localhost` with the server address. Add your Cloudflare credentials after signing in. [Deployment and backups](docs/DEPLOYMENT.md)
+Copy the one-time token from the Web logs, open `http://localhost:8080/install` and enter the site URL and administrator details. On a remote server, replace `localhost` with its address. For MySQL use host `db` and the `MYSQL_PASSWORD` value from `.env`. Keep the file and installation logs private.
 
 <a id="upgrade"></a>
 
 ## Upgrade and keep your data
 
-### SQLite
+Back up `.env`, the Compose file and your data. Keep the original directory, project name and storage paths. When adopting the unified file from a previous release, replace the service definition with the new `compose.yaml` in the same directory.
 
-From the original deployment directory, run `docker compose -f compose.sqlite.yaml stop worker web`. Back up the entire `./data` directory (or the configured `PANEL_DATA_DIR`), the Compose file and your existing `.env`. Keep the database, the application key in `config.php` and `installed.lock` together.
+- **SQLite** Stop Web and worker before backing up the entire `./data` directory or your custom `PANEL_DATA_DIR`. The previous `PANEL_SQLITE_IMAGE` setting still works if `PANEL_IMAGE` is unset.
+- **MySQL** Back up the database and private configuration. For the previous default volumes, keep your original passwords and add both `COMPOSE_PROFILES=mysql` and `PANEL_DATA_DIR=panel_storage` to the existing `.env` before the first start. Avoid `docker compose down -v`, which deletes volumes.
 
-Set `PANEL_SQLITE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.22` in `.env`. For future upgrades, replace the tag with the intended version. Keep the same data path and run:
-
-```sh
-docker compose -f compose.sqlite.yaml pull
-docker compose -f compose.sqlite.yaml up -d --wait
-docker compose -f compose.sqlite.yaml ps
-```
-
-Sign in with your existing administrator account. If the installer appears, check the mount and backup first. [SQLite backup and restore](docs/DEPLOYMENT.md#sqlite-backup)
-
-### MySQL upgrade from beta.21 to beta.22
-
-Back up MySQL and private `storage`. In the original installation directory, edit only the image setting in your existing `.env` file.
-
-```dotenv
-PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.22
-```
-
-Run these commands from the same directory.
+Set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.23` in the existing `.env` and run the following commands.
 
 ```sh
 docker compose pull
 docker compose up -d --wait
 docker compose ps
-docker compose logs --tail=100 web worker
 ```
 
-This release uses the existing MySQL configuration, volumes, and administrator account. It adds no MySQL migrations. Keep the original Compose project name, application key, and installation lock. Avoid `docker compose down -v`, which removes volumes. SQLite is an option for new installations. Upgrading does not convert the database.
+Sign in with the original administrator account. If the installer appears, verify the project name and storage mounts before proceeding. Changing the database type does not migrate data.
 
 <a id="source-build"></a>
 
 <details>
 <summary>Build and run modified source</summary>
 
-```sh
-git clone https://github.com/Sigusama/cloudflare-saas-panel.git
-cd cloudflare-saas-panel
-cp .env.example .env
-```
-
-Set both database passwords and change `PANEL_IMAGE` to `cf-saas-panel:local` in `.env`. Then run:
+Run these commands from the repository root. A new installation defaults to SQLite.
 
 ```sh
-docker compose -f compose.yaml -f compose.build.yaml up -d --build --wait
+docker build -t cf-saas-panel:local .
+PANEL_IMAGE=cf-saas-panel:local docker compose up -d --wait
 docker compose logs web
 ```
+
+If `.env` already exists, also update `PANEL_IMAGE` in that file to use the local build on subsequent starts.
 
 </details>
 
@@ -280,7 +253,7 @@ The detailed documents below are currently maintained in Simplified Chinese.
 
 ## Testing and development
 
-Run `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.22`.
+Run `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.23`.
 
 Run `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` to verify SQLite installation and persistence. Version-specific results are recorded in the [verification status](docs/IMPLEMENTATION_STATUS.md). CI results for published commits are available in [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml).
 
