@@ -52,6 +52,7 @@ if (document.body.hasAttribute('data-panel')) {
     let config = {accounts: [], profiles: [], zones: [], entries: [], origins: []};
     let currentPage = 'domains'; let domainPage = 1; let domainTotal = 0;let logPage=1;let logTotal=0;let logFilters={};
     let zoneItems=[], zoneAccountFilter=0, selectedZoneId=Number(location.hash.match(/^#zones\/(\d+)$/)?.[1]??0), recordSearch='', domainLoad=0;
+    let configReady=false, loadingDomains=false;
     let importDocument=null, importRequest=null, changeSourceOrigin=null, importRevision=0;
     let panelSettingsExpected=null,panelSettingsLoad=0,panelSettingsSaving=false;
     const selectedRecords=new Map();let visibleRecords=new Map(), bulkContext=null, bulkBusy=false;
@@ -354,14 +355,12 @@ if (document.body.hasAttribute('data-panel')) {
         const heartbeat = config.worker_heartbeat ? new Date(config.worker_heartbeat).getTime() : 0;
         $('#worker-state').textContent = heartbeat && Date.now() - heartbeat < 120000 ? L('后台执行器运行中') : L('后台尚未运行或已离线');
         $('#accounts-list').innerHTML = config.accounts.map(item => L.tpl`<div class="list-item"><strong>${escapeHtml(item.name)}</strong> <span class="badge">${item.auth_type==='global_key'?'Global API Key':'API Token'}</span><p>${config.zones.filter(z => z.account_id === item.id).map(z => escapeHtml(z.name)).join(' · ') || L('尚未同步 Zone')}</p><button class="secondary small" data-sync="${item.id}" ${Number(item.active)?'':'disabled'}>同步 Zone</button></div>`).join('') || empty;
-        $('#profiles-list').innerHTML = config.profiles.map(item => L.tpl`<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml(item.zone_name)}<br>标准入口：${escapeHtml(item.cname_target||L('未配置，验证时使用默认回源'))}<br>默认回源：${escapeHtml(item.fallback_origin)}</p><div class="actions"><button class="secondary small" data-profile-check="${item.id}">检查状态</button><button class="secondary small" data-profile-setup="${item.id}">设置入口与默认回源</button></div></div>`).join('') || empty;
-        for(const button of $('[data-profile-setup]')){
-            button.hidden=!config.profiles.find(profile=>String(profile.id)===button.dataset.profileSetup)?.cname_target;
-        }
+        $('#profiles-list').innerHTML = config.profiles.map(item => L.tpl`<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml(item.zone_name)}<br>标准入口：${escapeHtml(item.cname_target||L('未配置，验证时使用默认回源'))}<br>默认回源：${escapeHtml(item.fallback_origin)}</p><div class="actions"><button class="secondary small" data-profile-check="${item.id}">检查状态</button><button class="secondary small" data-profile-setup="${item.id}" ${item.cname_target?'':'hidden'}>设置入口与默认回源</button></div></div>`).join('') || empty;
         $('#entries-list').innerHTML = config.entries.map(item => `<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml((item.hostname?item.hostname+' → ':'')+(item.kind === 'standard' ? L('使用所属 SaaS 标准 CNAME') : item.targets.join(' · ')))}</p><span class="badge">${escapeHtml(item.hostname?(item.route_state==="applied"?L("入口已配置"):L("待首次接入创建")):item.kind)}</span></div>`).join('') || empty;
         $('#origins-list').innerHTML = config.origins.map(item => `<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml(item.hostname)}<br>${escapeHtml(config.profiles.find(p => p.id === item.profile_id)?.name ?? '')} · ${item.mode === 'custom' ? L('独立回源') : L('SaaS 默认回源')}</p></div>`).join('') || empty;
         ['accounts','profiles','entries','origins'].forEach(resource=>$$(`#${resource}-list .list-item`).forEach((node,index)=>node.insertAdjacentHTML('beforeend',configActions(resource,config[resource][index]))));
         loadDefaultsForm();
+        configReady=true;
     }
     function observedRecordRow(item,zone){
         const record=item.record,name=item.hostname===zone.name?'@':(item.hostname.endsWith('.'+zone.name)?item.hostname.slice(0,-zone.name.length-1):item.hostname);
@@ -370,13 +369,49 @@ if (document.body.hasAttribute('data-panel')) {
         const modes=['A','AAAA','CNAME'].includes(record.type)?L.tpl`<div class="dns-mode-switch compact" role="group" aria-label="${escapeHtml(item.hostname)} DNS 模式">${Object.keys(dnsModeNames).map(mode=>`<button type="button" class="${mode===item.dns_mode?'selected':''}" aria-label="${dnsModeNames[mode]}" aria-pressed="${mode===item.dns_mode}" data-raw-mode="${mode}" data-raw-id="${escapeHtml(item.id)}" ${pending||mode===item.dns_mode?'disabled':''}>${modeIcon(mode)}<span>${{dns_only:L('关云'),proxied:L('开云'),preferred:L('优选')}[mode]}</span></button>`).join('')}</div>`:L.tpl`<span class="dns-mode-switch compact"><span class="dns-mode-static">${modeIcon('dns_only')}<span>仅 DNS</span></span></span>`;
         return L.tpl`<tr><td><span class="badge">${escapeHtml(record.type)}</span></td><td><strong>${escapeHtml(name)}</strong><small>${escapeHtml(item.hostname)}</small></td><td><span class="muted">CF 原有记录</span></td><td>${modes}</td><td><span class="dns-target">${escapeHtml(content)}</span>${record.priority!==undefined?L.tpl`<small>优先级 ${escapeHtml(record.priority)}</small>`:''}</td><td><span class="badge">${item.operation?escapeHtml({queued:L('修改已排队'),waiting:L('等待重试'),waiting_domain:L('优选切换中'),needs_attention:L('需处理'),failed:L('执行失败')}[item.operation.status]??item.operation.status):L('已载入')}</span><small>TTL ${Number(record.ttl)===1?L('自动'):escapeHtml(record.ttl)}</small>${item.operation?.last_error?`<small class="record-error">${escapeHtml(L.message(item.operation.last_error))}</small>`:''}</td><td><div class="actions"><button class="secondary small" data-raw-edit="${escapeHtml(item.id)}" ${pending?'disabled':''}>编辑</button><button class="text-button small danger-button" data-raw-delete="${escapeHtml(item.id)}" ${pending?'disabled':''}>删除</button><button class="text-button small" data-observed-detail="${escapeHtml(item.id)}">详情</button>${item.operation?L.tpl`<button class="text-button small" data-dns-operation="${item.operation.id}">查看任务</button>`:''}</div></td></tr>`;
     }
+    function resetZone(id) {
+        selectedZoneId=id;domainPage=1;domainTotal=0;recordSearch='';
+        $('#record-search-form').reset();
+        $('#domain-rows').replaceChildren();visibleRecords.clear();observedRecords.clear();clearSelection();
+        $('#domain-page').textContent='';$('#domain-prev').disabled=$('#domain-next').disabled=true;
+        $('#empty-domains').hidden=true;$('#zone-dns-sync-state').textContent=L('读取中');
+        $('#zone-overview').hidden=false;$('#zone-records').hidden=true;
+        $('#new-domain').disabled=Boolean(id);$('#new-domain').textContent=L('＋ 添加主域名');
+    }
+    async function refreshPanel() {
+        $('#toast').hidden=true;
+        try { await loadConfig(); }
+        catch (error) {
+            $('#dns-source-count').textContent=L('加载失败，请点击刷新重试。');
+            throw error;
+        }
+        await loadDomains();
+    }
     async function loadDomains() {
+        if(!configReady)return;
         const sequence=++domainLoad;
+        loadingDomains=true;
+        try { await renderDomains(sequence); }
+        catch (error) {
+            if(sequence!==domainLoad)return;
+            if($('#zone-records').hidden)$('#dns-source-count').textContent=L('加载失败，请点击刷新重试。');
+            else $('#zone-dns-sync-state').textContent=L('读取失败');
+            throw error;
+        } finally {
+            if(sequence===domainLoad)loadingDomains=false;
+        }
+    }
+    async function renderDomains(sequence) {
         const [all,zones]=await Promise.all([api('/api/v1/domains?per_page=1'),api('/api/v1/zones')]);
         if(sequence!==domainLoad)return; zoneItems=zones.items;
         $('#stat-total').textContent=all.total;$('#stat-active').textContent=all.stats.active??0;$('#stat-running').textContent=all.stats.running??0;$('#stat-attention').textContent=all.stats.attention??0;
         const zone=zoneItems.find(z=>Number(z.id)===selectedZoneId);
+        if(selectedZoneId&&!zone){
+            resetZone(0);
+            history.replaceState(null,'',location.pathname+location.search);
+        }
         $('#zone-overview').hidden=Boolean(zone);$('#zone-records').hidden=!zone;
+        $('#new-domain').disabled=false;
         $('#new-domain').textContent=zone?L('＋ 添加记录'):L('＋ 添加主域名');
         if(currentPage==='domains'){$('#page-title').textContent=zone?zone.name:L('域名管理');$('#page-description').textContent=zone?L('管理 DNS 记录、代理模式和优选目标。'):L('管理主域名及其 DNS 接入记录。');renderBreadcrumb('domains',zone);}
         if(zoneAccountFilter&&!config.accounts.some(account=>Number(account.id)===zoneAccountFilter))zoneAccountFilter=0;
@@ -387,6 +422,7 @@ if (document.body.hasAttribute('data-panel')) {
         $('#zone-defaults').textContent=L.tpl`默认优选目标：${defaultEntry?.name??L('尚未设置')}。源站与优选目标独立配置。`;
         const recordUrl=`/api/v1/zones/${zone.id}/records?`+new URLSearchParams({page:domainPage,per_page:50,search:recordSearch,include_existing:1});
         let data=await api(recordUrl),syncError='';
+        if(sequence!==domainLoad)return;
         const newerManaged=data.dns_snapshot.loaded&&data.items.some(item=>item.managed!==false&&item.status==='active'&&(!item.observed_dns_records.length||item.updated_at>data.dns_snapshot.synced_at));
         if((!data.dns_snapshot.loaded||newerManaged)&&Number(zone.account_active)&&zone.status==='active'&&Date.now()-(dnsSyncTimes.get(zone.id)??0)>30000){
             if(!pendingDnsSyncs.has(zone.id)){dnsSyncTimes.set(zone.id,Date.now());pendingDnsSyncs.set(zone.id,api(`/api/admin/zones/${zone.id}/dns-sync`,'POST',{}).finally(()=>pendingDnsSyncs.delete(zone.id)));}
@@ -707,8 +743,7 @@ if (document.body.hasAttribute('data-panel')) {
     function page(name, preserveZone = false) {
         if (!titles[name]) return;
         if(name==='domains'&&!preserveZone){
-            domainLoad++;clearSelection();visibleRecords.clear();selectedZoneId=0;domainPage=1;recordSearch='';
-            $('#record-search-form').reset();$('#zone-search').value='';$('#zone-overview').hidden=false;$('#zone-records').hidden=true;$('#new-domain').textContent=L('＋ 添加主域名');
+            resetZone(0);$('#zone-search').value='';
             if(location.hash)history.pushState(null,'',location.pathname+location.search);
         }
         if(name!=='domains')clearSelection();
@@ -836,7 +871,10 @@ if (document.body.hasAttribute('data-panel')) {
         event.preventDefault();
         page('domains');
     }));
-    window.addEventListener('hashchange',()=>{clearSelection();visibleRecords.clear();selectedZoneId=Number(location.hash.match(/^#zones\/(\d+)$/)?.[1]??0);domainPage=1;recordSearch='';$('#record-search-form').reset();page('domains',true);});
+    window.addEventListener('hashchange',()=>{
+        resetZone(Number(location.hash.match(/^#zones\/(\d+)$/)?.[1]??0));
+        page('domains',true);
+    });
     $('#zone-search').addEventListener('input',renderZones);
     $('#dns-account-filter').addEventListener('change',()=>{
         zoneAccountFilter=Number($('#dns-account-filter').value)||0;clearSelection();
@@ -899,7 +937,7 @@ if (document.body.hasAttribute('data-panel')) {
     }));
     $('#import-form').addEventListener('submit',event=>{event.preventDefault();busy($('#preview-import'),async()=>{invalidateImport();const revision=importRevision;if(!importDocument)throw new Error(L('请先选择导入文件'));const bindings=Object.fromEntries($$('[data-import-account]').map(s=>[s.dataset.importAccount,Number(s.value)]));const request={document:importDocument,account_bindings:bindings,apply_defaults:$('#import-defaults').checked};const result=await api('/api/admin/import','POST',{...request,preview:true});if(revision!==importRevision)return;importRequest=request;$('#import-preview').textContent=L.tpl`检查通过\n新增 CF SaaS服务设置 ${result.created.profiles} · 入口 ${result.created.entries} · 回源 ${result.created.origins}\n新建接入任务 ${result.new_tasks} · 复用已有记录 ${result.reused}\n默认配置：${request.apply_defaults?L('导入'):L('保留本地')}\n\n${result.records.slice(0,30).map(r=>`${r.hostname} · ${r.reused?L('复用'):L('待接入')}`).join('\n')}${result.records.length>30?'\n…':''}\n\n确认导入后，后台将自动执行新建的接入任务。`;$('#import-preview').hidden=false;$('#commit-import').disabled=false;});});
     $('#commit-import').addEventListener('click',event=>busy(event.currentTarget,async()=>{if(!importRequest)throw new Error(L('请先检查并预览'));const result=await api('/api/admin/import','POST',{...importRequest,preview:false},{'Idempotency-Key':crypto.randomUUID()});invalidateImport();$('#import-dialog').close();toast(L.tpl`导入完成，新建 ${result.new_tasks} 个接入任务`);await loadConfig();await loadDomains();}));
-    $('#refresh').addEventListener('click', event => busy(event.currentTarget, async () => { await loadConfig(); await loadDomains(); }));
+    $('#refresh').addEventListener('click', event => busy(event.currentTarget, refreshPanel));
     $('#logout').addEventListener('click', () => busy(null, async () => { await api('/logout', 'POST', {}); location.assign('/login'); }));
     $$('form[data-resource]').forEach(form => form.addEventListener('submit', event => {
         event.preventDefault(); busy($('button.primary', form), async () => {
@@ -1041,6 +1079,8 @@ if (document.body.hasAttribute('data-panel')) {
         if(button.dataset.openChange) busy(button,async()=>{const detail=await api(`/api/v1/domains/${button.dataset.openChange}`);const form=$('#change-form');form.reset();$('[name="domain_id"]',form).value=detail.id;$('[name="expected_version"]',form).value=detail.config_version;options($('#change-entry'),config.entries.filter(r=>Number(r.active)));const origins=config.origins.filter(r=>Number(r.active)&&r.profile_id===detail.profile_id);changeSourceOrigin=detail.applied_config.origin;if(changeSourceOrigin.source_ip||changeSourceOrigin.source_hostname)origins.push(changeSourceOrigin);options($('#change-origin'),origins);$('#change-entry').value=detail.entry_id;$('#change-origin').value=detail.origin_id;fillCheck(form,detail.applied_config.check);$('#change-current').textContent=L.tpl`${detail.hostname} · 当前入口：${detail.applied_config.entry.name}；当前回源：${detail.applied_config.origin.source_ip??detail.applied_config.origin.source_hostname??detail.applied_config.origin.hostname}`;showChangeTarget();$('#detail-dialog').close();$('#change-dialog').showModal();});
         if(button.dataset.openRemove){$('[name="domain_id"]',$('#remove-form')).value=button.dataset.openRemove;$('#detail-dialog').close();$('#remove-dialog').showModal();}
     });
-    busy(null, async () => { await loadConfig(); await loadDomains(); });
-    setInterval(() => { if (!document.hidden && currentPage === 'domains' && !$$('dialog[open]').length) busy(null, loadDomains); }, 5000);
+    busy($('#refresh'), refreshPanel);
+    setInterval(() => {
+        if (configReady && !loadingDomains && !$('#refresh').disabled && !document.hidden && currentPage === 'domains' && !$$('dialog[open]').length) busy(null, loadDomains);
+    }, 5000);
 }

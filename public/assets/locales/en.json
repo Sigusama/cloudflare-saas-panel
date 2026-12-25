@@ -924,6 +924,7 @@
   "读取中": "Reading",
   "已读取": "Loaded",
   "读取失败": "Read failed",
+  "加载失败，请点击刷新重试。": "Loading failed. Click Refresh to try again.",
   "等待重试": "Awaiting retry",
   "未配置（普通 DNS 不受影响）": "Not configured (ordinary DNS is available)",
   "正常": "Active",

@@ -1,6 +1,6 @@
 # 技术方案
 
-对应应用版本 `0.1.0-beta.27`。本页说明当前代码的模块职责、数据与任务设计。功能概览见 [README](../README.md)，接口约定见 [API](API.md)，实际验证范围见 [验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.28`。本页说明当前代码的模块职责、数据与任务设计。功能概览见 [README](../README.md)，接口约定见 [API](API.md)，实际验证范围见 [验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## 源码目录
 
@@ -96,6 +96,8 @@ Worker 首次预检和应用业务入口前核对共享入口；域名切换与�
 API 外层沿用操作互斥锁、权限、CSRF、限流和幂等事务。确认后只提交预览可执行项，后台仍逐项重查版本与未完成任务。返回 summary / items 区分 ready、unchanged、queued、removed、failed；queued 只表示任务受理。每个新任务的 context_json 加入 batch_id，审计包含批次汇总与逐项记录。
 
 `delete_records` 与旧的 restore / delete_remote 分开处理。Worker 校验当前 A / AAAA / CNAME 仍匹配生效目标，再通过 DNS 意图日志删除；不回放旧解析。删除后读回确认，发现新记录或外部改动则保留并停止归档。删除自身验证记录仍按归属和共享使用检查，不删除无关 TXT / MX；只清理明确由面板创建的 SaaS 主机名，复用资源保留。
+
+域名管理先读取账号与配置，再加载统计和主域名列表。主域名不存在时清除失效链接并返回列表。切换时立即清空旧记录和勾选项，迟到的响应不能覆盖当前页。每 5 秒的定时刷新会跳过仍在加载的页面。初始化失败时用户可点击刷新，重新加载配置和列表。
 
 选择信息由前端按主域名保存在内存，跨页保留原始版本，不随后台刷新悄悄更新确认基线。切换主域名、提交搜索或离开域名页面清空选择。网络重试保留原幂等键，成功提交后只保留失败选项。无需新增数据库迁移。
 
@@ -256,7 +258,7 @@ DomainChange 独立处理已接入域名变更：保存 DNS / 远端回源基线
 
 Docker 需要在具备 Docker Engine 的环境验证 `docker compose config`、构建、空库安装、容器重启和持久化。
 
-容器启动前自动迁移，Web 与 Worker 均有健康检查。CI 调用 `tests/docker-smoke.sh`，分别用 MySQL 和 SQLite 验证安装、公开 API、重启和容器重建。
+容器启动前自动迁移，Web 与 Worker 均有健康检查。CI 在 SQLite 任务中用 `tests/browser-init.js` 启动临时 PHP 站点，以 Chrome 执行登录、完整页面初始化、域名切换和错误恢复测试。两种数据库的任务均调用 `tests/docker-smoke.sh`，分别用 MySQL 和 SQLite 验证安装、公开 API、重启和容器重建。
 
 ## 12. 多语言与镜像交付
 

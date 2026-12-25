@@ -22,6 +22,15 @@ jobs:
           node --check public/assets/i18n.js
           node tests/i18n.js
           node tests/zone-management.js
+      - name: Test full dashboard initialization in Chrome
+        if: matrix.database == 'sqlite'
+        run: |
+          if ! php -r 'exit(PHP_VERSION_ID >= 80300 && !array_diff(["pdo_sqlite", "curl", "intl", "mbstring", "openssl"], get_loaded_extensions()) ? 0 : 1);'; then
+            sudo apt-get update
+            sudo apt-get install -y php-cli php-sqlite3 php-curl php-intl php-mbstring
+          fi
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
+          CHROME_BIN="$(command -v google-chrome)" node tests/browser-init.js
       - name: Build and verify isolated Docker installation
         env:
           PANEL_CONTRACT_DIR: ${{ runner.temp }}/api-contract-source

@@ -1,0 +1,46 @@
+<?php
+// SPDX-License-Identifier: AGPL-3.0-only
+declare(strict_types=1);
+
+use Panel\Core\{Config, Crypto, Database};
+use Panel\Services\{Installer, Settings, ZoneDns};
+
+if (PHP_SAPI !== 'cli') { exit(1); }
+require dirname(__DIR__).'/app/bootstrap.php';
+
+// The browser runner supplies an empty temporary directory and starts no Worker.
+$dir=realpath((string)getenv('PANEL_STORAGE'));
+$mode=$argv[1]??'';
+$url=$argv[2]??'';
+if (!$dir || !str_starts_with(basename($dir),'cf-panel-browser-') || scandir($dir)!==['.','..']
+    || !in_array($mode,['empty','zones','single','multiple'],true)
+    || !preg_match('#^http://127\.0\.0\.1:[0-9]+$#D',$url)) {
+    throw new RuntimeException('A new isolated browser fixture is required.');
+}
+$installer=new Installer();
+$installer->install([
+    'db_driver'=>'sqlite','app_url'=>$url,'install_token'=>$installer->token(),
+    'username'=>'browser-test','password'=>trim((string)fgets(STDIN)),
+]);
+$config=Config::read();
+$db=new Database($config['db']);
+$db->run("INSERT INTO settings(name,value) VALUES('preview_mode','1')");
+if ($mode==='empty') { exit; }
+
+$cache=new ZoneDns($db);
+$crypto=new Crypto($config['key']);
+foreach ([1=>'first.test',2=>'second.test'] as $id=>$name) {
+    $db->run('INSERT INTO accounts(id,name,token_encrypted) VALUES(?,?,?)',[$id,'Account '.$id,$crypto->encrypt('browser-fixture-unused-'.$id)]);
+    $db->run("INSERT INTO zones(id,account_id,cf_id,name,status) VALUES(?,?,?,?,'active')",[$id,$id,'zone-'.$id,$name]);
+    $cache->store($id,[['id'=>'record-'.$id,'name'=>'www.'.$name,'type'=>'CNAME','content'=>'edge.example.test','proxied'=>false,'ttl'=>120]]);
+    if ($mode==='zones'||($mode==='single'&&$id===2)) { continue; }
+    $db->run('INSERT INTO profiles(id,name,account_id,zone_id,zone_name,cname_target,fallback_origin) VALUES(?,?,?,?,?,?,?)',
+        [$id,'Profile '.$id,$id,'zone-'.$id,$name,$id===1?'':'connect.'.$name,'origin.'.$name]);
+}
+if ($mode==='zones') { exit; }
+$db->run("INSERT INTO entries(id,name,kind,targets) VALUES(1,'Preferred','cname',?)",[json_encode(['edge.example.test'])]);
+$db->run("INSERT INTO origins(id,name,profile_id,mode,hostname) VALUES(1,'Fallback',1,'fallback','origin.first.test')");
+(new Settings($db))->save(['profile_id'=>1,'dns_account_id'=>1,'entry_id'=>1,'origin_id'=>1],'browser-test');
+$db->run("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status,last_error)
+    VALUES('app.first.test',1,1,'zone-1',1,1,'needs_attention','Fixture failure')");
+$db->run("INSERT INTO jobs(domain_id,status,attempts,last_error) VALUES(1,'needs_attention',1,'Fixture failure')");

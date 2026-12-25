@@ -10,6 +10,19 @@ Web 根目录使用 public，私有运行文件位于 storage。开发工具、�
 
 ## 测试
 
+### 浏览器整页回归
+
+准备 Node.js 20+、Chrome 或 Chromium，以及启用 `pdo_sqlite` 的上述 PHP 环境。在项目根目录运行以下命令。Playwright 只用于测试。
+
+```sh
+npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
+node tests/browser-init.js
+```
+
+可用 `TEST_PHP` 和 `CHROME_BIN` 指定可执行文件路径。脚本在本机随机端口启动 PHP，使用临时 SQLite、模拟账号和已有 DNS 快照。它会登录面板并执行完整脚本，检查空安装、无 SaaS 配置、单配置及多配置的初始化，模拟慢响应和请求失败，验证中英文桌面与窄屏页面。测试期间不启动 Worker，禁止 PHP 发出 Cloudflare 请求，结束后清理临时目录。
+
+### 数据库与 HTTP
+
 `tests/run.php` 使用真实数据库和模拟 Cloudflare 客户端。用 `TEST_DB_DRIVER=sqlite php tests/run.php` 可直接运行 SQLite 集成测试。测试 MySQL 时先创建专用空数据库，名称须以 `_test` 结尾：
 
 ```sh
