@@ -1066,7 +1066,37 @@ if (document.body.hasAttribute('data-panel')) {
             form.scrollIntoView({behavior:'smooth',block:'start'});
         }
         if(button.dataset.configToggle) busy(button,async()=>{const resource=button.dataset.configToggle;const row=config[resource].find(r=>String(r.id)===button.dataset.configId);await api(`/api/admin/${resource}/${row.id}`,'PATCH',{active:!Number(row.active)});await loadConfig();toast(L('状态已更新；停用会暂停相关待执行任务'));});
-        if(button.dataset.configDelete) busy(button,async()=>{const resource=button.dataset.configDelete;const row=config[resource].find(r=>String(r.id)===button.dataset.configId);if(!window.confirm(L.tpl`删除配置“${row.name}”？云端资源保持不变，历史记录保留。`))return;await api(`/api/admin/${resource}/${row.id}`,'DELETE',{});await loadConfig();toast(L('配置已删除'));});
+        if(button.dataset.configDelete) busy(button,async()=>{
+            const resource=button.dataset.configDelete;
+            const row=config[resource].find(r=>String(r.id)===button.dataset.configId);
+            const account=resource==='accounts';
+            if(account&&(inventoryBusy||adoptionBusy))throw new Error(L('请等本次读取或纳管结束后再删除账号。'));
+            const message=account
+                ?L.tpl`从面板删除账号“${row.name}”？将清除本地凭据、主域名、DNS 缓存、已结束的 DNS 任务和 SaaS 读取结果。审计日志保留，Cloudflare 上的解析不会改变。`
+                :L.tpl`删除配置“${row.name}”？云端资源保持不变，历史记录保留。`;
+            if(!window.confirm(message))return;
+            const result=await api(`/api/admin/${resource}/${row.id}`,'DELETE',{});
+            if(account){
+                const form=$('form[data-resource="accounts"]');
+                if(form.dataset.editId===String(row.id))resetEditor(form);
+                inventoryRevision++;inventoryItemsSeq++;inventorySelection.clear();adoptionContext=null;
+                inventoryItems=[];inventoryTotal=0;inventoryPage=1;inventorySearch='';
+                $('#inventory-search').reset();renderInventoryState({run:null});renderInventoryItems();
+                domainLoad++;loadingDomains=false;
+                for(const zone of config.zones.filter(z=>Number(z.account_id)===Number(row.id))){
+                    dnsSyncTimes.delete(Number(zone.id));
+                    if(selectedZoneId===Number(zone.id)){
+                        resetZone(0);
+                        history.replaceState(null,'',location.pathname+location.search);
+                    }
+                }
+            }
+            await loadConfig();
+            if(account){
+                renderZoneSources();renderZones();
+                toast(L.tpl`账号已删除，已清理 ${result.cleanup.zones} 个主域名和 ${result.cleanup.dns_records} 条 DNS 的本地缓存。`);
+            }else toast(L('配置已删除'));
+        });
         if (button.dataset.sync) busy(button, async () => { const result = await api(`/api/admin/accounts/${button.dataset.sync}/sync`, 'POST', {}); await loadConfig(); toast(result.message); await startInventory(); });
         if (button.dataset.profileCheck || button.dataset.profileSetup) busy(button, async () => { const id = button.dataset.profileCheck ?? button.dataset.profileSetup; const result = await api(`/api/admin/profiles/${id}/${button.dataset.profileSetup ? 'setup' : 'check'}`, 'POST', {}); toast(`${result.message}\n${result.fallback.origin}：${result.fallback.status}`); });
         if (button.dataset.revoke) busy(button, async () => { await api(`/api/admin/tokens/${button.dataset.revoke}/revoke`, 'POST', {}); await loadTokens(); toast(L('Key 已撤销')); });

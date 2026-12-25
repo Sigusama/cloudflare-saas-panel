@@ -107,7 +107,7 @@ final class Kernel
                 $this->json(['items'=>$items,'page'=>$page,'per_page'=>$per,'total'=>(int)$stats['total'],'stats'=>$stats]);return;
             }
             if ($path==='/api/v1/domains'&&$method==='POST') {
-                $result=$auth->idempotent($actor,$_SERVER['HTTP_IDEMPOTENCY_KEY']??null,$input,fn():array=>$domains->create($input,$actor),$method.' '.$path);
+                $result=$db->operationalLock(fn()=>$auth->idempotent($actor,$_SERVER['HTTP_IDEMPOTENCY_KEY']??null,$input,fn():array=>$domains->create($input,$actor),$method.' '.$path));
                 $this->json($result,202);return;
             }
             if (preg_match('#^/api/v1/domains/(\d+)$#D',$path,$m)&&$method==='GET') { $this->json($domains->detail((int)$m[1]));return; }
@@ -159,7 +159,7 @@ final class Kernel
                 if($path==='/api/admin/saas-inventory'){
                     $inventory=new \Panel\Services\SaasInventory($db,$cloud);
                     if($method==='GET'){$this->json($inventory->status());return;}
-                    if($method==='POST'){$this->json($auth->idempotent($actor,$_SERVER['HTTP_IDEMPOTENCY_KEY']??null,$input,fn()=>$inventory->begin($input,$actor),$method.' '.$path),201);return;}
+                    if($method==='POST'){$this->json($db->operationalLock(fn()=>$auth->idempotent($actor,$_SERVER['HTTP_IDEMPOTENCY_KEY']??null,$input,fn()=>$inventory->begin($input,$actor),$method.' '.$path)),201);return;}
                 }
                 if(preg_match('#^/api/admin/saas-inventory/(\d+)(?:/(step|items|adopt))?$#D',$path,$m)){
                     $inventory=new \Panel\Services\SaasInventory($db,$cloud);$action=$m[2]??'';
@@ -171,7 +171,7 @@ final class Kernel
                 if(preg_match('#^/api/admin/accounts/(\d+)/saas-discovery$#D',$path,$m)&&$method==='GET'){$this->json((new \Panel\Services\SaasDiscovery($db,$cloud))->read((int)$m[1],(string)($_GET['zone_id']??'')));return;}
                 if ($path==='/api/admin/export'&&$method==='GET') { $export=$db->operationalLock(fn():array=>$db->transaction(fn():array=>(new Transfer($db,$configuration))->export(isset($_GET['zone_id'])?(int)$_GET['zone_id']:null)));(new Audit($db))->write($actor,'config.exported','导出配置与记录计划：'.count($export['records']).' 条记录（不含凭据）');$this->json($export);return; }
                 if ($path==='/api/admin/import'&&$method==='POST') { $this->json($db->operationalLock(fn():array=>$auth->idempotent($actor,$_SERVER['HTTP_IDEMPOTENCY_KEY']??null,$input,fn():array=>(new Transfer($db,$configuration))->import($input,$actor),$method.' '.$path)));return; }
-                if (preg_match('#^/api/admin/(accounts|profiles|entries|origins)$#D',$path,$m)&&$method==='POST') { $this->json(['id'=>$configuration->save($m[1],$input,$actor)],201);return; }
+                if (preg_match('#^/api/admin/(accounts|profiles|entries|origins)$#D',$path,$m)&&$method==='POST') { $this->json(['id'=>$db->operationalLock(fn()=>$configuration->save($m[1],$input,$actor))],201);return; }
                 if (preg_match('#^/api/admin/(accounts|profiles|entries|origins)/(\d+)$#D',$path,$m)&&$method==='PATCH') { $this->json($configuration->update($m[1],(int)$m[2],$input,$actor));return; }
                 if (preg_match('#^/api/admin/(accounts|profiles|entries|origins)/(\d+)$#D',$path,$m)&&$method==='DELETE') { $this->json($configuration->delete($m[1],(int)$m[2],$actor));return; }
                 if ($path==='/api/admin/defaults'&&$method==='PATCH') { $this->json($db->operationalLock(fn():array=>(new Settings($db))->save($input,$actor)));return; }

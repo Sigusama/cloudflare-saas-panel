@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.30`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.31`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -33,6 +33,18 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 - `PATCH /api/admin/accounts/{id}`：同方式编辑时密钥留空保留现有值；切换方式必须重新填写凭据，Global Key 邮箱必填或保留已有邮箱。返回账号 ID，不返回凭据。
 - `GET /api/admin/accounts/{id}/auth`：返回 `auth_type` 和 `email`（Token 为 null），仅供编辑，不返回密钥，已删除账号返回 404。
 - `POST /api/admin/accounts/{id}/sync`：只读同步可访问 Zone。Web 保存后自动调用，并启动已有 SaaS 读取；API 直接添加账号后应自行调用同步与读取接口。
+- `DELETE /api/admin/accounts/{id}` 仅删除面板中的账号及关联缓存。保留审计日志，无 Cloudflare 请求。未找到或重复删除返回 404。有依赖时返回 409 `config_in_use`，与后台操作或扫描步骤冲突时返回 409 `operation_busy`。
+
+删除成功返回 `data.deleted=true` 和 `data.cleanup`。统计只计本次清理的本地数据。
+
+| 字段 | 含义 |
+|---|---|
+| `zones`、`dns_snapshots`、`dns_records` | 移除的主域名、快照及快照内 DNS 记录数 |
+| `dns_operations` | 清除的已结束原 DNS 任务数，含失败和待人工处理的任务 |
+| `inventory_zones`、`inventory_items`、`inventory_runs` | 各批次移除的主域名条目、SaaS 主机名条目及清空后移除的批次数 |
+| `relinked` | 其他账号因跨账号关联失效而重新分析的主机名条目数 |
+
+关联读取批次的创建响应会失效。已删除账号的主域名创建和 DNS 批量写入请求保留幂等键与指纹，重放原请求返回 409 `account_removed`，不会再次提交操作。
 
 `/api/v1/config` 的账号仅增加 `auth_type` 元数据，不返回邮箱和密钥；导出格式和公开 API Key 的 Bearer 认证保持不变。账号 API Token 与面板公开 API Key 是不同凭据。
 

@@ -14,6 +14,14 @@ expectHttp($originalAccountDomains['status']===200&&!array_filter($originalAccou
 expectHttp(requestHttp('/api/v1/zones?account_id=999999999','GET',null,$zoneAccountReadAuth,false)['json']['data']['items']===[],'HTTP unknown account filter stays empty');
 foreach(['0','abc','1.5','%5B1%5D'] as $badAccount){expectHttp(requestHttp('/api/v1/zones?account_id='.$badAccount,'GET',null,$zoneAccountReadAuth,false)['status']===422,'HTTP invalid account filter rejected: '.$badAccount);}
 expectHttp(requestHttp('/api/v1/zones?account_id%5B%5D=1','GET',null,$zoneAccountReadAuth,false)['status']===422,'HTTP account filter rejects array-shaped query input');
-$database->run('UPDATE accounts SET deleted_at=UTC_TIMESTAMP() WHERE id=?',[$accountFixtureId]);
+$removeAccountPath='/api/admin/accounts/'.$accountFixtureId;
+$database->run("INSERT INTO zone_dns_snapshots(zone_ref,records_json) VALUES(?,?)",[$otherZone,'[{"id":"fixture"}]']);
+$beforeOriginal=$database->one('SELECT * FROM zones WHERE id=?',[$zoneId]);
+expectHttp(requestHttp($removeAccountPath,'DELETE',[],$zoneAccountReadAuth,false)['status']===403,'public API cannot remove local accounts');
+$deleteResult=requestHttp($removeAccountPath,'DELETE',[],$headers);
+$cleared=$deleteResult['json']['data']['cleanup']??[];
+expectHttp($deleteResult['status']===200&&$cleared['zones']===1&&$cleared['dns_snapshots']===1&&$cleared['dns_records']===1,'HTTP account removal reports actual local DNS cleanup');
+expectHttp(!$database->one('SELECT * FROM zones WHERE id=?',[$otherZone])&&!$database->one('SELECT * FROM zone_dns_snapshots WHERE zone_ref=?',[$otherZone])&&$beforeOriginal===$database->one('SELECT * FROM zones WHERE id=?',[$zoneId]),'HTTP removal cleans only the selected account');
+expectHttp(requestHttp($removeAccountPath,'DELETE',[],$headers)['status']===404,'repeated HTTP deletion returns 404');
 expectHttp(requestHttp('/api/v1/zones?account_id='.$accountFixtureId,'GET',null,$zoneAccountReadAuth,false)['json']['data']['items']===[],'HTTP deleted account has no selectable domains');
 requestHttp('/api/admin/tokens/'.$zoneAccountToken['id'].'/revoke','POST',[],$headers);

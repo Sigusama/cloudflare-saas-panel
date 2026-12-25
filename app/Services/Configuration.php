@@ -97,8 +97,11 @@ final class Configuration
         $this->table($resource);
         $field=['accounts'=>'dns_account_id','profiles'=>'profile_id','entries'=>'entry_id','origins'=>'origin_id'][$resource];
         $count=(int)$this->db->value('SELECT COUNT(*) FROM domains WHERE '.$field.'=? AND deleted_at IS NULL',[$id]);
-        if ($resource==='accounts') { $count+=(int)$this->db->value('SELECT COUNT(*) FROM profiles WHERE account_id=? AND deleted_at IS NULL',[$id]); }
-        if($resource==='accounts'){$count+=(int)$this->db->value('SELECT COUNT(*) FROM entries e JOIN zones z ON z.id=e.zone_ref WHERE z.account_id=? AND e.deleted_at IS NULL',[$id]);}
+        if ($resource==='accounts') {
+            $count+=(int)$this->db->value('SELECT COUNT(*) FROM profiles WHERE account_id=? AND deleted_at IS NULL',[$id]);
+            $count+=(int)$this->db->value('SELECT COUNT(*) FROM entries e JOIN zones z ON z.id=e.zone_ref WHERE z.account_id=? AND e.deleted_at IS NULL',[$id]);
+            $count+=(int)$this->db->value("SELECT COUNT(*) FROM dns_operations o JOIN zones z ON z.id=o.zone_ref WHERE z.account_id=? AND o.status NOT IN ('completed','failed','needs_attention')",[$id]);
+        }
         if ($resource==='profiles') { $count+=(int)$this->db->value('SELECT COUNT(*) FROM origins WHERE profile_id=? AND deleted_at IS NULL',[$id]); }
         if (in_array($resource,['entries','origins'],true)) {
             $path=$resource==='entries'?'$.entry.id':'$.origin.id';
@@ -179,15 +182,20 @@ final class Configuration
     public function delete(string $resource,int $id,string $actor):array
     {
         $this->table($resource);
-        return $this->db->operationalLock(fn():array=>$this->db->transaction(function()use($resource,$id,$actor):array {
+        $prepare=function()use($resource,$id):void {
             $old=$this->db->one('SELECT * FROM '.$resource.' WHERE id=? AND deleted_at IS NULL FOR UPDATE',[$id]);
             if (!$old) { throw new AppException('配置不存在或已删除',404); }
             if ($resource==='origins'&&empty($old['external_dns_json'])&&(!empty($old['source_ip'])||!empty($old['source_hostname']))) { throw new AppException('自动回源由所属域名的接入和移除任务管理',409); }
             $references=$this->references($resource,$id);
             if ($references>0) { throw new AppException('配置仍有 '.$references.' 处引用，请先切换域名、处理任务或删除依赖配置',409,'config_in_use'); }
-            $this->db->run('UPDATE '.$resource.' SET active=0,deleted_at=UTC_TIMESTAMP() WHERE id=?',[$id]);
-            if ($resource==='accounts') { $this->db->run("UPDATE accounts SET token_encrypted='',checked_at=NULL WHERE id=?",[$id]); }
             (new Settings($this->db))->clearReference($resource,$id);
+        };
+        if ($resource==='accounts') {
+            return $this->db->operationalLock(fn():array=>(new AccountCleanup($this->db))->delete($id,$actor,$prepare));
+        }
+        return $this->db->operationalLock(fn():array=>$this->db->transaction(function()use($resource,$id,$actor,$prepare):array{
+            $prepare();
+            $this->db->run('UPDATE '.$resource.' SET active=0,deleted_at=UTC_TIMESTAMP() WHERE id=?',[$id]);
             (new Audit($this->db))->write($actor,'config.deleted','移除配置 '.$resource.' #'.$id.'，云端资源不变，历史记录保留');
             return ['deleted'=>true];
         }));
@@ -199,11 +207,15 @@ final class Configuration
             return ['zones'=>(int)$this->db->value("SELECT COUNT(*) FROM zones WHERE account_id=? AND status='active'",[$account]),'message'=>'演示模式：使用本地示例 Zone，未连接 Cloudflare'];
         }
         $zones = $this->cloud->dns($account)->zones();
-        $this->db->run("UPDATE zones SET status='unavailable' WHERE account_id=?",[$account]);
-        foreach ($zones as $zone) {
-            $this->db->run('INSERT INTO zones(account_id,cf_id,name,status) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE name=VALUES(name),status=VALUES(status)', [$account, $zone['id'], $zone['name'], $zone['status']]);
-        }
-        $this->db->run('UPDATE accounts SET checked_at=UTC_TIMESTAMP() WHERE id=?', [$account]);
+        $this->db->transaction(function()use($account,$zones):void{
+            // A slow sync may finish after the local account has been removed.
+            if(!$this->db->value('SELECT id FROM accounts WHERE id=? AND active=1 AND deleted_at IS NULL FOR UPDATE',[$account])){throw new AppException('Cloudflare 账号不存在或已停用');}
+            $this->db->run("UPDATE zones SET status='unavailable' WHERE account_id=?",[$account]);
+            foreach ($zones as $zone) {
+                $this->db->run('INSERT INTO zones(account_id,cf_id,name,status) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE name=VALUES(name),status=VALUES(status)', [$account, $zone['id'], $zone['name'], $zone['status']]);
+            }
+            $this->db->run('UPDATE accounts SET checked_at=UTC_TIMESTAMP() WHERE id=?', [$account]);
+        });
         return ['zones' => count($zones), 'message' => '已读取授权 Zone；写权限将在实际操作时分别验证'];
     }
     public function profileCheck(int $id, bool $setup, string $actor): array

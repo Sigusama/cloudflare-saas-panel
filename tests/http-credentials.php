@@ -23,4 +23,4 @@ $globalHttpAudit=requestHttp('/api/v1/logs?event=config.&per_page=100','GET',nul
 $globalHttpExport=requestHttp('/api/admin/export');
 expectHttp(!str_contains($globalHttpAudit['text'].$globalHttpExport['text'],$globalHttpKey)&&!str_contains($globalHttpAudit['text'].$globalHttpExport['text'],$globalHttpEmail),'HTTP logs and export omit Global Key credentials');
 expectHttp(requestHttp($globalHttpPath,'DELETE',[],$headers)['status']===200&&requestHttp($globalHttpPath.'/auth')['status']===404,'HTTP deletion hides credential metadata');
-expectHttp($isolationDb->value('SELECT token_encrypted FROM accounts WHERE id=?',[$globalHttpId])==='','HTTP deletion erases encrypted Global Key and email');
+expectHttp(!$isolationDb->one('SELECT * FROM accounts WHERE id=?',[$globalHttpId]),'HTTP deletion removes the unused account including encrypted Global Key and email');

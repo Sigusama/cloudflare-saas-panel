@@ -53,5 +53,5 @@ $configs->update('accounts',$globalId,['auth_type'=>'global_key','email'=>$globa
 $audit=Validator::json($db->all('SELECT * FROM audit_logs'));
 check(!str_contains($audit,$globalKey)&&!str_contains($audit,$globalEmail)&&!str_contains($audit,'changed@example.test'),'credential mutations never audit key or account email');
 $configs->delete('accounts',$globalId,'test');
-check($db->value('SELECT token_encrypted FROM accounts WHERE id=?',[$globalId])==='','deleting Global Key account erases both encrypted credentials');
+check(!$db->one('SELECT * FROM accounts WHERE id=?',[$globalId]),'deleting an unused Global Key account erases both encrypted credentials and the account row');
 rejects(fn()=>$configs->authentication($globalId),404,'deleted credential metadata cannot be read');

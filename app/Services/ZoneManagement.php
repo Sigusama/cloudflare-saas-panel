@@ -75,7 +75,10 @@ final class ZoneManagement
         if($this->demo()){throw new AppException('演示模式仅展示本地主域名，不查询 Cloudflare NS',409,'demo_read_only');}
         $zone=$client->request('GET','/zones/'.$local['cf_id'])['result']??[];
         if(($zone['id']??null)!==$local['cf_id']){throw new AppException('Cloudflare 主域名信息与本地记录不一致',503);}
-        return $this->store((int)$local['account_id'],$zone,$local['name']);
+        return $this->db->transaction(function()use($local,$zone):array{
+            if(!$this->db->value('SELECT id FROM accounts WHERE id=? AND deleted_at IS NULL FOR UPDATE',[$local['account_id']])){throw new AppException('账号不存在或已删除',404);}
+            return $this->store((int)$local['account_id'],$zone,$local['name']);
+        });
     }
 
     private function store(int $credential,array $zone,string $name,?string $account=null):array

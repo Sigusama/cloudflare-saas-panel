@@ -38,9 +38,12 @@ final class ZoneDns
                 if($pages!==null?$page>=max(1,(int)$pages):count($rows)<100){$complete=true;break;}
             }
             if(!$complete||isset($response['result_info']['total_count'])&&(int)$response['result_info']['total_count']!==count($records)){throw new AppException('Cloudflare DNS 分页结果不完整，保留上次完整列表',503);}
-            $this->store($zoneId,$records);
-            (new Audit($this->db))->write($actor,'dns.synchronized','只读同步 '.$zone['name'].'：'.count($records).' 条 DNS，云端解析未修改');
-            return ['count'=>count($records),'message'=>'已载入全部 DNS 记录，原解析保持不变','synced_at'=>$this->snapshot($zoneId)['synced_at']];
+            return $this->db->transaction(function()use($zoneId,$zone,$records,$actor):array{
+                if(!$this->db->value('SELECT id FROM zones WHERE id=? AND account_id=? FOR UPDATE',[$zoneId,$zone['account_id']])){throw new AppException('主域名不存在，请先同步账号 Zone',404);}
+                $this->store($zoneId,$records);
+                (new Audit($this->db))->write($actor,'dns.synchronized','只读同步 '.$zone['name'].'：'.count($records).' 条 DNS，云端解析未修改');
+                return ['count'=>count($records),'message'=>'已载入全部 DNS 记录，原解析保持不变','synced_at'=>$this->snapshot($zoneId)['synced_at']];
+            });
         }finally{$this->db->releaseLock($lock);}
     }
 }

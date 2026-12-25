@@ -14,6 +14,7 @@ check(!array_filter($onlyOriginal,fn($zone)=>(int)$zone['account_id']!==(int)$or
 check($accountZones->zones(999999999)['items']===[],'unknown account filter returns an empty list instead of all domains');
 $db->run('UPDATE accounts SET active=0 WHERE id=?',[$otherZoneAccount]);
 check(count($accountZones->zones($otherZoneAccount)['items'])===1&&(int)$accountZones->zones($otherZoneAccount)['items'][0]['account_active']===0,'disabled account domains remain visible with their actual availability');
-$db->run('UPDATE accounts SET deleted_at=UTC_TIMESTAMP() WHERE id=?',[$otherZoneAccount]);
+$configs->delete('accounts',$otherZoneAccount,'test');
+check(!$db->value('SELECT id FROM zones WHERE id=?',[$otherZone]),'disabled account keeps its zone until explicit deletion clears the local copy');
 check($accountZones->zones($otherZoneAccount)['items']===[]&&!array_filter($accountZones->zones()['items'],fn($zone)=>(int)$zone['account_id']===$otherZoneAccount),'deleted accounts are excluded from global and account-filtered domain lists');
 rejects(fn()=>$accountZones->zones(0),422,'invalid account filter cannot silently select every account');

@@ -253,7 +253,7 @@ try {
     check(isset($batchResult['items'][0]['error'])&&!empty($batchResult['items'][1]['job_id']),'batch validation isolates invalid hostname from valid tasks');
     $repeatedBatch=$service->create($batch,'test');check(!empty($repeatedBatch['items'][1]['reused'])&&$repeatedBatch['items'][1]['job_id']===$batchResult['items'][1]['job_id'],'duplicate submission reuses existing queued domain');
     $unusedAccount=$configs->save('accounts',['name'=>'Disposable credential','token'=>str_repeat('z',40)],'test');$configs->delete('accounts',$unusedAccount,'test');
-    check($db->value('SELECT token_encrypted FROM accounts WHERE id=?',[$unusedAccount])==='','deleting an unused account erases stored credential ciphertext');
+    check(!$db->one('SELECT * FROM accounts WHERE id=?',[$unusedAccount]),'deleting an unused account removes the credential row');
     check(!array_filter($configs->list()['accounts'],fn($row)=>(int)$row['id']===$unusedAccount),'deleted account hidden while audit identity is retained');
     require __DIR__.'/zone-transfer.php';
     require __DIR__.'/dns-modes.php';
@@ -271,5 +271,6 @@ try {
     require __DIR__.'/panel-settings.php';
     require __DIR__.'/zone-management.php';
     require __DIR__.'/failure-recovery.php';
+    require __DIR__.'/account-cleanup.php';
     echo "\n$passed checks passed with $driver and simulated Cloudflare.\n";
 } catch (\Throwable $e) { fwrite(STDERR,$e->getMessage()."\n".$e->getTraceAsString()."\n");exit(1); }

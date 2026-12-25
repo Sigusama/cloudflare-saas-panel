@@ -107,7 +107,11 @@ final class Auth
             $this->db->run('INSERT IGNORE INTO idempotency_requests(owner,request_key,fingerprint) VALUES(?,?,?)', [$owner, $key, $fingerprint]);
             $record = $this->db->one('SELECT * FROM idempotency_requests WHERE owner=? AND request_key=? FOR UPDATE', [$owner, $key]);
             if (!hash_equals($record['fingerprint'], $fingerprint)) { throw new AppException('该幂等键已经用于不同请求', 409, 'idempotency_conflict'); }
-            if ($record['response_json'] !== null) { return json_decode($record['response_json'], true, 512, JSON_THROW_ON_ERROR); }
+            if ($record['response_json'] !== null) {
+                $response=json_decode($record['response_json'], true, 512, JSON_THROW_ON_ERROR);
+                if ($response===['account_removed'=>true]) { throw new AppException('账号已删除，不能重放原请求',409,'account_removed'); }
+                return $response;
+            }
             $result = $operation();
             $this->db->run('UPDATE idempotency_requests SET response_json=? WHERE owner=? AND request_key=?', [Validator::json($result), $owner, $key]);
             return $result;

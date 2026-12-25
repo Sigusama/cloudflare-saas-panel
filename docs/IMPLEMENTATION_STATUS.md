@@ -1,6 +1,12 @@
 # 验证状态与后续规划
 
-当前应用版本为 `0.1.0-beta.30`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+当前应用版本为 `0.1.0-beta.31`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+## beta.31 账号删除与缓存清理
+
+- 隔离 SQLite 通过 678 项集成检查和 255 项 HTTP 检查，独立 MySQL 通过 668 项集成检查和 253 项 HTTP 检查。每种数据库均覆盖 21 个公开 API 操作，146 组请求与响应符合 OpenAPI 3.1.1。
+- 模拟账号包含 41 个主域名和 374 条 DNS 记录。核对清理统计、其他账号的凭据及快照、审计内容、跨账号关联、暂停续读、重复删除和历史外键。模拟清理异常后核对事务回滚。删除测试禁止创建 Cloudflare 客户端。
+- Chrome 通过 7 组整页检查及账号偏好场景。验证取消和确认删除、编辑表单清空、清理统计与筛选回退。测试使用临时站点，没有启动真实面板或连接真实 Cloudflare 账号。
 
 ## beta.30 账号筛选记忆
 
