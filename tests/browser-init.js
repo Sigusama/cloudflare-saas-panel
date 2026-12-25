@@ -17,6 +17,7 @@ const {chromium} = require('playwright-core');
 const root = path.resolve(__dirname, '..');
 const version = fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim();
 const php = process.env.TEST_PHP || 'php';
+const launchOptions={headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{channel:'chrome'})};
 const flags = execFileSync(php, ['-m'], {encoding:'utf8', windowsHide:true}).includes('pdo_sqlite')
     ? [] : ['-d', 'extension=pdo_sqlite'];
 
@@ -80,6 +81,10 @@ async function checkZoneFilters(page) {
     await search.fill('THIRD');
     assert.deepEqual(await cards.allTextContents(),['third.test']);
     await open(3);
+    await page.reload();
+    await page.locator('#domain-rows [data-raw-edit]').waitFor();
+    assert.equal(await accounts.inputValue(),'1','reloading the DNS page lost the account filter');
+    assert.equal(await zones.inputValue(),'3');
     await checkReturn(()=>page.locator('#breadcrumb-domains').click(),'1',first);
     assert.equal(await search.inputValue(),'');
     for(const button of ['[data-page="domains"]','#back-zones','#breadcrumb-home']){
@@ -99,9 +104,17 @@ async function checkZoneFilters(page) {
     assert.match(records,/www\.second\.test/);
     assert.doesNotMatch(records,/first\.test|third\.test/);
     await checkReturn(()=>accounts.selectOption('3'),'3',[]);
+    await page.reload();
+    await page.waitForSelector('#dns-account-filter:enabled');
+    await expectOverview('3',[]);
     await accounts.selectOption('1');
+    await page.reload();
+    await page.waitForSelector('#dns-account-filter:enabled');
     await expectOverview('1',first);
     await accounts.selectOption('');
+    await page.reload();
+    await page.waitForSelector('#dns-account-filter:enabled');
+    assert.equal(await accounts.inputValue(),'');
     assert.deepEqual(await cards.allTextContents(),['first.test','second.test','third.test']);
 }
 
@@ -288,6 +301,121 @@ async function checkPanel(browser, mode, locale, width, url, password) {
     }
 }
 
+// Use a disposable on-disk browser profile to exercise an actual Chrome restart.
+// Only the zones fixture has a second administrator and an unreferenced account.
+async function checkAccountMemory(dir,url,password) {
+    const profile=path.join(dir,'browser-profile');
+    const errors=[];
+    const accountPath='/api/admin/accounts/2';
+    let allowDelete=false;
+    const launch=async()=>{
+        const context=await chromium.launchPersistentContext(profile,{...launchOptions,serviceWorkers:'block'});
+        await context.route('**/*',route=>{
+            const req=route.request(),target=new URL(req.url());
+            if(target.origin===url){
+                if(req.method()==='GET'||(req.method()==='POST'&&['/login','/logout'].includes(target.pathname)))return route.continue();
+                if(allowDelete&&req.method()==='DELETE'&&target.pathname===accountPath){
+                    allowDelete=false;
+                    return route.continue();
+                }
+            }
+            errors.push('Unexpected request '+req.method()+' '+target.pathname);
+            return route.abort();
+        });
+        return context;
+    };
+    let context=await launch();
+    try {
+        let page;
+        const start=async()=>{
+            page=await context.newPage();
+            page.setDefaultTimeout(6000);
+            page.on('pageerror',error=>errors.push(error.message));
+            page.on('response',res=>{if(res.status()>=400)errors.push(res.status()+' '+new URL(res.url()).pathname);});
+            await page.goto(url+'/');
+        };
+        const login=async username=>{
+            await page.locator('[name="username"]').fill(username);
+            await page.locator('[name="password"]').fill(password);
+            await page.locator('[data-auth="/login"] button.primary').click();
+            await page.waitForURL(url+'/');
+        };
+        const logout=async()=>{
+            await page.locator('#logout').click();
+            await page.waitForURL(url+'/login');
+        };
+        const select=id=>page.locator('#dns-account-filter').selectOption(id);
+        const expectFilter=async(id,names)=>{
+            await page.waitForSelector('#dns-account-filter:enabled');
+            assert.equal(await page.locator('#dns-account-filter').inputValue(),id);
+            assert.deepEqual(await page.locator('#zone-list strong').allTextContents(),names);
+            assert.deepEqual(await page.locator('#dns-zone-switch option:not([value=""])').allTextContents(),names);
+            assert.equal(await page.locator('#toast.error:visible').count(),0);
+        };
+        const both=['first.test','second.test'],first=['first.test'],second=['second.test'];
+        await start();
+        await login('browser-test');
+        await expectFilter('',both);
+        await select('2');
+        const key=await page.evaluate(()=>Object.keys(localStorage).find(k=>k.startsWith('cf-panel:zone-account:')));
+        assert.ok(key);
+        assert.equal(await page.evaluate(k=>localStorage.getItem(k),key),'2');
+        await page.close();
+        await start();
+        await expectFilter('2',second);
+        await logout();
+        await context.close();
+        context=await launch();
+        await start();
+        await login('other-admin');
+        await expectFilter('',both);
+        await select('1');
+        await logout();
+        await login('browser-test');
+        await expectFilter('2',second);
+        await logout();
+        await login('other-admin');
+        await expectFilter('1',first);
+        await select('2');
+        await page.locator('[data-page="accounts"]').click();
+        const remove=page.locator('[data-config-delete="accounts"][data-config-id="2"]');
+        page.once('dialog',dialog=>dialog.accept());
+        allowDelete=true;
+        const removed=page.waitForResponse(url+accountPath);
+        await remove.click();
+        assert.ok((await removed).ok());
+        await remove.waitFor({state:'detached'});
+        await page.locator('[data-page="domains"]').click();
+        await expectFilter('',first);
+        assert.equal(await page.locator('#dns-account-filter option[value="2"]').count(),0);
+        await page.reload();
+        await expectFilter('',first);
+        await logout();
+        // The first admin also remembered the now-deleted account.
+        await login('browser-test');
+        await expectFilter('',first);
+        assert.deepEqual(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('cf-panel:zone-account:'))),[]);
+        // A malformed value must not be coerced to the valid account ID 1.
+        await page.evaluate(k=>localStorage.setItem(k,'1e0'),key);
+        await page.reload();
+        await expectFilter('',first);
+        assert.equal(await page.evaluate(k=>localStorage.getItem(k),key),null);
+        await page.addInitScript(()=>{
+            Object.defineProperty(window,'localStorage',{get(){throw new DOMException('Storage blocked','SecurityError');}});
+        });
+        await page.reload();
+        await expectFilter('',first);
+        await select('1');
+        await expectFilter('1',first);
+        await select('');
+        await logout();
+        assert.deepEqual(errors,[]);
+        console.log('PASS browser account filter: reopen, restart, admin isolation, deletion, invalidated selection and blocked storage');
+    } finally {
+        await context.close();
+    }
+}
+
 async function fixture(browser,mode) {
     const port = await freePort(), url='http://127.0.0.1:'+port;
     const temp = fs.realpathSync(os.tmpdir());
@@ -306,6 +434,7 @@ async function fixture(browser,mode) {
             await delay(100);
         }
         await checkPanel(browser,mode,'zh-CN',1280,url,password);
+        if (mode==='zones') await checkAccountMemory(dir,url,password);
         if (mode==='multiple') {
             await checkPanel(browser,mode,'zh-CN',390,url,password);
             await checkPanel(browser,mode,'en',1280,url,password);
@@ -325,7 +454,7 @@ async function fixture(browser,mode) {
 }
 
 (async()=>{
-    const browser = await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{channel:'chrome'})});
+    const browser = await chromium.launch(launchOptions);
     try {
         for (const mode of ['empty','zones','single','multiple']) await fixture(browser,mode);
     } finally {

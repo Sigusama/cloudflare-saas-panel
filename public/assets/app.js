@@ -53,6 +53,24 @@ if (document.body.hasAttribute('data-panel')) {
     let currentPage = 'domains'; let domainPage = 1; let domainTotal = 0;let logPage=1;let logTotal=0;let logFilters={};
     let zoneItems=[], zoneAccountFilter=0, selectedZoneId=Number(location.hash.match(/^#zones\/(\d+)$/)?.[1]??0), recordSearch='', domainLoad=0;
     let configReady=false, loadingDomains=false;
+    const zoneAccountKey='cf-panel:zone-account:'+document.body.dataset.accountScope;
+    function rememberZoneAccount(id) {
+        try {
+            if(id) localStorage.setItem(zoneAccountKey,String(id));
+            else localStorage.removeItem(zoneAccountKey);
+        } catch { /* The current page still works when browser storage is blocked. */ }
+    }
+    function reconcileZoneAccount() {
+        // A valid account can have no zones. Only the account list establishes deletion.
+        const ids=new Set(config.accounts.map(account=>String(account.id)));
+        try {
+            const saved=localStorage.getItem(zoneAccountKey);
+            if(saved!==null&&!ids.has(saved)) localStorage.removeItem(zoneAccountKey);
+            else if(!configReady&&saved!==null) zoneAccountFilter=Number(saved);
+        } catch { /* Storage is optional. */ }
+        if(zoneAccountFilter&&!ids.has(String(zoneAccountFilter))) zoneAccountFilter=0;
+        zoneItems=zoneItems.filter(zone=>ids.has(String(zone.account_id)));
+    }
     let importDocument=null, importRequest=null, changeSourceOrigin=null, importRevision=0;
     let panelSettingsExpected=null,panelSettingsLoad=0,panelSettingsSaving=false;
     const selectedRecords=new Map();let visibleRecords=new Map(), bulkContext=null, bulkBusy=false;
@@ -360,6 +378,7 @@ if (document.body.hasAttribute('data-panel')) {
         $('#origins-list').innerHTML = config.origins.map(item => `<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml(item.hostname)}<br>${escapeHtml(config.profiles.find(p => p.id === item.profile_id)?.name ?? '')} · ${item.mode === 'custom' ? L('独立回源') : L('SaaS 默认回源')}</p></div>`).join('') || empty;
         ['accounts','profiles','entries','origins'].forEach(resource=>$$(`#${resource}-list .list-item`).forEach((node,index)=>node.insertAdjacentHTML('beforeend',configActions(resource,config[resource][index]))));
         loadDefaultsForm();
+        reconcileZoneAccount();
         configReady=true;
     }
     function observedRecordRow(item,zone){
@@ -419,7 +438,6 @@ if (document.body.hasAttribute('data-panel')) {
         $('#new-domain').disabled=false;
         $('#new-domain').textContent=zone?L('＋ 添加记录'):L('＋ 添加主域名');
         if(currentPage==='domains'){$('#page-title').textContent=zone?zone.name:L('域名管理');$('#page-description').textContent=zone?L('管理 DNS 记录、代理模式和优选目标。'):L('管理主域名及其 DNS 接入记录。');renderBreadcrumb('domains',zone);}
-        if(zoneAccountFilter&&!config.accounts.some(account=>Number(account.id)===zoneAccountFilter))zoneAccountFilter=0;
         if(zone&&zoneAccountFilter&&Number(zone.account_id)!==zoneAccountFilter)zoneAccountFilter=Number(zone.account_id);
         renderZoneSources();renderZones(); if(!zone)return;
         $('#zone-title').textContent=L('DNS 记录');$('#zone-account').textContent=`${sourceAccountLabel(zone.account_id,zone.account_name)} · ${zone.status==='active'?L('Zone 正常'):L('Zone 待同步')}`;
@@ -883,7 +901,9 @@ if (document.body.hasAttribute('data-panel')) {
     });
     $('#zone-search').addEventListener('input',renderZones);
     $('#dns-account-filter').addEventListener('change',()=>{
-        zoneAccountFilter=Number($('#dns-account-filter').value)||0;clearSelection();
+        zoneAccountFilter=Number($('#dns-account-filter').value)||0;
+        rememberZoneAccount(zoneAccountFilter);
+        clearSelection();
         const zone=zoneItems.find(item=>Number(item.id)===selectedZoneId);
         if(zone&&zoneAccountFilter&&Number(zone.account_id)!==zoneAccountFilter){page('domains');return;}
         renderZoneSources();renderZones();

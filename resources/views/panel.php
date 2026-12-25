@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!doctype html>
 <html lang="<?= e(\Panel\Core\I18n::current()) ?>"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="csrf-token" content="<?= e($_SESSION['csrf']) ?>"><title><?= e(tr('Cloudflare SaaS自动接入面板')) ?></title><link rel="stylesheet" href="/assets/app.css?v=<?= e(\Panel\Core\Version::current()) ?>"><script src="/assets/i18n.js?v=<?= e(\Panel\Core\Version::current()) ?>" defer></script><script src="/assets/app.js?v=<?= e(\Panel\Core\Version::current()) ?>" defer></script></head>
-<body data-panel data-version="<?= e(\Panel\Core\Version::current()) ?>">
+<body data-panel data-version="<?= e(\Panel\Core\Version::current()) ?>"
+      data-account-scope="<?= e(hash('sha256', ($_SESSION['panel_installation'] ?? '').':'.(int)($_SESSION['user_id'] ?? 0))) ?>">
 <aside class="sidebar">
   <div class="brand">Cloudflare <strong>SaaS</strong><span><?= e(tr('自动接入面板')) ?></span></div>
   <div class="nav-label"><?= e(tr('域名接入')) ?></div>

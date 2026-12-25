@@ -47,7 +47,10 @@ foreach ($zones as $id=>[$account,$name]) {
     $db->run('INSERT INTO profiles(id,name,account_id,zone_id,zone_name,cname_target,fallback_origin) VALUES(?,?,?,?,?,?,?)',
         [$id,'Profile '.$id,$account,'zone-'.$id,$name,$id===1?'':'connect.'.$name,'origin.'.$name]);
 }
-if ($mode==='zones') { exit; }
+if ($mode==='zones') {
+    $db->run("INSERT INTO users(username,password_hash) SELECT 'other-admin',password_hash FROM users WHERE username='browser-test'");
+    exit;
+}
 $db->run("INSERT INTO entries(id,name,kind,targets) VALUES(1,'Preferred','cname',?)",[json_encode(['edge.example.test'])]);
 $db->run("INSERT INTO origins(id,name,profile_id,mode,hostname) VALUES(1,'Fallback',1,'fallback','origin.first.test')");
 (new Settings($db))->save(['profile_id'=>1,'dns_account_id'=>1,'entry_id'=>1,'origin_id'=>1],'browser-test');
