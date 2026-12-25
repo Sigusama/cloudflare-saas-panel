@@ -21,6 +21,8 @@ node tests/browser-init.js
 
 可用 `TEST_PHP` 和 `CHROME_BIN` 指定可执行文件路径。脚本在本机随机端口启动 PHP，使用临时 SQLite、模拟账号和已有 DNS 快照。它会登录面板并执行完整脚本，检查空安装、无 SaaS 配置、单配置及多配置的初始化，模拟慢响应和请求失败，验证中英文桌面与窄屏页面。测试期间不启动 Worker，禁止 PHP 发出 Cloudflare 请求，结束后清理临时目录。
 
+多配置场景还使用三个模拟账号，分别拥有两个、一个和零个主域名。其中一个账号名称包含另一个账号的域名关键词。测试会暂停主域名列表响应，检查返回时的下拉框、卡片和批量选择，再放行请求核对刷新结果。
+
 ### 数据库与 HTTP
 
 `tests/run.php` 使用真实数据库和模拟 Cloudflare 客户端。用 `TEST_DB_DRIVER=sqlite php tests/run.php` 可直接运行 SQLite 集成测试。测试 MySQL 时先创建专用空数据库，名称须以 `_test` 结尾：

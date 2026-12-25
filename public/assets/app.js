@@ -371,6 +371,11 @@ if (document.body.hasAttribute('data-panel')) {
     }
     function resetZone(id) {
         selectedZoneId=id;domainPage=1;domainTotal=0;recordSearch='';
+        if(!id){
+            // Render the selected account's cached zones before the list request returns.
+            $('#zone-search').value='';
+            if(configReady){renderZoneSources();renderZones();}
+        }
         $('#record-search-form').reset();
         $('#domain-rows').replaceChildren();visibleRecords.clear();observedRecords.clear();clearSelection();
         $('#domain-page').textContent='';$('#domain-prev').disabled=$('#domain-next').disabled=true;
@@ -567,7 +572,8 @@ if (document.body.hasAttribute('data-panel')) {
         $('#dns-source-count').textContent=L.tpl`${zoneAccountFilter?L('此账号'):L('全部账号')} · ${zones.length} 个主域名`;
     }
     function renderZones(){
-        const search=$('#zone-search').value.trim().toLowerCase();const items=scopedZones().filter(z=>z.name.includes(search)||z.account_name.toLowerCase().includes(search));
+        const search=$('#zone-search').value.trim().toLowerCase();
+        const items=scopedZones().filter(zone=>zone.name.toLowerCase().includes(search));
         $('#zone-list').innerHTML=items.map(z=>L.tpl`<button class="zone-card" data-zone="${z.id}"><span class="zone-icon">◎</span><span><strong>${escapeHtml(z.name)}</strong><small>${escapeHtml(sourceAccountLabel(z.account_id,z.account_name))}</small></span><span class="zone-count">${z.record_count} 条记录<small>${z.status==='active'&&Number(z.account_active)?L('可管理'):L('待同步 / 账号停用')}</small></span><span class="zone-arrow">→</span></button>`).join('')||(zoneItems.length?`<p class="muted">${zoneAccountFilter&&!scopedZones().length?L('此账号尚未同步主域名，请到账号管理同步 Zone。'):L('没有匹配的主域名。')}</p>`:'');
         $('#empty-zones').hidden=zoneItems.length>0;
     }
@@ -743,7 +749,7 @@ if (document.body.hasAttribute('data-panel')) {
     function page(name, preserveZone = false) {
         if (!titles[name]) return;
         if(name==='domains'&&!preserveZone){
-            resetZone(0);$('#zone-search').value='';
+            resetZone(0);
             if(location.hash)history.pushState(null,'',location.pathname+location.search);
         }
         if(name!=='domains')clearSelection();

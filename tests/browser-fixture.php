@@ -29,13 +29,23 @@ if ($mode==='empty') { exit; }
 
 $cache=new ZoneDns($db);
 $crypto=new Crypto($config['key']);
-foreach ([1=>'first.test',2=>'second.test'] as $id=>$name) {
-    $db->run('INSERT INTO accounts(id,name,token_encrypted) VALUES(?,?,?)',[$id,'Account '.$id,$crypto->encrypt('browser-fixture-unused-'.$id)]);
-    $db->run("INSERT INTO zones(id,account_id,cf_id,name,status) VALUES(?,?,?,?,'active')",[$id,$id,'zone-'.$id,$name]);
+$accounts=[1=>'Account 1',2=>'Account 2'];
+$zones=[1=>[1,'first.test'],2=>[2,'second.test']];
+if ($mode==='multiple') {
+    // The first account name matches a zone belonging to the second account.
+    $accounts[1]='Second team';
+    $accounts[3]='Empty team';
+    $zones[3]=[1,'third.test'];
+}
+foreach ($accounts as $id=>$name) {
+    $db->run('INSERT INTO accounts(id,name,token_encrypted) VALUES(?,?,?)',[$id,$name,$crypto->encrypt('browser-fixture-unused-'.$id)]);
+}
+foreach ($zones as $id=>[$account,$name]) {
+    $db->run("INSERT INTO zones(id,account_id,cf_id,name,status) VALUES(?,?,?,?,'active')",[$id,$account,'zone-'.$id,$name]);
     $cache->store($id,[['id'=>'record-'.$id,'name'=>'www.'.$name,'type'=>'CNAME','content'=>'edge.example.test','proxied'=>false,'ttl'=>120]]);
-    if ($mode==='zones'||($mode==='single'&&$id===2)) { continue; }
+    if ($mode==='zones'||($mode==='single'&&$id===2)||$id===3) { continue; }
     $db->run('INSERT INTO profiles(id,name,account_id,zone_id,zone_name,cname_target,fallback_origin) VALUES(?,?,?,?,?,?,?)',
-        [$id,'Profile '.$id,$id,'zone-'.$id,$name,$id===1?'':'connect.'.$name,'origin.'.$name]);
+        [$id,'Profile '.$id,$account,'zone-'.$id,$name,$id===1?'':'connect.'.$name,'origin.'.$name]);
 }
 if ($mode==='zones') { exit; }
 $db->run("INSERT INTO entries(id,name,kind,targets) VALUES(1,'Preferred','cname',?)",[json_encode(['edge.example.test'])]);

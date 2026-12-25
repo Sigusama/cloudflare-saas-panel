@@ -29,6 +29,82 @@ async function freePort() {
     return port;
 }
 
+async function checkZoneFilters(page) {
+    const accounts=page.locator('#dns-account-filter');
+    const zones=page.locator('#dns-zone-switch');
+    const search=page.locator('#zone-search');
+    const cards=page.locator('#zone-list strong');
+    const first=['first.test','third.test'], second=['second.test'];
+    const expectOverview=async (account,names)=>{
+        assert.equal(await accounts.inputValue(),account);
+        assert.equal(await zones.inputValue(),'','zone picker still shows the previous zone');
+        assert.equal(await zones.isDisabled(),!names.length);
+        assert.deepEqual(await zones.locator('option:not([value=""])').allTextContents(),names);
+        assert.deepEqual(await cards.allTextContents(),names);
+        assert.equal(await page.locator('#domain-rows tr').count(),0);
+        assert.ok(await page.locator('#bulk-delete').isDisabled());
+        assert.equal(new URL(page.url()).hash,'');
+    };
+    const open=async id=>{
+        await page.locator('[data-zone="'+id+'"]').click();
+        await page.locator('#domain-rows [data-raw-edit]').waitFor({state:'visible'});
+        assert.equal(await zones.inputValue(),String(id));
+    };
+    // Observe the return path while the network cannot repair stale UI state.
+    const checkReturn=async (action,account,names)=>{
+        let release;
+        const gate=new Promise(resolve=>{release=resolve;});
+        const pattern='**/api/v1/zones';
+        const hold=async route=>{await gate;await route.continue();};
+        await page.route(pattern,hold);
+        let request;
+        try {
+            [request]=await Promise.all([page.waitForRequest(pattern),action()]);
+            await expectOverview(account,names);
+        } finally {
+            release();
+            await page.unroute(pattern,hold);
+        }
+        assert.ok((await request.response()).ok());
+        await expectOverview(account,names);
+    };
+
+    assert.deepEqual(await zones.locator('optgroup').evaluateAll(groups=>
+        groups.map(group=>[...group.children].map(option=>option.textContent))),[first,second]);
+    await search.fill('  SeCoNd  ');
+    assert.deepEqual(await cards.allTextContents(),second,'the account name also matched');
+    await accounts.selectOption('1');
+    assert.deepEqual(await cards.allTextContents(),[]);
+    await search.fill('team');
+    assert.deepEqual(await cards.allTextContents(),[],'account-only search should be empty');
+    await search.fill('THIRD');
+    assert.deepEqual(await cards.allTextContents(),['third.test']);
+    await open(3);
+    await checkReturn(()=>page.locator('#breadcrumb-domains').click(),'1',first);
+    assert.equal(await search.inputValue(),'');
+    for(const button of ['[data-page="domains"]','#back-zones','#breadcrumb-home']){
+        await open(1);
+        await checkReturn(()=>page.locator(button).click(),'1',first);
+    }
+    await open(3);
+    await checkReturn(()=>zones.selectOption(''),'1',first);
+    await open(1);
+    await checkReturn(()=>page.goBack(),'1',first);
+    await open(3);
+    await page.locator('#domain-rows [data-record-select]').check();
+    assert.ok(await page.locator('#bulk-delete').isEnabled());
+    await checkReturn(()=>accounts.selectOption('2'),'2',second);
+    await open(2);
+    const records=await page.locator('#domain-rows').textContent();
+    assert.match(records,/www\.second\.test/);
+    assert.doesNotMatch(records,/first\.test|third\.test/);
+    await checkReturn(()=>accounts.selectOption('3'),'3',[]);
+    await accounts.selectOption('1');
+    await expectOverview('1',first);
+    await accounts.selectOption('');
+    assert.deepEqual(await cards.allTextContents(),['first.test','second.test','third.test']);
+}
+
 async function checkPanel(browser, mode, locale, width, url, password) {
     const context = await browser.newContext({viewport:{width,height:920}, serviceWorkers:'block'});
     await context.addCookies([{url, name:'panel_locale', value:locale}]);
@@ -78,7 +154,7 @@ async function checkPanel(browser, mode, locale, width, url, password) {
         assert.equal(await one('body').getAttribute('data-version'),version);
         assert.equal(await one('html').getAttribute('lang'),locale);
         assert.equal(await one('#stat-total').textContent(),['empty','zones'].includes(mode)?'0':'1');
-        assert.equal(await one('#zone-list [data-zone]').count(),mode==='empty'?0:2);
+        assert.equal(await one('#zone-list [data-zone]').count(),{empty:0,zones:2,single:2,multiple:3}[mode]);
         assert.equal(await one('#empty-zones').isVisible(),mode==='empty');
     };
     try {
@@ -107,9 +183,10 @@ async function checkPanel(browser, mode, locale, width, url, password) {
         await refresh;
         await visible('#refresh:enabled');
         await ready();
+        if (mode==='multiple') await checkZoneFilters(page);
         if (mode!=='empty') {
             await one('#dns-account-filter').selectOption('1');
-            assert.deepEqual(await one('#zone-list strong').allTextContents(),['first.test']);
+            assert.deepEqual(await one('#zone-list strong').allTextContents(),mode==='multiple'?['first.test','third.test']:['first.test']);
             await one('#dns-account-filter').selectOption('');
             await one('#zone-search').fill('second');
             assert.deepEqual(await one('#zone-list strong').allTextContents(),['second.test']);
