@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SQLite: docker compose up -d --wait
 # MySQL:  docker compose run --rm init mysql   (once, before the first up)
-x-panel-image: &panel-image ${PANEL_IMAGE:-${PANEL_SQLITE_IMAGE:-ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.26}}
+x-panel-image: &panel-image ${PANEL_IMAGE:-${PANEL_SQLITE_IMAGE:-ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.27}}
 x-panel-storage: &panel-storage "${PANEL_DATA_DIR:-./data}:/var/www/panel/storage"
 
 services:

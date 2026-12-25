@@ -98,7 +98,11 @@ final class Kernel
             if ($path==='/api/v1/domains'&&$method==='GET') {
                 [$page,$per,$offset]=$this->pagination();
                 $items=$db->all('SELECT d.*,p.name AS profile_name,e.name AS entry_name,o.name AS origin_name,j.id AS job_id,j.stage AS job_stage,j.status AS job_status FROM domains d JOIN profiles p ON p.id=d.profile_id JOIN entries e ON e.id=d.entry_id JOIN origins o ON o.id=d.origin_id LEFT JOIN jobs j ON j.id=(SELECT MAX(jj.id) FROM jobs jj WHERE jj.domain_id=d.id) WHERE d.deleted_at IS NULL ORDER BY d.id DESC LIMIT '.$per.' OFFSET '.$offset);
-                foreach ($items as &$item) { $applied=(new DomainConfig($db))->applied($item);$item['entry_name']=$applied['entry']['name'];$item['origin_name']=$applied['origin']['name'];$item['applied_config']=$applied; }unset($item);
+                foreach ($items as &$item) {
+                    $item=DomainService::normalizeWithdrawal($item);
+                    $applied=(new DomainConfig($db))->applied($item);
+                    $item['entry_name']=$applied['entry']['name'];$item['origin_name']=$applied['origin']['name'];$item['applied_config']=$applied;
+                }unset($item);
                 $stats=$db->one("SELECT COUNT(*) AS total,SUM(status='active') AS active,SUM(status IN ('queued','waiting','changing')) AS running,SUM(status IN ('failed','needs_attention','rollback_failed')) AS attention FROM domains WHERE deleted_at IS NULL");
                 $this->json(['items'=>$items,'page'=>$page,'per_page'=>$per,'total'=>(int)$stats['total'],'stats'=>$stats]);return;
             }

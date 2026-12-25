@@ -249,7 +249,7 @@ if (document.body.hasAttribute('data-panel')) {
             adoptionContext.ready=retry;$('#inventory-adopt-result').textContent=L.tpl`已完成 ${saved} 条，${retry.length} 条待处理。重试提交沿用原请求编号。`;await loadConfig();await loadInventoryItems();
         }finally{setAdoptionBusy(false);}
     });
-    Object.assign(labels,{not_required:L('不需要'),change_provision:L('准备 SaaS 主机名'),change_validation:L('验证 SaaS 主机名与证书')});
+    Object.assign(labels,{not_required:L('不需要'),withdrawn:L('未接入'),change_provision:L('准备 SaaS 主机名'),change_validation:L('验证 SaaS 主机名与证书')});
     const dnsModeNames={dns_only:L('关云 · 仅 DNS'),proxied:L('开小黄云'),preferred:L('优选')};
     const modeIcon=mode=>mode==='preferred'?'<svg class="mode-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m11 2-7 9h5l-1 7 8-10h-5l1-6Z"/></svg>':'<svg class="mode-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15a4 4 0 0 1-.5-8 5.5 5.5 0 0 1 10.4-1.2A4.6 4.6 0 0 1 15 15H5Z"/></svg>';
     function modeButtons(item){return L.tpl`<div class="dns-mode-switch compact" role="group" aria-label="${escapeHtml(item.hostname)} DNS 模式">${Object.entries(dnsModeNames).map(([mode,name])=>`<button type="button" class="${mode===item.dns_mode?'selected':''}" aria-label="${name}" aria-pressed="${mode===item.dns_mode}" data-record-mode="${mode}" data-record-id="${item.id}" data-record-version="${item.config_version}" ${item.status!=='active'||mode===item.dns_mode||mode!=='preferred'&&!item.applied_config.origin.source_ip&&!item.applied_config.origin.source_hostname?'disabled':''} title="${mode!=='preferred'&&!item.applied_config.origin.source_ip&&!item.applied_config.origin.source_hostname?L('请编辑记录，填写回源 IP 或 CNAME'):name}">${modeIcon(mode)}<span>${{dns_only:L('关云'),proxied:L('开云'),preferred:L('优选')}[mode]}</span></button>`).join('')}</div>`;}
@@ -594,6 +594,14 @@ if (document.body.hasAttribute('data-panel')) {
         $('#record-advanced').open=config.profiles.filter(p=>Number(p.active)).length>1&&!config.defaults.profile_id;
         $('button.primary',form).textContent=detail?L('保存修改'):L('保存并自动接入');recordPreview();$('#record-dialog').showModal();
     }
+    function attemptSummary(progress) {
+        const parts=[
+            L('失败次数')+' '+progress.failure_count,
+            L('自动重试')+' '+progress.retry_count+' / '+progress.retry_limit
+        ];
+        if(progress.retry_pending)parts.push(L('等待重试'));
+        return parts;
+    }
     function renderTaskProgress(detail) {
         const job=detail.jobs[0],root=$('#detail-content');
         if(!job)return;
@@ -614,7 +622,7 @@ if (document.body.hasAttribute('data-panel')) {
         const stage=key=>labels[key]??key;
         add(header,'strong','#'+job.id+' · '+stage(job.stage)+' · '+stage(job.status));
         const meta=add(panel,'div','','job-meta');
-        add(meta,'span',L('自动重试')+' '+(progress.retry_count??0)+' / '+(progress.retry_limit??8));
+        if(job.progress)for(const part of attemptSummary(progress))add(meta,'span',part);
         if(job.checks||progress.validation_deadline)add(meta,'span',L('验证检查次数')+' '+job.checks);
         if(progress.next_run)add(meta,'span',L('下次执行')+' '+progress.next_run+' UTC');
         if(progress.validation_deadline)add(meta,'span',L('验证截止')+' '+new Date(progress.validation_deadline).toLocaleString());
@@ -674,7 +682,8 @@ if (document.body.hasAttribute('data-panel')) {
             // Only fixed metadata. Do not serialize the raw response, DNS, errors, tokens or account.
             const diagnostic=JSON.stringify({version:document.body.dataset.version,domain_id:detail.id,job_id:job.id,
                 kind:job.kind,stage:job.stage,status:job.status,mode:detail.dns_mode,checks:job.checks,
-                retries:progress.retry_count,retry_limit:progress.retry_limit,next_run_utc:progress.next_run,
+                failure_count:progress.failure_count,retries:progress.retry_count,retry_limit:progress.retry_limit,
+                retry_pending:progress.retry_pending,next_run_utc:progress.next_run,
                 deadline:progress.validation_deadline,failed_stage:failure?.stage,error_code:failure?.code,
                 provider_code:failure?.provider_code,failed_at:failure?.at,attempt:failure?.attempt,
                 hostname_status:detail.hostname_status,ssl_status:detail.ssl_status,cleanup:detail.cleanup_status},null,2);
@@ -966,7 +975,7 @@ if (document.body.hasAttribute('data-panel')) {
         if(button.dataset.rawEdit)openRawEditor(button.dataset.rawEdit);
         if(button.dataset.rawDelete){const item=observedRecords.get(button.dataset.rawDelete);if(item)busy(button,()=>openBulk('delete',null,[recordReference(item)]));}
         if(button.dataset.rawMode){const item=observedRecords.get(button.dataset.rawId);if(item)busy(button,()=>openBulk('set_mode',button.dataset.rawMode,[recordReference(item)]));}
-        if(button.dataset.dnsOperation)busy(button,async()=>{if($('#bulk-dialog').open)$('#bulk-dialog').close();const op=await api(`/api/v1/dns-operations/${button.dataset.dnsOperation}`);$('#detail-title').textContent=L('DNS 修改任务 #')+op.id;$('#detail-content').innerHTML=`<p>${escapeHtml(op.hostname)} · ${escapeHtml({queued:L('已排队'),waiting:L('等待重试'),waiting_domain:L('优选处理中'),completed:L('已完成'),needs_attention:L('需处理'),failed:L('执行失败')}[op.status]??op.status)}</p>${op.last_error?`<p class="record-error">${escapeHtml(L.message(op.last_error))}</p>`:''}<div class="actions">${['failed','needs_attention'].includes(op.status)?L.tpl`<button class="secondary" data-dns-retry="${op.id}">重试任务</button>`:''}${op.domain_id?L.tpl`<button class="secondary" data-detail="${op.domain_id}">查看纳管域名</button>`:''}</div>`;const pre=document.createElement('pre');pre.textContent=JSON.stringify({[L("修改前")]:op.before,[L("修改后")]:op.after??L('删除所选记录')},null,2);$('#detail-content').append(pre);$('#detail-dialog').showModal();});
+        if(button.dataset.dnsOperation)busy(button,async()=>{if($('#bulk-dialog').open)$('#bulk-dialog').close();const op=await api(`/api/v1/dns-operations/${button.dataset.dnsOperation}`);$('#detail-title').textContent=L('DNS 修改任务 #')+op.id;$('#detail-content').innerHTML=`<p>${escapeHtml(op.hostname)} · ${escapeHtml({queued:L('已排队'),waiting:L('等待重试'),waiting_domain:L('优选处理中'),completed:L('已完成'),needs_attention:L('需处理'),failed:L('执行失败')}[op.status]??op.status)}</p>${op.progress?`<p class="hint">${escapeHtml(attemptSummary(op.progress).join(' · '))}</p>`:''}${op.last_error?`<p class="record-error">${escapeHtml(L.message(op.last_error))}</p>`:''}<div class="actions">${['failed','needs_attention'].includes(op.status)?L.tpl`<button class="secondary" data-dns-retry="${op.id}">重试任务</button>`:''}${op.domain_id?L.tpl`<button class="secondary" data-detail="${op.domain_id}">查看纳管域名</button>`:''}</div>`;const pre=document.createElement('pre');pre.textContent=JSON.stringify({[L("修改前")]:op.before,[L("修改后")]:op.after??L('删除所选记录')},null,2);$('#detail-content').append(pre);$('#detail-dialog').showModal();});
         if(button.dataset.dnsRetry)busy(button,async()=>{await api(`/api/v1/dns-operations/${button.dataset.dnsRetry}/retry`,'POST',{});$('#detail-dialog').close();toast(L('重试已提交，执行前仍会核对原记录'));await loadDomains();});
         if(button.dataset.observedDetail){const item=observedRecords.get(button.dataset.observedDetail);if(item){$('#detail-title').textContent=item.hostname;$('#detail-content').replaceChildren();const hint=document.createElement('p');hint.className='hint';hint.textContent=L('从 Cloudflare 只读载入的原有 DNS 记录，解析与归属保持不变。已有 SaaS 可在「已有 SaaS」按当前配置纳管。');const pre=document.createElement('pre');pre.textContent=JSON.stringify(item.record,null,2);$('#detail-content').append(hint,pre);$('#detail-dialog').showModal();}}
         if(button.dataset.dnsMode){$('[name="dns_mode"]',$('#record-form')).value=button.dataset.dnsMode;if(button.dataset.dnsMode!=='preferred'&&$('#record-type').value==='preset')$('#record-type').value='auto';recordPreview();}
@@ -1007,8 +1016,9 @@ if (document.body.hasAttribute('data-panel')) {
             }
             const verificationLabels = {present:L('待清理'),deleted:L('已删除'),retained:L('保留原有记录'),external_change:L('发现外部修改')};
             const verificationRows = detail.verification_records.map(record => `<tr><td>${record.purpose === 'ownership' ? L('域名所有权') : L('证书验证')}</td><td>${escapeHtml(record.name)}</td><td>${Number(record.owned) ? L('面板创建') : L('原有记录')}</td><td>${escapeHtml(verificationLabels[record.status] ?? record.status)}</td></tr>`).join('');
-            const jobRows = detail.jobs.map(job => `<tr><td>#${job.id}</td><td>${escapeHtml(labels[job.stage] ?? job.stage)}</td><td>${badge(job.status)}</td><td>${escapeHtml(L.message(job.last_error ?? '—'))}</td></tr>`).join('');
-            $('#detail-content').innerHTML = L.tpl`<div class="actions">${actions.map(a => `<button class="secondary small" data-domain-action="${a}" data-domain-id="${detail.id}">${actionNames[a]}</button>`).join('')}</div><p class="hint">回滚将恢复本面板对该域名的接入变更，并移除本面板创建的云端主机名。</p><div class="stats"><div class="stat"><span>域名</span>${badge(detail.status)}</div><div class="stat"><span>主机名验证</span>${badge(detail.hostname_status)}</div><div class="stat"><span>证书</span>${badge(detail.ssl_status)}</div><div class="stat"><span>TXT 清理</span>${badge(detail.cleanup_status)}</div></div>${detail.last_error ? `<p class="hint">${escapeHtml(L.message(detail.last_error))}</p>` : ''}<h3>验证记录</h3><div class="table-wrap"><table><thead><tr><th>用途</th><th>记录名称</th><th>归属</th><th>处理结果</th></tr></thead><tbody>${verificationRows || L('<tr><td colspan="4">暂无验证记录</td></tr>')}</tbody></table></div><h3>任务历史</h3><div class="table-wrap"><table><thead><tr><th>任务</th><th>步骤</th><th>状态</th><th>原因</th></tr></thead><tbody>${jobRows}</tbody></table></div><h3>最近日志</h3><div id="detail-logs"></div><details><summary>原始诊断与变更数据</summary><div id="detail-json"></div></details>`;
+            const validationBadge=state=>badge(detail.status==='rolled_back'&&state==='not_required'?'withdrawn':state);
+            const jobRows = detail.jobs.map(job => `<tr><td>#${job.id}</td><td>${escapeHtml(labels[job.stage] ?? job.stage)}</td><td>${badge(job.status)}</td><td>${escapeHtml(job.progress?.failure_count??"—")}</td><td>${escapeHtml(job.progress?.retry_count??"—")}</td><td>${escapeHtml(L.message(job.last_error ?? '—'))}</td></tr>`).join('');
+            $('#detail-content').innerHTML = L.tpl`<div class="actions">${actions.map(a => `<button class="secondary small" data-domain-action="${a}" data-domain-id="${detail.id}">${actionNames[a]}</button>`).join('')}</div><p class="hint">回滚将恢复本面板对该域名的接入变更，并移除本面板创建的云端主机名。</p><div class="stats"><div class="stat"><span>域名</span>${badge(detail.status)}</div><div class="stat"><span>主机名验证</span>${validationBadge(detail.hostname_status)}</div><div class="stat"><span>证书</span>${validationBadge(detail.ssl_status)}</div><div class="stat"><span>TXT 清理</span>${badge(detail.cleanup_status)}</div></div>${detail.last_error ? `<p class="hint">${escapeHtml(L.message(detail.last_error))}</p>` : ''}<h3>验证记录</h3><div class="table-wrap"><table><thead><tr><th>用途</th><th>记录名称</th><th>归属</th><th>处理结果</th></tr></thead><tbody>${verificationRows || L('<tr><td colspan="4">暂无验证记录</td></tr>')}</tbody></table></div><h3>任务历史</h3><div class="table-wrap"><table><thead><tr><th>任务</th><th>步骤</th><th>状态</th><th>失败次数</th><th>自动重试</th><th>原因</th></tr></thead><tbody>${jobRows}</tbody></table></div><h3>最近日志</h3><div id="detail-logs"></div><details><summary>原始诊断与变更数据</summary><div id="detail-json"></div></details>`;
             const pre = document.createElement('pre'); pre.textContent = JSON.stringify({diagnostic: detail.diagnostic_json ? JSON.parse(detail.diagnostic_json) : null, changes: detail.changes}, null, 2); $('#detail-json').append(pre);
             const applied=detail.applied_config;
             $('.actions',$('#detail-content')).insertAdjacentHTML('afterbegin',L.tpl`<button class="primary small" data-open-change="${detail.id}" ${detail.status!=='active'?'disabled':''}>切换入口与回源</button><button class="secondary small" data-open-remove="${detail.id}">移除管理</button>`);

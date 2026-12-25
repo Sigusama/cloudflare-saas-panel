@@ -50,6 +50,7 @@ final class ZoneRecords
         $total=(int)$this->db->value('SELECT COUNT(*) FROM domains d WHERE '.$where,$params);
         }
         foreach ($items as &$item) {
+            $item=DomainService::normalizeWithdrawal($item);
             $item['managed']=true;
             $applied=(new DomainConfig($this->db))->applied($item);$item['applied_config']=$applied;
             $item['source']=$applied['origin']['source_ip']??$applied['origin']['source_hostname']??$applied['origin']['hostname'];

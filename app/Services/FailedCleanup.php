@@ -53,11 +53,8 @@ final class FailedCleanup
         }
         $this->db->transaction(function()use($domain,$context,$id,$job,$initial,$sourceId){
             $delete=!empty($context['delete_after_cleanup']);
-            if($initial&&$domain['hostname_created']){
-                $this->db->run('UPDATE domains SET cf_hostname_id=NULL,hostname_created=0,remote_json=NULL WHERE id=?',[$id]);
-            }
             $this->db->run("UPDATE verification_records SET status=CASE WHEN owned=1 THEN 'deleted' ELSE 'retained' END WHERE domain_id=? AND status='present'",[$id]);
-            $this->db->run("UPDATE domains SET status=?,deleted_at=".($delete?'UTC_TIMESTAMP()':'NULL').",cleanup_status='completed',next_check_at=NULL,last_error=NULL WHERE id=?",[$delete?'unmanaged':'rolled_back',$id]);
+            (new DomainService($this->db))->finishWithdrawal($domain,$delete,$initial&&$domain['hostname_created']);
             $this->db->run("UPDATE jobs SET status='completed',last_error=NULL WHERE id=?",[$job['id']]);
             $this->audit->write('worker','cleanup.completed',($delete?'已清理并删除记录':'已撤销并清理').' #'.$sourceId,$id,(int)$job['id']);
         });

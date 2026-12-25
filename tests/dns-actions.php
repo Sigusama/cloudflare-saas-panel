@@ -32,6 +32,8 @@ check($stale['summary']['failed']===1&&$stale['items'][0]['error']['status']===4
 $race=$actions->execute($existingOnlyZone,['action'=>'update','records'=>[[...$rawRef('txt-2'),'changes'=>['content'=>'requested text']]],'preview'=>false],'test')['items'][0];
 $raceWrites=$writeCount();$existingOnly->records['txt-2']['content']='changed after submission';$stepActions();
 check($operations->detail($race['operation_id'])['status']==='needs_attention'&&$writeCount()===$raceWrites&&$existingOnly->records['txt-2']['content']==='changed after submission','executor rechecks the original baseline and never overwrites a later external edit');
+$dnsCounters=$operations->detail($race['operation_id'])['progress'];
+check($dnsCounters['failure_count']===1&&$dnsCounters['retry_count']===0&&!$dnsCounters['retry_pending'],'DNS conflict counts a single failure and no automatic retries');
 $existingOnly->loseDnsPatchResponse=true;$lostEdit=$actions->execute($existingOnlyZone,['action'=>'update','records'=>[[...$rawRef('txt-3'),'changes'=>['content'=>'confirmed despite lost response']]],'preview'=>false],'test')['items'][0];$lostWrites=$writeCount();$stepActions();$finishAction($lostEdit['operation_id']);
 check($writeCount()===$lostWrites+1&&$existingOnly->records['txt-3']['content']==='confirmed despite lost response','lost update responses reconcile from DNS readback without repeating the write');
 $existingOnly->loseDnsDeleteResponse=true;$lostDelete=$actions->execute($existingOnlyZone,['action'=>'delete','records'=>[$rawRef('txt-4')],'preview'=>false],'test')['items'][0];$lostDeleteWrites=$writeCount();$stepActions();$finishAction($lostDelete['operation_id']);

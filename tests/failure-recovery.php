@@ -31,6 +31,8 @@ use Panel\Jobs\Worker;
     $original=['id'=>'external','name'=>'conflict.failures.test','type'=>'CNAME','content'=>'original.example.test','proxied'=>true,'ttl'=>1,'comment'=>'do not touch','tags'=>['scope:existing']];
     $cf->records['external']=$original;
     $id=$make('conflict');tick($worker,$db);
+    $progress=$last($id)['progress'];
+    check(($progress['failure_count']??null)===1&&$progress['retry_count']===0&&!$progress['retry_pending'],'a first permanent failure has no automatic retry');
     check($writes()===0&&$last($id)['status']==='needs_attention'&&!$at('src-conflict'),'DNS conflict is detected before creating source or entry');
     rejects(fn()=>$make('conflict'),409,'failed record cannot be silently reused as a successful creation');
     $service->remove($id,['mode'=>'delete_records'],'test');$finish($id);
@@ -46,13 +48,22 @@ use Panel\Jobs\Worker;
     check($writes()===0&&isset($cf->records['taken']),'dismissing an already rolled back record is local only');
 
     $cf->readFailures['/zones/failure-zone/custom_hostnames/fallback_origin']=['times'=>12,'status'=>503];
-    $id=$make('transient');tick($worker,$db,8);
+    $id=$make('transient');tick($worker,$db);
+    $progress=$last($id)['progress'];
+    check($progress['failure_count']===1&&$progress['retry_count']===0&&$progress['retry_pending'],'first backoff is scheduled and has not executed');
+    $service->action($id,'pause','test');$service->action($id,'resume','test');
+    check($last($id)['progress']['retry_count']===0,'resuming a pause does not count as an automatic retry');
+    tick($worker,$db,7);
+    check($last($id)['progress']['failure_count']===8&&$last($id)['progress']['retry_count']===7,'eighth retry is still pending after the eighth failure');
     check($last($id)['status']==='waiting'&&(int)$last($id)['attempts']===8,'transient failures allow eight automatic retries');
     tick($worker,$db,3);$job=$last($id);
     check($job['status']==='failed'&&(int)$job['attempts']===9&&$writes()===0,'ninth failure stops automatically and fallback is read before writing');
+    check($job['progress']['failure_count']===9&&$job['progress']['retry_count']===8&&!$job['progress']['retry_pending'],'nine failures exhaust exactly eight retries');
     check($job['progress']['failure']['stage']==='precheck'&&$job['progress']['retry_limit']===8&&(int)$db->value("SELECT COUNT(*) FROM audit_logs WHERE job_id=? AND event='job.error'",[$job['id']])===9,'failure stage, count and audit log remain available');
     $cf->readFailures=[];$cf->rejectHostname=true;
-    $service->action($id,'retry','test');tick($worker,$db,3);
+    $service->action($id,'retry','test');
+    check($last($id)['progress']['failure_count']===0&&$last($id)['progress']['retry_count']===0,'manual retry starts a fresh attempt series');
+    tick($worker,$db,3);
     check($last($id)['status']==='needs_attention'&&count($at('src-transient'))===1,'permanent Cloudflare errors stop without a retry loop');
     rejects(fn()=>$service->action($id,'retry','test'),429,'manual cooldown survives a rapid second failure');
     rejects(fn()=>$service->remove($id,['mode'=>'forget'],'test'),409,'cannot hide an unclean failed record and orphan a source');
@@ -71,6 +82,34 @@ use Panel\Jobs\Worker;
     $service->action($again,'rollback','test');$finish($again);
     check(!$at('transient')&&!$at('src-transient'),'rollback after recreation cannot replay previous DNS history');
 
+    $cf->readFailures['/zones/failure-zone/custom_hostnames/fallback_origin']=['times'=>1,'status'=>503];
+    $id=$make('retry-success');$finish($id);
+    check($last($id)['progress']['failure_count']===1&&$last($id)['progress']['retry_count']===1,'successful automatic retry is counted once after later steps complete');
+    $service->action($id,'rollback','test');$finish($id);
+    $reset=$db->one('SELECT * FROM domains WHERE id=?',[$id]);
+    check($reset['hostname_status']==='not_required'&&$reset['ssl_status']==='not_required'&&!$reset['remote_json']&&!$reset['diagnostic_json'],'ordinary rollback clears old validation and diagnostic state');
+
+    // Reproduce the beta.26 live case: SSL was already active when HTTPS failed.
+    $unhealthy=new class extends \Panel\Services\Diagnostics {
+        public function check(string $hostname,array $options=[]):array{return ['success'=>false,'http_status'=>200,'keyword_matched'=>false];}
+    };
+    $badWorker=new Worker($db,$cloud,$unhealthy);
+    $id=$make('bad-keyword');tick($badWorker,$db,15);
+    $failed=$service->detail($id);
+    check($failed['status']==='failed'&&$failed['ssl_status']==='active'&&$failed['jobs'][0]['progress']['retry_count']===8,'failed HTTPS checks after valid SSL retain the actual pre-rollback state');
+    $service->action($id,'rollback','test');$finish($id);
+    $reset=$db->one('SELECT * FROM domains WHERE id=?',[$id]);
+    check($reset['status']==='rolled_back'&&$reset['hostname_status']==='not_required'&&$reset['ssl_status']==='not_required'&&!$reset['cf_hostname_id']&&!$reset['remote_json']&&!$reset['diagnostic_json'],'failure cleanup clears both statuses after confirmed withdrawal');
+    $db->run("UPDATE domains SET hostname_status='active',ssl_status='active' WHERE id=?",[$id]);
+    $legacy=$service->detail($id);$legacyRow=$zones->records($zone,1,10,'bad-keyword')['items'][0];
+    check($legacy['hostname_status']==='not_required'&&$legacy['ssl_status']==='not_required'&&$legacyRow['ssl_status']==='not_required','legacy withdrawn rows display inactive verification on detail and zone reads');
+    $service->action($id,'retry','test');
+    check($service->detail($id)['hostname_status']==='pending'&&$service->detail($id)['ssl_status']==='pending','onboarding again starts pending');
+    $finish($id);
+    check($service->detail($id)['ssl_status']==='active','fresh validation can become active after rollback');
+    $service->remove($id,['mode'=>'delete_records'],'test');$finish($id);
+    check($service->detail($id)['ssl_status']==='not_required'&&!$service->detail($id)['remote_json'],'deletion of an owned hostname clears its old certificate state');
+
     $cf->ready=false;
     $id=$make('deadline');tick($worker,$db,3);$job=$last($id);
     $deadline=JobPolicy::context($job)['validation_deadline'];
@@ -84,6 +123,7 @@ use Panel\Jobs\Worker;
     check((int)$last($id)['checks']===0&&$last($id)['progress']['validation_deadline']===null,'manual retry resets exhausted legacy check count and deadline');
     tick($worker,$db);
     check($last($id)['status']==='waiting'&&(int)$last($id)['checks']===1&&JobPolicy::context($last($id))['validation_deadline']>time(),'manual retry obtains a fresh validation window');
+    check(!$last($id)['progress']['retry_pending']&&$last($id)['progress']['failure_count']===0,'validation polling is independent of automatic retries');
     $expire($id);tick($worker,$db);
     $service->action($id,'cancel','test');
     rejects(fn()=>$service->action($id,'diagnose','test'),409,'diagnostics cannot detach the cleanup journal after cancellation');

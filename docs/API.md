@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.26`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.27`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -261,7 +261,21 @@ Idempotency-Key: switch-domain-12-001
 
 ## 失败恢复与日志
 
-- `GET /api/v1/jobs/{id}` 和域名详情的 `jobs[]` 返回 `progress`。其中 `retry_count`、`retry_limit` 表示本阶段自动重试进度和上限，`next_run` 为 UTC 时间，`validation_deadline`、`retry_available_at` 为带时区的时间。无排期或截止时间时为 null。`failure` 保留最近的失败阶段、尝试次数、错误码、时间和经过脱敏的消息，能够识别时附带 `provider_code`。
+域名详情的 `jobs[]`、`GET /api/v1/jobs/{id}` 和 `GET /api/v1/dns-operations/{id}` 都在 `progress` 内提供以下字段。客户端请直接使用这些字段。旧字段 `attempts` 供调度器跟踪连续错误，在切换阶段时可能归零。
+
+| 本轮情况 | `failure_count` 失败次数 | `retry_count` 已启动的自动重试 | `retry_pending` 等待自动重试 |
+| --- | ---: | ---: | --- |
+| 首次冲突，需处理 | 1 | 0 | false |
+| 首次临时失败，等待重试 | 1 | 0 | true |
+| 首次自动重试成功 | 1 | 1 | false |
+| 已用尽 8 次重试 | 9 | 8 | false |
+| 手动重试刚提交 | 0 | 0 | false |
+
+`retry_limit` 为 8。计数对应最近一轮连续失败，成功恢复后保留该轮结果。手动重试清零本轮计数，历史失败仍可查日志。验证轮询使用 `checks`，暂停再继续不会增加重试次数。
+
+完整撤销后，`hostname_status` 与 `ssl_status` 返回 `not_required`。这是面板的接入状态。保留或复用的外部主机名可继续存在。再次接入会回到 `pending`。旧版已撤销记录在读取时也适用这一规则。
+
+- `GET /api/v1/jobs/{id}` 和域名详情的 `jobs[]` 返回 `progress`。`next_run` 为 UTC 时间，`validation_deadline`、`retry_available_at` 为带时区的时间。无排期或截止时间时为 null。`failure` 保留最近的失败阶段、尝试次数、错误码、时间和经过脱敏的消息，能够识别时附带 `provider_code`。
 - 临时故障最多自动重试 8 次，验证最多等 30 分钟。显式重试失败任务会重置验证窗口和计数。10 秒内再次重试同一失败任务可返回 `429 retry_cooldown`。暂停后继续沿用原验证窗口。配置切换自动恢复后，重试会新建任务，请跟踪返回的 `job_id`。
 - `GET /api/v1/domains/{id}` 的 `recovery` 含原任务编号 `cleanup_job_id`、是否可重建 `can_rebuild`、变更统计 `writes` 和主机名归属 `owned_hostname`。用 `GET /api/v1/logs?job_id=123` 查任务日志，或按 `domain_id`、`hostname`、事件前缀 `job.error`、`dns.error` 查询。
 - 重试、撤销等动作可在请求体传入 `{"expected_job_id":123,"expected_job_status":"needs_attention"}`。任务已变化返回 409。对已取消的新建任务，请先处理原任务，直接发起诊断会返回 409。

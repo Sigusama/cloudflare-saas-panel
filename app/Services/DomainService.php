@@ -8,6 +8,28 @@ use Panel\Core\{Database, Validator, AppException};
 final class DomainService
 {
     public function __construct(private Database $db) {}
+
+    /** Called only after the full withdrawal succeeded. Retained Cloudflare objects keep their identity. */
+    public function finishWithdrawal(array $domain,bool $archive,bool $releaseHostname):void
+    {
+        $status=$archive?'unmanaged':'rolled_back';
+        $deleted=$archive?'UTC_TIMESTAMP()':'NULL';
+        $clear=$releaseHostname||!$domain['cf_hostname_id']?',cf_hostname_id=NULL,hostname_created=0,remote_json=NULL':'';
+        $this->db->run("UPDATE domains SET status=?,deleted_at=$deleted,hostname_status='not_required',
+            ssl_status='not_required',cleanup_status='completed',diagnostic_json=NULL,next_check_at=NULL,
+            last_error=NULL$clear WHERE id=?",[$status,$domain['id']]);
+    }
+
+    /** Older versions kept active status and stale snapshots on withdrawn rows. Never write on GET. */
+    public static function normalizeWithdrawal(array $domain):array
+    {
+        if($domain['status']==='rolled_back'||($domain['status']==='unmanaged'&&!$domain['cf_hostname_id'])){
+            $domain['hostname_status']=$domain['ssl_status']='not_required';
+            $domain['diagnostic_json']=null;
+            if(!$domain['cf_hostname_id']){$domain['remote_json']=null;}
+        }
+        return $domain;
+    }
     public static function canRebuild(Database $db,array $row):bool
     {
         if((!$row['deleted_at']&&$row['status']!=='rolled_back')||$row['cf_hostname_id']||$row['adopted']){return false;}
@@ -169,6 +191,7 @@ final class DomainService
     {
         $domain = $this->db->one('SELECT * FROM domains WHERE id=?', [$id]);
         if (!$domain) { throw new AppException('域名不存在', 404); }
+        $domain=self::normalizeWithdrawal($domain);
         $domain['jobs'] = $this->db->all('SELECT * FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 30', [$id]);
         foreach($domain['jobs'] as &$job){$job['progress']=JobPolicy::describe($job);}
         unset($job);

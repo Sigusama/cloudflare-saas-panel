@@ -29,7 +29,7 @@ final class Worker
             if (!$job) { return false; }
             $domain=$this->db->one('SELECT * FROM domains WHERE id=?',[$job['domain_id']]);
             try {
-                $job=JobPolicy::startWindow($this->db,$job);
+                $job=JobPolicy::beginStep($this->db,$job);
                 $this->step($domain,$job);
             } catch (\Throwable $exception) {
                 if ($this->db->isBusy($exception)) { throw $exception; }
@@ -42,6 +42,7 @@ final class Worker
                 if (!$exception instanceof AppException) { error_log('Panel worker job '.$job['id'].' '.get_class($exception).' '.Audit::redact($exception->getMessage())); }
                 $code=$exception instanceof AppException?$exception->errorCode:'internal_error';
                 $context=JobPolicy::context($this->db->one('SELECT context_json FROM jobs WHERE id=?',[$job['id']]));
+                $context['retry_series']=JobPolicy::series($attempts);
                 $context['last_failure']=['stage'=>$job['stage'],'attempt'=>$attempts,'code'=>$code,'message'=>$message,'at'=>gmdate('c')];
                 if(preg_match('/Cloudflare[：:]\s*([0-9]{3,10})\b/u',$message,$match)){$context['last_failure']['provider_code']=$match[1];}
                 $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
@@ -125,7 +126,7 @@ final class Worker
                 if ($removeRemote&&$domain['hostname_created']&&$remote) { $client->request('DELETE','/zones/'.$profile['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id']); }
                 $deletedRemote=$removeRemote&&(bool)$domain['hostname_created'];
                 if ($deletedRemote||!$remote) { (new ManagedOrigin($this->db))->cleanup($domain,$job,$this->cloud); }
-                $this->db->run("UPDATE domains SET deleted_at=UTC_TIMESTAMP(),status='unmanaged',next_check_at=NULL,cf_hostname_id=IF(?,NULL,cf_hostname_id),hostname_created=IF(?,0,hostname_created) WHERE id=?",[$deletedRemote?1:0,$deletedRemote?1:0,$domain['id']]);
+                (new DomainService($this->db))->finishWithdrawal($domain,true,$deletedRemote);
                 $this->db->run("UPDATE jobs SET status='completed',last_error=NULL WHERE id=?",[$job['id']]);
                 $message=$deleteRecords?'已删除当前接入解析，保留无关 DNS 与历史记录':'已恢复原 DNS';
                 $this->audit->write('worker','domain.removed',$message.($deletedRemote?'；已清理面板创建的主机名':'；云端主机名保留（复用的主机名不自动删除）'),(int)$domain['id'],(int)$job['id']);
@@ -202,10 +203,9 @@ final class Worker
                         if (($remote['hostname']??'')!==$domain['hostname']) { throw new AppException('远端主机名与本任务不匹配'); }
                         $client->request('DELETE','/zones/'.$profile['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id']);
                     } catch (AppException $e) { if ($e->status!==404) { throw $e; } }
-                    $this->db->run('UPDATE domains SET cf_hostname_id=NULL,hostname_created=0 WHERE id=?',[$domain['id']]);
                 }
                 if (!$domain['cf_hostname_id']||$domain['hostname_created']) { (new ManagedOrigin($this->db))->cleanup($domain,$job,$this->cloud); }
-                $this->db->run("UPDATE domains SET status='rolled_back',last_error=NULL,next_check_at=NULL WHERE id=?",[$domain['id']]);
+                (new DomainService($this->db))->finishWithdrawal($domain,false,(bool)$domain['hostname_created']);
                 $this->db->run("UPDATE jobs SET status='completed',last_error=NULL WHERE id=?",[$job['id']]);
                 $this->audit->write('worker','rollback.completed','已恢复本面板创建的变更',(int)$domain['id'],(int)$job['id']);
                 break;

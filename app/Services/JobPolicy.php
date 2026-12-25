@@ -18,13 +18,18 @@ final class JobPolicy
         return json_decode($job['context_json']??'{}',true)?:[];
     }
 
-    // Start the clock on the first validation step, never on a poll or worker restart.
-    public static function startWindow(Database $db,array $job):array
+    public static function beginStep(Database $db,array $job):array
     {
-        if(!in_array($job['stage'],self::VERIFY,true)){return $job;}
         $context=self::context($job);
-        if(!isset($context['validation_deadline'])){
+        $before=$context;
+        // Only a worker actually picking up the retry consumes it. A pause or timer does not.
+        if((int)$job['attempts']>0){
+            $context['retry_series']=self::series((int)$job['attempts'],true);
+        }
+        if(in_array($job['stage'],self::VERIFY,true)&&!isset($context['validation_deadline'])){
             $context['validation_deadline']=time()+self::VALIDATION_SECONDS;
+        }
+        if($context!==$before){
             $job['context_json']=Validator::json($context);
             $db->run('UPDATE jobs SET context_json=? WHERE id=?',[$job['context_json'],$job['id']]);
         }
@@ -56,18 +61,38 @@ final class JobPolicy
         if(($context['manual_retry_at']??0)+self::RETRY_COOLDOWN>time()){
             throw new AppException('刚刚已重试，请在 10 秒后再试',429,'retry_cooldown');
         }
-        unset($context['validation_deadline']);
+        unset($context['validation_deadline'],$context['retry_series']);
         $context['manual_retry_at']=time();
         return $context;
+    }
+
+    // The first execution is not a retry. Keep the last series when a step succeeds
+    // and advances, because the scheduler resets attempts for the new step.
+    public static function series(int $failures,bool $retryStarted=false):array
+    {
+        return [
+            'failure_count'=>$failures,
+            'retry_count'=>max(0,min(self::MAX_RETRIES,$failures-($retryStarted?0:1))),
+        ];
+    }
+
+    public static function counts(array $row,array $context=[]):array
+    {
+        $attempts=(int)$row['attempts'];
+        // DNS operations and older jobs do not have a saved series.
+        $counts=$context['retry_series']??self::series($attempts,in_array($row['status'],['completed','waiting_domain'],true));
+        return $counts+[
+            'retry_limit'=>self::MAX_RETRIES,
+            'retry_pending'=>in_array($row['status'],['queued','waiting'],true)
+                &&$attempts>$counts['retry_count']&&$counts['retry_count']<self::MAX_RETRIES,
+        ];
     }
 
     public static function describe(array $job):array
     {
         $context=self::context($job);
         $running=in_array($job['status'],['queued','waiting'],true);
-        return [
-            'retry_limit'=>self::MAX_RETRIES,
-            'retry_count'=>min(self::MAX_RETRIES,(int)$job['attempts']),
+        return self::counts($job,$context)+[
             'retry_available_at'=>isset($context['manual_retry_at'])?gmdate('c',$context['manual_retry_at']+self::RETRY_COOLDOWN):null,
             'next_run'=>$running?$job['run_at']:null,
             'validation_deadline'=>isset($context['validation_deadline'])&&in_array($job['stage'],self::VERIFY,true)?gmdate('c',$context['validation_deadline']):null,

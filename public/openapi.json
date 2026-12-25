@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.26",
+    "version": "0.1.0-beta.27",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -3610,6 +3610,14 @@
               "string",
               "null"
             ]
+          },
+          "hostname_status": {
+            "type": "string",
+            "description": "Local validation status. Full withdrawal resets this to not_required. Re-onboarding starts at pending."
+          },
+          "ssl_status": {
+            "type": "string",
+            "description": "Local validation status. Full withdrawal resets this to not_required. Re-onboarding starts at pending."
           }
         },
         "required": [
@@ -3747,13 +3755,26 @@
           },
           "progress": {
             "type": "object",
-            "description": "Retry limits, next scheduled run in UTC, validation deadline and last sanitized failure. Details are available for domain and job reads.",
+            "description": "Latest failure series, schedule and validation deadline. A successful automatic retry remains visible after advancement.",
             "properties": {
-              "retry_limit": {
-                "type": "integer"
+              "failure_count": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Failures in the latest retry series. Includes the initial failed execution. Manual retry resets the series."
               },
               "retry_count": {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8,
+                "description": "Automatic retries that actually started. Excludes the initial execution, pending retries, manual retries and validation checks."
+              },
+              "retry_limit": {
+                "type": "integer",
+                "const": 8
+              },
+              "retry_pending": {
+                "type": "boolean",
+                "description": "An automatic retry is queued or waiting to start."
               },
               "retry_available_at": {
                 "type": [
@@ -3802,7 +3823,13 @@
               "delete_after_cleanup": {
                 "type": "boolean"
               }
-            }
+            },
+            "required": [
+              "failure_count",
+              "retry_count",
+              "retry_limit",
+              "retry_pending"
+            ]
           }
         },
         "required": [
@@ -4076,6 +4103,36 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "progress": {
+            "type": "object",
+            "properties": {
+              "failure_count": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Failures in the latest retry series. Includes the initial failed execution. Manual retry resets the series."
+              },
+              "retry_count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8,
+                "description": "Automatic retries that actually started. Excludes the initial execution, pending retries, manual retries and validation checks."
+              },
+              "retry_limit": {
+                "type": "integer",
+                "const": 8
+              },
+              "retry_pending": {
+                "type": "boolean",
+                "description": "An automatic retry is queued or waiting to start."
+              }
+            },
+            "required": [
+              "failure_count",
+              "retry_count",
+              "retry_limit",
+              "retry_pending"
             ]
           }
         },

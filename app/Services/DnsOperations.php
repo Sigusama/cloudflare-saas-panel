@@ -66,6 +66,7 @@ final class DnsOperations
     public function detail(int $id):array
     {
         $row=$this->db->one('SELECT * FROM dns_operations WHERE id=?',[$id]);if(!$row){throw new AppException('DNS 修改任务不存在',404);}
+        $row['progress']=JobPolicy::counts($row);
         foreach(['before_json','after_json','options_json'] as $field){$row[substr($field,0,-5)]=$row[$field]===null?null:json_decode($row[$field],true);unset($row[$field]);}return $row;
     }
     public function retry(int $id,string $actor):array
