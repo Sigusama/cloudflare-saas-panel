@@ -12,7 +12,13 @@ expectHttp($reviewCreate['status']===202&&!empty($reviewCreate['json']['data']['
 $reviewDomain=(int)$reviewCreate['json']['data']['items'][0]['domain_id'];$reviewJob=(int)$reviewCreate['json']['data']['items'][0]['job_id'];
 $reviewJobResponse=requestHttp('/api/v1/jobs/'.$reviewJob,'GET',null,$reviewAuth,false);
 expectHttp($reviewJobResponse['status']===200&&(int)$reviewJobResponse['json']['data']['domain_id']===$reviewDomain,'public job endpoint returns the exact queued task');
-foreach(['pause','resume','pause','retry','cancel','diagnose','cancel','rollback'] as $reviewAction){expectHttp(requestHttp('/api/v1/domains/'.$reviewDomain.'/'.$reviewAction,'POST',[],$reviewAuth,false)['status']===202,'public task control accepts supported transition: '.$reviewAction);}
+expectHttp($reviewJobResponse['json']['data']['progress']['retry_limit']===8,'job endpoint documents the automatic retry ceiling');
+foreach(['pause','resume','pause','retry','cancel'] as $reviewAction){expectHttp(requestHttp('/api/v1/domains/'.$reviewDomain.'/'.$reviewAction,'POST',[],$reviewAuth,false)['status']===202,'public task control accepts supported transition: '.$reviewAction);}
+expectHttp(requestHttp('/api/v1/domains/'.$reviewDomain.'/diagnose','POST',[],$reviewAuth,false)['status']===409,'diagnosis cannot obscure a cancelled onboarding job');
+// Preview mode has no worker. Model a completed installation for active-only actions.
+$database->run("UPDATE jobs SET status='completed' WHERE id=?",[$reviewJob]);
+$database->run("UPDATE domains SET status='active' WHERE id=?",[$reviewDomain]);
+foreach(['diagnose','cancel','rollback'] as $reviewAction){expectHttp(requestHttp('/api/v1/domains/'.$reviewDomain.'/'.$reviewAction,'POST',[],$reviewAuth,false)['status']===202,'public task control accepts supported transition: '.$reviewAction);}
 $filteredLogs=requestHttp('/api/v1/logs?domain_id='.$reviewDomain.'&event=domain.&page=1&per_page=2','GET',null,$reviewAuth,false);
 expectHttp($filteredLogs['status']===200&&count($filteredLogs['json']['data']['items'])<=2&&!array_filter($filteredLogs['json']['data']['items'],fn($row)=>(int)$row['domain_id']!==$reviewDomain||!str_starts_with($row['event'],'domain.')),'public log filters and pagination return only the requested domain events');
 expectHttp(requestHttp('/api/v1/logs?since=invalid-date','GET',null,$reviewAuth,false)['status']===422,'public logs reject invalid date filters');
@@ -23,6 +29,25 @@ $retryDns=requestHttp('/api/v1/dns-operations/'.$operationId.'/retry','POST',[],
 expectHttp($retryDns['status']===202&&(int)$retryDns['json']['data']['operation_id']===$operationId,'public API retries failed DNS operations using the original baseline');
 expectHttp(requestHttp('/api/v1/dns-operations/'.$operationId.'/retry','POST',[],$reviewAuth,false)['status']===409,'DNS retry rejects a second transition while already queued');
 requestHttp('/api/v1/domains/'.$reviewDomain,'DELETE',['mode'=>'forget'],$reviewAuth,false);
+$fixtureName='cleanup-'.bin2hex(random_bytes(5)).'.customer.test';
+$fixture=requestHttp('/api/v1/domains','POST',[...$payload,'hostnames'=>[$fixtureName]],$reviewAuth,false)['json']['data']['items'][0];
+$fid=(int)$fixture['domain_id'];$jid=(int)$fixture['job_id'];
+$database->run("UPDATE jobs SET status='failed',attempts=9,checks=2881,last_error='fixture failure' WHERE id=?",[$jid]);
+$database->run("UPDATE domains SET status='failed' WHERE id=?",[$fid]);
+$url='/api/v1/domains/'.$fid;
+$failedDetail=requestHttp($url,'GET',null,$reviewAuth,false)['json']['data'];
+expectHttp($failedDetail['recovery']['cleanup_job_id']===$jid&&$failedDetail['jobs'][0]['progress']['retry_count']===8,'HTTP domain recovery exposes the exact failed job and retry count');
+expectHttp(requestHttp($url.'/rollback','POST',['expected_job_id'=>$jid+1],$reviewAuth,false)['status']===409,'stale rollback is refused by the HTTP API');
+expectHttp(requestHttp($url.'/retry','POST',['expected_job_id'=>$jid,'expected_job_status'=>'failed'],$reviewAuth,false)['status']===202,'HTTP retry restarts a failed onboarding job');
+expectHttp((int)$database->value('SELECT checks FROM jobs WHERE id=?',[$jid])===0,'HTTP retry clears the exhausted validation counter');
+$database->run("UPDATE jobs SET status='needs_attention' WHERE id=?",[$jid]);
+expectHttp(requestHttp($url.'/retry','POST',[],$reviewAuth,false)['status']===429,'HTTP retry cooldown is enforced');
+$deleted=requestHttp($url,'DELETE',['mode'=>'delete_records','expected_job_id'=>$jid],$reviewAuth,false);
+expectHttp($deleted['status']===202&&$deleted['json']['data']['cleanup_job_id']===$jid,'failed-record deletion queues scoped cleanup over HTTP');
+expectHttp(requestHttp($url,'DELETE',['mode'=>'delete_records','expected_job_id'=>$jid],$reviewAuth,false)['status']===409,'a second cleanup request cannot act on a newer job');
+expectHttp(requestHttp($url,'DELETE',['mode'=>'forget'],$reviewAuth,false)['status']===409,'cannot bypass a pending cleanup over HTTP');
+requestHttp($url.'/cancel','POST',[],$reviewAuth,false);
+expectHttp(requestHttp($url,'DELETE',['mode'=>'forget'],$reviewAuth,false)['status']===202,'cancelled fixture with no writes can be archived');
 $logOnly=requestHttp('/api/admin/tokens','POST',['name'=>'Public logs scope review','scopes'=>['logs:read']],$headers)['json']['data'];$issuedKeys[]=$logOnly['id'];
 expectHttp(requestHttp('/api/v1/logs','GET',null,['Authorization: Bearer '.$logOnly['key']],false)['status']===200&&requestHttp('/api/v1/domains','GET',null,['Authorization: Bearer '.$logOnly['key']],false)['status']===403,'logs-only API key reads logs but cannot read domains');
 $limit=max(10,min(1000,(int)(getenv('API_RATE_LIMIT')?:60)));$window=intdiv(time(),60);

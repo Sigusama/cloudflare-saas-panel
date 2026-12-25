@@ -8,9 +8,42 @@ use Panel\Core\{Database, Validator, AppException};
 final class DomainService
 {
     public function __construct(private Database $db) {}
+    public static function canRebuild(Database $db,array $row):bool
+    {
+        if((!$row['deleted_at']&&$row['status']!=='rolled_back')||$row['cf_hostname_id']||$row['adopted']){return false;}
+        $last=$db->one('SELECT kind,status FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1',[$row['id']]);
+        return $last&&$last['status']==='completed'&&in_array($last['kind'],['remove','rollback'],true)
+            &&!$db->value("SELECT id FROM managed_sources WHERE domain_id=? AND state<>'deleted'",[$row['id']])
+            &&!$db->value("SELECT id FROM dns_changes WHERE domain_id=? AND state='planned'",[$row['id']]);
+    }
+    private function rebuild(array $old,array $snapshot,array $zone,bool $replace,string $actor):int
+    {
+        $id=(int)$old['id'];
+        $job=$this->queue($id,'onboard','precheck');
+        // Preserve the history for diagnosis, but never replay a previous installation's changes.
+        $this->db->run("UPDATE dns_changes SET state='archived' WHERE domain_id=? AND state='applied'",[$id]);
+        $this->db->run("UPDATE domain_changes SET status='archived' WHERE domain_id=? AND status IN ('queued','applying','failed','applied','restoring','rollback_failed')",[$id]);
+        $this->db->run("UPDATE verification_records SET status='retained' WHERE domain_id=? AND status='present'",[$id]);
+        $this->db->run("UPDATE domains SET profile_id=?,entry_id=?,origin_id=?,dns_account_id=?,dns_zone_id=?,deleted_at=NULL,
+            status='queued',hostname_status='pending',ssl_status='pending',cleanup_status='pending',hostname_created=0,remote_json=NULL,
+            last_error=NULL,diagnostic_json=NULL,next_check_at=NULL,replace_existing=?,applied_config=?,config_version=config_version+1 WHERE id=?",
+            [$snapshot['profile']['id'],$snapshot['entry']['id'],$snapshot['origin']['id'],$zone['account_id'],$zone['cf_id'],$replace?1:0,Validator::json($snapshot),$id]);
+        (new Audit($this->db))->write($actor,'domain.requeued','回滚后重新接入：'.$old['hostname'],$id,$job);
+        return $job;
+    }
     public function create(array $input, string $actor): array
     {
-        return $this->db->transaction(fn():array=>$this->createBatch($input,$actor));
+        return $this->db->transaction(function()use($input,$actor){
+            // A single explicit source is allocated before the per-hostname savepoint.
+            // Do not leave a reservation behind if that hostname was rejected.
+            $this->db->pdo->exec('SAVEPOINT domain_batch');
+            $result=$this->createBatch($input,$actor);
+            if(!array_filter($result['items'],static fn($row)=>isset($row['domain_id']))){
+                $this->db->pdo->exec('ROLLBACK TO SAVEPOINT domain_batch');
+            }
+            $this->db->pdo->exec('RELEASE SAVEPOINT domain_batch');
+            return $result;
+        });
     }
     private function createBatch(array $input,string $actor):array
     {
@@ -61,14 +94,25 @@ final class DomainService
                 $old = $this->db->one('SELECT * FROM domains WHERE hostname=?', [$hostname]);
                 if ($old) {
                     $old=$this->db->one('SELECT * FROM domains WHERE id=? FOR UPDATE',[$old['id']]);
+                    if($old['adopted']&&($old['deleted_at']||$old['status']==='rolled_back')){
+                        throw new AppException('该域名使用已有 SaaS 配置，请在已有 SaaS 域名中重新核对并纳管',409);
+                    }
+                    if(self::canRebuild($this->db,$old)){
+                        $newJob=$this->rebuild($old,$selection,$zone,$replace,$actor);
+                        $items[]=['hostname'=>$hostname,'domain_id'=>(int)$old['id'],'job_id'=>$newJob,'reused'=>false];
+                        $this->db->pdo->exec('RELEASE SAVEPOINT '.$savepoint);
+                        continue;
+                    }
                     foreach (['profile_id','dns_account_id','origin_id','entry_id'] as $key) { if ((int)$old[$key] !== (int)$input[$key]) { throw new AppException('域名已使用其他配置接入，请先查看已有配置', 409); } }
                     if (DnsMode::of((new DomainConfig($this->db))->applied($old))!==$dnsMode) { throw new AppException('该记录已有其他 DNS 模式，请编辑现有记录',409); }
                     if ($old['deleted_at']) {
+                        // An explicitly retained remote resource can only be rejoined with matching settings.
                         $this->db->run("UPDATE domains SET deleted_at=NULL,status='rolled_back' WHERE id=?",[$old['id']]);
                         $old['status']='rolled_back';
                     }
                     if ($old['status']==='rolled_back') {
                         $newJob=$this->queue((int)$old['id'],'onboard','precheck');
+                        $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json(['rejoined'=>true]),$newJob]);
                         $snapshot=(new DomainConfig($this->db))->capture($old,null,null,$check);
                         $snapshot['dns_mode']=$dnsMode;
                         $this->db->run("UPDATE domains SET status='queued',hostname_status='pending',ssl_status='pending',cleanup_status='pending',last_error=NULL,replace_existing=?,applied_config=? WHERE id=?",[$replace?1:0,Validator::json($snapshot),$old['id']]);
@@ -78,6 +122,9 @@ final class DomainService
                         continue;
                     }
                     $job = $this->db->one('SELECT * FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1', [$old['id']]);
+                    if($job&&in_array($job['status'],['failed','needs_attention','cancelled','paused'],true)){
+                        throw new AppException('已有任务未完成，请在记录详情中查看日志、重试或清理 #'.$job['id'],409);
+                    }
                     $items[] = ['hostname'=>$hostname,'domain_id'=>(int)$old['id'],'job_id'=>(int)($job['id'] ?? 0),'reused'=>true];
                     $this->db->pdo->exec('RELEASE SAVEPOINT '.$savepoint);
                     continue;
@@ -102,7 +149,11 @@ final class DomainService
                 foreach(['profile_id','dns_account_id','entry_id','origin_id'] as $field){if($existing&&(int)$existing[$field]!==(int)$input[$field]){$same=false;}}
                 if ($existing&&DnsMode::of((new DomainConfig($this->db))->applied($existing))!==$dnsMode) { $same=false; }
                 if (!$same) { $items[]=['hostname'=>$hostname,'error'=>'域名由并发请求以其他配置创建，请检查'];continue; }
-                $job=$this->db->one('SELECT id FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1',[$existing['id']]);
+                $job=$this->db->one('SELECT id,status FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1',[$existing['id']]);
+                if($job&&in_array($job['status'],['failed','needs_attention','cancelled','paused'],true)){
+                    $items[]=['hostname'=>$hostname,'error'=>'已有任务未完成，请在记录详情中查看日志、重试或清理 #'.$job['id']];
+                    continue;
+                }
                 $items[]=['hostname'=>$hostname,'domain_id'=>(int)$existing['id'],'job_id'=>(int)($job['id']??0),'reused'=>true];
             }
         }
@@ -119,12 +170,22 @@ final class DomainService
         $domain = $this->db->one('SELECT * FROM domains WHERE id=?', [$id]);
         if (!$domain) { throw new AppException('域名不存在', 404); }
         $domain['jobs'] = $this->db->all('SELECT * FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 30', [$id]);
+        foreach($domain['jobs'] as &$job){$job['progress']=JobPolicy::describe($job);}
+        unset($job);
         $domain['verification_records'] = $this->db->all('SELECT * FROM verification_records WHERE domain_id=?', [$id]);
         $domain['changes'] = $this->db->all('SELECT * FROM dns_changes WHERE domain_id=? ORDER BY id DESC LIMIT 100', [$id]);
         $domain['applied_config']=(new DomainConfig($this->db))->applied($domain);
         $domain['dns_mode']=DnsMode::of($domain['applied_config']);
         $domain['configuration_changes']=$this->db->all('SELECT * FROM domain_changes WHERE domain_id=? ORDER BY id DESC LIMIT 30',[$id]);
         $domain['managed_sources']=$this->db->all('SELECT hostname,source_ip,source_hostname,state,created_at FROM managed_sources WHERE domain_id=? ORDER BY id',[$id]);
+        $latest=$domain['jobs'][0]??null;
+        $source=$latest?$this->failedSource($domain,$latest):null;
+        $domain['recovery']=[
+            'cleanup_job_id'=>$source,
+            'can_rebuild'=>self::canRebuild($this->db,$domain),
+            'writes'=>$source?$this->db->all("SELECT purpose,action,state,COUNT(*) AS total FROM dns_changes WHERE domain_id=? AND job_id=? GROUP BY purpose,action,state",[$id,$source]):[],
+            'owned_hostname'=>$source&&!empty($domain['hostname_created'])&&!empty($domain['cf_hostname_id'])&&empty(JobPolicy::context($this->db->one('SELECT context_json FROM jobs WHERE id=?',[$source]))['rejoined']),
+        ];
         return $domain;
     }
     public function configure(int $id,array $input,string $actor):array
@@ -183,13 +244,64 @@ final class DomainService
             return ['changed'=>true,'domain_id'=>$id,'job_id'=>$job,'change_id'=>$change];
         });
     }
-    public function action(int $id, string $action, string $actor): array
+    /** A failed first installation must never run normal active-record deletion. */
+    private function failedSource(array $domain,array $latest):?int
     {
-        return $this->db->transaction(function () use ($id,$action,$actor): array {
+        if(!in_array($latest['status'],['failed','needs_attention','cancelled'],true)){return null;}
+        $context=JobPolicy::context($latest);
+        if($latest['kind']==='rollback'&&isset($context['cleanup_job_id'])){return (int)$context['cleanup_job_id'];}
+        if($latest['kind']==='onboard'||($domain['adopted']&&!empty($context['inventory_run_id'])&&in_array($latest['kind'],['inspect','revalidate'],true))){
+            return (int)$latest['id'];
+        }
+        return null;
+    }
+    private function cleanupPending(array $job):bool
+    {
+        return $job['kind']==='rollback'&&isset(JobPolicy::context($job)['cleanup_job_id'])
+            &&in_array($job['status'],['queued','waiting','paused'],true);
+    }
+    private function queueCleanup(int $id,int $source,bool $delete,string $actor):array
+    {
+        $this->db->run("UPDATE jobs SET status='cancelled' WHERE domain_id=? AND status IN ('failed','needs_attention')",[$id]);
+        $job=$this->queue($id,'rollback','rollback');
+        $context=['cleanup_job_id'=>$source,'delete_after_cleanup'=>$delete];
+        $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job]);
+        $this->db->run("UPDATE domains SET status='removing',next_check_at=NULL WHERE id=?",[$id]);
+        (new Audit($this->db))->write($actor,'domain.cleanup_queued',($delete?'清理后删除记录':'撤销并清理').' #'.$source,$id,$job);
+        return ['domain_id'=>$id,'job_id'=>$job,'cleanup_job_id'=>$source];
+    }
+    private function retryRestored(array $domain,array $job,string $actor):array
+    {
+        $context=JobPolicy::manualRetry(JobPolicy::context($job));
+        $change=$this->db->one("SELECT * FROM domain_changes WHERE job_id=? AND domain_id=? AND status='rolled_back'",[$job['id'],$domain['id']]);
+        if(!$change||empty($context['automatic'])||!DomainConfig::equivalent(json_decode($change['from_config'],true),(new DomainConfig($this->db))->applied($domain))){
+            throw new AppException('当前配置已变化，请重新预览切换方案',409);
+        }
+        $to=json_decode($change['to_config'],true);
+        $plan=['entry_id'=>$to['entry']['id'],'origin_id'=>$to['origin']['id'],'dns_mode'=>DnsMode::of($to),'check'=>$to['check']];
+        if(isset($context['approved_dns'])){$plan['approved_dns']=$context['approved_dns'];}
+        $next=$this->configure((int)$domain['id'],$plan,$actor);
+        $created=$this->db->one('SELECT to_config FROM domain_changes WHERE id=?',[$next['change_id']??0]);
+        if(!$created||!DomainConfig::equivalent(json_decode($created['to_config'],true),$to)){
+            throw new AppException('当前配置已变化，请重新预览切换方案',409);
+        }
+        $newContext=JobPolicy::context($this->db->one('SELECT context_json FROM jobs WHERE id=?',[$next['job_id']]));
+        $newContext['manual_retry_at']=$context['manual_retry_at'];
+        $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($newContext),$next['job_id']]);
+        return ['job_id'=>$next['job_id']];
+    }
+    public function action(int $id, string $action, string $actor,?int $expectedJob=null,?string $expectedStatus=null): array
+    {
+        return $this->db->transaction(function () use ($id,$action,$actor,$expectedJob,$expectedStatus): array {
             $domain = $this->db->one('SELECT * FROM domains WHERE id=? FOR UPDATE', [$id]);
             if (!$domain||$domain['deleted_at']) { throw new AppException('域名不存在或已移除管理', 404); }
             $job = $this->db->one('SELECT * FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1', [$id]);
             if (!$job) { throw new AppException('任务不存在', 404); }
+            if(($expectedJob!==null&&$expectedJob!==(int)$job['id'])||($expectedStatus!==null&&$expectedStatus!==$job['status'])){throw new AppException('关联任务已变化，请在域名详情中核对',409);}
+            if(($this->cleanupPending($job)&&$action==='rollback')||
+                ($action==='diagnose'&&($domain['status']==='rolled_back'||$this->failedSource($domain,$job)!==null))){
+                throw new AppException('当前记录处于撤销流程，请在详情中核对任务状态',409,'cleanup_required');
+            }
             if ($action === 'pause') {
                 if (!in_array($job['status'], ['queued','waiting'], true)) { throw new AppException('当前任务不能暂停', 409); }
                 $this->db->run("UPDATE jobs SET status='paused' WHERE id=?", [$job['id']]);
@@ -199,10 +311,19 @@ final class DomainService
                 $this->db->run("UPDATE domains SET status='needs_attention',last_error='任务已取消，已执行变更保留，可回滚' WHERE id=?",[$id]);
                 $this->db->run("UPDATE domain_changes SET status='failed',last_error='任务已取消' WHERE job_id=? AND status NOT IN ('applied','rolled_back')",[$job['id']]);
             } elseif (in_array($action, ['retry','resume'], true)) {
+                if($action==='retry'&&$job['kind']==='change'&&$job['stage']==='change_restore'&&$job['status']==='completed'&&$job['last_error']){
+                    return $this->retryRestored($domain,$job,$actor);
+                }
+                if($action==='retry'&&self::canRebuild($this->db,$domain)){
+                    $zone=['cf_id'=>$domain['dns_zone_id'],'account_id'=>$domain['dns_account_id']];
+                    return ['job_id'=>$this->rebuild($domain,(new DomainConfig($this->db))->applied($domain),$zone,false,$actor)];
+                }
                 if (!in_array($job['status'], ['paused','needs_attention','failed'], true)) { throw new AppException('当前任务不需要恢复', 409); }
                 // Explicit retries can also repair imports that failed on versions with inspect-only jobs.
                 $context=json_decode($job['context_json']??'{}',true);
-                if($action==='retry'&&$job['status']!=='paused'&&!empty($domain['adopted'])&&!empty($context['inventory_run_id'])
+                $restart=$job['status']!=='paused';
+                if($restart){$context=JobPolicy::manualRetry($context);}
+                if($restart&&!empty($domain['adopted'])&&!empty($context['inventory_run_id'])
                     &&in_array($job['kind'],['inspect','revalidate'],true)){
                     $remote=json_decode($domain['remote_json']??'{}',true);
                     $reason=$remote['ssl']['retry_reason']??SaasProvision::retryReason($remote);
@@ -210,8 +331,14 @@ final class DomainService
                         $this->db->run("UPDATE jobs SET kind='revalidate',stage=?,checks=0 WHERE id=?",[$reason?'refresh_ssl':'verify_ssl',$job['id']]);
                     }
                 }
-                $this->db->run("UPDATE jobs SET status='queued',attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?", [$job['id']]);
+                $this->db->run("UPDATE jobs SET status='queued',attempts=?,checks=?,context_json=?,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?",
+                    [$restart?0:$job['attempts'],$restart?0:$job['checks'],Validator::json($context),$job['id']]);
+                if(in_array($job['kind'],['onboard','inspect','revalidate','change'],true)){
+                    $this->db->run('UPDATE domains SET status=?,last_error=NULL WHERE id=?',[$job['kind']==='change'?'changing':'queued',$id]);
+                }
             } elseif ($action === 'rollback') {
+                $source=$this->failedSource($domain,$job);
+                if($source!==null){return $this->queueCleanup($id,$source,false,$actor);}
                 if(!empty($domain['adopted'])&&!$this->db->value('SELECT id FROM domain_changes WHERE domain_id=?',[$id])){throw new AppException('纳管尚未改动云端，无接入前解析可回滚；可选择仅移除面板管理',409);}
                 if ($job['kind'] === 'rollback' && $job['status'] === 'completed') { throw new AppException('任务已经回滚', 409); }
                 $this->db->run("UPDATE jobs SET status='cancelled' WHERE domain_id=? AND status NOT IN ('completed','cancelled')", [$id]);
@@ -239,6 +366,30 @@ final class DomainService
             if (isset($input['expected_version'])&&(int)$input['expected_version']!==(int)$domain['config_version']) { throw new AppException('记录版本已更新，请刷新后再删除',409,'version_conflict'); }
             $mode=(string)($input['mode']??'');
             if (!in_array($mode,['delete_records','forget','restore','delete_remote'],true)) { throw new AppException('移除方式必须是 delete_records、forget、restore 或 delete_remote'); }
+            $last=$this->db->one('SELECT * FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1',[$id]);
+            if($last&&$this->cleanupPending($last)){
+                throw new AppException('当前记录处于撤销流程，请在详情中核对任务状态',409,'cleanup_required');
+            }
+            $source=$last?$this->failedSource($domain,$last):null;
+            if(isset($input['expected_job_id'])&&(!$last||(int)$input['expected_job_id']!==(int)$last['id']||(!$source&&$domain['status']!=='rolled_back'))){
+                throw new AppException('关联任务已变化，请在域名详情中核对',409);
+            }
+            if($domain['status']==='rolled_back'&&$last&&$last['kind']==='rollback'&&$last['status']==='completed'){
+                // The original records may already be live again. Never delete them on dismissal.
+                $this->db->run("UPDATE domains SET deleted_at=UTC_TIMESTAMP(),status='unmanaged',next_check_at=NULL WHERE id=?",[$id]);
+                (new Audit($this->db))->write($actor,'domain.removed','移除已撤销的本地记录，保留已恢复的解析',$id,(int)$last['id']);
+                return ['domain_id'=>$id,'removed'=>true];
+            }
+            if($source!==null){
+                if(in_array($mode,['delete_records','delete_remote'],true)){
+                    return $this->queueCleanup($id,$source,true,$actor);
+                }
+                if($mode==='restore'||($mode==='forget'&&($domain['hostname_created']||!empty(JobPolicy::context($last)['creation_pending'])
+                    ||$this->db->value("SELECT id FROM dns_changes WHERE job_id=? AND state IN ('planned','applied')",[$source])
+                    ||$this->db->value("SELECT id FROM managed_sources WHERE domain_id=? AND state<>'deleted' AND after_json IS NOT NULL",[$id])))){
+                    throw new AppException('失败任务仍有待清理的资源，请先撤销并清理或删除记录',409,'cleanup_required');
+                }
+            }
             if ($mode==='forget') {
                 $this->db->run("UPDATE jobs SET status='cancelled' WHERE domain_id=? AND status NOT IN ('completed','cancelled')",[$id]);
                 $this->db->run("UPDATE domain_changes SET status='abandoned',last_error='已移除面板管理，云端变更保留' WHERE domain_id=? AND status IN ('queued','applying','failed','restoring','rollback_failed')",[$id]);

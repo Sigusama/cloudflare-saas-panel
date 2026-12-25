@@ -50,24 +50,37 @@ final class DomainChange
         $this->dnsChanges->reconcile($domain,$job,$dns,true,(int)$job['id']);
         switch ($job['stage']) {
             case 'change_precheck':
-                if(isset($context['approved_dns'])){ObservedDns::assertSame($context['approved_dns'],$dns->records($domain['dns_zone_id'],$domain['hostname']),$domain['hostname']);}
-                $remote=null;
-                if (DnsMode::preferred($to)) {
-                    (new EntryAlias($this->db))->ensure($domain,$job,$to,$this->cloud);
-                    (new ManagedOrigin($this->db))->ensure($domain,$job,$to,$this->cloud);
-                    OriginCheck::validate($this->db,$this->cloud,$to['profile'],$to['origin']);
-                    if ($domain['cf_hostname_id']) {
-                        $remote=$this->remote($domain,$from);
-                        $expectedOrigin=DnsMode::preferred($from)?($from['origin']['mode']==='custom'?$from['origin']['hostname']:''):(json_decode($domain['remote_json']??'{}',true)['custom_origin_server']??'');
-                        if (self::originFields($remote)['custom_origin_server']!==$expectedOrigin) { throw new AppException('云端回源与当前生效快照不同，请先检查外部修改',409); }
-                    }
-                }
                 $records=$dns->records($domain['dns_zone_id'],$domain['hostname']);
+                if(isset($context['approved_dns'])){ObservedDns::assertSame($context['approved_dns'],$records,$domain['hostname']);}
+                if(array_filter($records,fn($r)=>$r['type']==='NS')){throw new AppException('此名称已有 NS 委派，不能直接替换其他记录');}
                 $baseline=self::desired($domain,$from);
                 if (empty($context['replace_existing'])) {
                     $addressRecords=array_values(array_filter($records,static fn($r):bool=>in_array($r['type'],['A','AAAA','CNAME'],true)));
                     if (count($addressRecords)!==count($baseline)) { throw new AppException('当前 DNS 与生效配置不一致，不能直接切换',409); }
                     foreach ($addressRecords as $record) { if (!array_filter($baseline,static fn($want):bool=>DnsChanges::same($record,$want))) { throw new AppException('当前 DNS 与生效配置不一致，不能直接切换',409); } }
+                }
+                $remote=null;
+                if (DnsMode::preferred($to)) {
+                    if ($domain['cf_hostname_id']) {
+                        $remote=$this->remote($domain,$from);
+                        $expectedOrigin=DnsMode::preferred($from)?($from['origin']['mode']==='custom'?$from['origin']['hostname']:''):(json_decode($domain['remote_json']??'{}',true)['custom_origin_server']??'');
+                        if (self::originFields($remote)['custom_origin_server']!==$expectedOrigin) { throw new AppException('云端回源与当前生效快照不同，请先检查外部修改',409); }
+                    }
+                    OriginCheck::fallback($this->cloud,$to['profile']);
+                    $managed=new ManagedOrigin($this->db);
+                    $managed->preflight($domain,$to,$this->cloud);
+                    if(!isset($context['had_hostname'])){
+                        $context['had_hostname']=!empty($domain['cf_hostname_id']);
+                        $alias=$to['origin']['hostname'];
+                        if(empty($to['origin']['external_dns'])&&(!empty($to['origin']['source_ip'])||!empty($to['origin']['source_hostname']))
+                            &&!$this->db->value("SELECT id FROM managed_sources WHERE domain_id=? AND hostname=? AND state<>'deleted'",[$domain['id'],$alias])){
+                            $context['new_alias']=$alias;
+                        }
+                        $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
+                    }
+                    (new EntryAlias($this->db))->ensure($domain,$job,$to,$this->cloud);
+                    $managed->ensure($domain,$job,$to,$this->cloud);
+                    OriginCheck::validate($this->db,$this->cloud,$to['profile'],$to['origin'],false);
                 }
                 $this->db->run("UPDATE domain_changes SET status='applying',remote_before_json=?,baseline_dns_json=? WHERE id=?",[$remote?Validator::json(self::originFields($remote)):null,Validator::json($records),$change['id']]);
                 $stage=!DnsMode::preferred($to)?'change_routing':($remote?'change_origin':'change_provision');
@@ -83,14 +96,14 @@ final class DomainChange
                 $this->assertDnsBaseline($domain,$job,$change);
                 $remote=$this->remote($domain,$to);
                 if (($remote['status']??'')!=='active'||($remote['ssl']['status']??'')!=='active') {
+                    $delay=JobPolicy::pollDelay($job,30);
                     // Existing DNS can use TXT first, but Cloudflare-hosted names may require live routing.
                     if(empty($context['preserve_dns_until_ready'])||!empty($remote['verification_errors'])||(int)$job['checks']>=2){
                         $copy=$domain;$copy['replace_existing']=1;
                         $this->dnsChanges->route($copy,$job,$dns,[SaasProvision::bootstrap($domain,$to['profile'])],json_decode($change['baseline_dns_json'],true));
                     }
-                    if ((int)$job['checks']>=2880) { throw new AppException('SaaS 验证等待超时，请检查后重试'); }
                     (new SaasProvision($this->db,$this->cloud))->verification($domain,$job,$remote);
-                    $this->db->run("UPDATE jobs SET status='waiting',checks=checks+1,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 SECOND) WHERE id=?",[$job['id']]);return;
+                    $this->db->run("UPDATE jobs SET status='waiting',checks=checks+1,attempts=0,last_error=NULL,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?",[$delay,$job['id']]);return;
                 }
                 $this->advance($domain,$job,'change_origin','主机名和证书验证通过，继续应用优选入口');break;
             case 'change_origin':
@@ -140,7 +153,9 @@ final class DomainChange
         $context=json_decode($job['context_json']??'{}',true);
         $change=$this->db->one('SELECT * FROM domain_changes WHERE id=?',[$context['change_id']??0]);
         if (!$change) { return false; }
-        $mutated=$change['remote_write_planned']||!empty($context['creation_pending'])||(int)$this->db->value("SELECT COUNT(*) FROM dns_changes WHERE job_id=? AND state IN ('planned','applied')",[$job['id']]);
+        $mutated=$change['remote_write_planned']||!empty($context['creation_pending'])
+            ||(isset($context['new_alias'])&&$this->db->value("SELECT id FROM managed_sources WHERE domain_id=? AND hostname=? AND state<>'deleted'",[$domain['id'],$context['new_alias']]))
+            ||$this->db->value("SELECT id FROM dns_changes WHERE job_id=? AND state IN ('planned','applied')",[$job['id']]);
         if (!$mutated) { $this->db->run("UPDATE domain_changes SET status='failed',last_error=? WHERE id=?",[$message,$change['id']]);return false; }
         $context['restore_source_job']=(int)$job['id'];$context['automatic']=true;
         $this->db->run("UPDATE jobs SET stage='change_restore',status='queued',attempts=0,last_error=?,context_json=?,run_at=UTC_TIMESTAMP() WHERE id=?",[$message,Validator::json($context),$job['id']]);
@@ -153,7 +168,8 @@ final class DomainChange
         if (DnsMode::preferred($from)) { (new EntryAlias($this->db))->ensure($domain,$job,$from,$this->cloud);(new ManagedOrigin($this->db))->ensure($domain,$job,$from,$this->cloud); }
         $before=$change['remote_before_json']?json_decode($change['remote_before_json'],true):null;
         $after=$change['remote_after_json']?json_decode($change['remote_after_json'],true):$before;
-        if ($before) {
+        $createdHere=!empty($context['automatic'])&&($context['had_hostname']??true)===false&&!empty($context['creation_pending']);
+        if ($before&&!$createdHere) {
             $current=self::originFields($this->remote($domain,$from));
             if ($current!==$before&&$current!==$after) { throw new AppException('回滚发现云端回源被外部修改，已停止',409); }
             if ($current!==$before) {
@@ -170,6 +186,30 @@ final class DomainChange
         }
         $result=DnsMode::preferred($from)?$this->diagnostics->check($domain['hostname'],Diagnostics::forConfig($from)):DnsMode::verify($domain,$from,$this->cloud->dns((int)$domain['dns_account_id']));
         if (empty($result['success'])) { throw new AppException('旧配置已写回，但访问检查未通过，将重试',503); }
+        if(!empty($context['automatic'])){
+            $canClean=true;
+            if($createdHere){
+                $client=$this->cloud->client((int)$to['profile']['account_id']);
+                $path='/zones/'.$to['profile']['zone_id'].'/custom_hostnames';
+                if($domain['cf_hostname_id']&&$domain['hostname_created']){
+                    try{
+                        $current=$client->request('GET',$path.'/'.$domain['cf_hostname_id'])['result'];
+                        $expected=$to['origin']['mode']==='custom'?$to['origin']['hostname']:'';
+                        if($current['id']!==$domain['cf_hostname_id']||$current['hostname']!==$domain['hostname']
+                            ||($current['custom_origin_server']??'')!==$expected||!empty($current['custom_origin_sni'])){
+                            throw new AppException('回滚发现云端回源被外部修改，已停止',409);
+                        }
+                        $client->request('DELETE',$path.'/'.$domain['cf_hostname_id']);
+                    }catch(AppException $error){if($error->status!==404){throw $error;}}
+                    $this->db->run('UPDATE domains SET cf_hostname_id=NULL,hostname_created=0,remote_json=NULL WHERE id=?',[$domain['id']]);
+                }else{
+                    $canClean=!array_filter($client->pages($path,['hostname'=>$domain['hostname']]),fn($r)=>$r['hostname']===$domain['hostname']);
+                }
+            }
+            if($canClean&&isset($context['new_alias'])&&($createdHere||$context['new_alias']!==($before['custom_origin_server']??null))){
+                (new ManagedOrigin($this->db))->cleanup($domain,$job,$this->cloud,$context['new_alias']);
+            }
+        }
         $this->db->transaction(function()use($domain,$job,$change,$from,$context,$result):void {
             $message=!empty($context['automatic'])?'切换失败，已自动恢复：'.$change['last_error']:null;
             $this->db->run("UPDATE domains SET entry_id=?,origin_id=?,applied_config=?,config_version=config_version+1,status='active',diagnostic_json=?,last_error=?,next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 MINUTE) WHERE id=?",[$from['entry']['id'],$from['origin']['id'],Validator::json($from),Validator::json($result),$message,$domain['id']]);

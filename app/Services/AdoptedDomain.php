@@ -52,6 +52,7 @@ final class AdoptedDomain
     {
         $provision=new SaasProvision($this->db,$this->cloud);
         $checks=(int)$job['checks'];
+        $delay=JobPolicy::pollDelay($job,min(300,15+15*$checks));
         if($job['stage']==='refresh_ssl'&&$reason){
             try{
                 $provision->refreshValidation($profile,$remote);
@@ -67,11 +68,11 @@ final class AdoptedDomain
             (new Audit($this->db))->write('worker','inventory.validation_refresh','已请求 Cloudflare 重新验证原 SaaS 证书：'.$reason,(int)$domain['id'],(int)$job['id']);
         }else{
             $stale=$reason!==null&&($remote['ssl']['status']??'')!=='pending_validation';
-            if($checks>=2880||($stale&&$checks>=8)){
+            if($stale&&$checks>=JobPolicy::MAX_RETRIES){
                 throw new AppException('Cloudflare 证书重试仍未就绪，请核对验证状态后重试',422);
             }
             if(!$stale){$provision->verification($domain,$job,$remote);}
-            $this->db->run("UPDATE jobs SET stage='verify_ssl',status='waiting',checks=checks+1,attempts=0,last_error=NULL,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?",[min(300,15+15*$checks),$job['id']]);
+            $this->db->run("UPDATE jobs SET stage='verify_ssl',status='waiting',checks=checks+1,attempts=0,last_error=NULL,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?",[$delay,$job['id']]);
         }
         $this->db->run("UPDATE domains SET status='waiting',last_error=NULL,cleanup_status='cleanup_pending' WHERE id=?",[$domain['id']]);
     }

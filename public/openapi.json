@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.25",
+    "version": "0.1.0-beta.26",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -1602,7 +1602,30 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "description": "Valid transitions depend on current task state. Invalid state returns 409. This operation only queues or updates panel work; query the returned job_id to follow execution."
+        "description": "Valid transitions depend on current task state. Invalid state returns 409. This operation only queues or updates panel work; query the returned job_id to follow execution. Optionally pass expected_job_id and expected_job_status to reject a stale action. Manual retry starts a fresh 30-minute validation window. Resuming a pause keeps the original deadline. Repeated retries are throttled for 10 seconds.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "expected_job_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expected_job_status": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/domains/{id}/resume": {
@@ -1721,7 +1744,30 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "description": "Valid transitions depend on current task state. Invalid state returns 409. This operation only queues or updates panel work; query the returned job_id to follow execution."
+        "description": "Valid transitions depend on current task state. Invalid state returns 409. This operation only queues or updates panel work; query the returned job_id to follow execution. Optionally pass expected_job_id and expected_job_status to reject a stale action.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "expected_job_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expected_job_status": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/domains/{id}/pause": {
@@ -1840,7 +1886,30 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "description": "Valid transitions depend on current task state. Invalid state returns 409. This operation only queues or updates panel work; query the returned job_id to follow execution."
+        "description": "Valid transitions depend on current task state. Invalid state returns 409. This operation only queues or updates panel work; query the returned job_id to follow execution. Optionally pass expected_job_id and expected_job_status to reject a stale action.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "expected_job_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expected_job_status": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/domains/{id}/cancel": {
@@ -1959,7 +2028,30 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "description": "Valid transitions depend on current task state. Invalid state returns 409. This operation only queues or updates panel work; query the returned job_id to follow execution."
+        "description": "Valid transitions depend on current task state. Invalid state returns 409. This operation only queues or updates panel work; query the returned job_id to follow execution. Optionally pass expected_job_id and expected_job_status to reject a stale action.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "expected_job_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expected_job_status": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/domains/{id}/diagnose": {
@@ -2078,7 +2170,30 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "description": "Valid transitions depend on current task state. Invalid state returns 409. This operation only queues or updates panel work; query the returned job_id to follow execution."
+        "description": "Valid transitions depend on current task state. Invalid state returns 409. This operation only queues or updates panel work; query the returned job_id to follow execution. Optionally pass expected_job_id and expected_job_status to reject a stale action. Resolve a cancelled onboarding or pending cleanup first.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "expected_job_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expected_job_status": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/domains/{id}/rollback": {
@@ -2197,7 +2312,30 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "description": "Valid transitions depend on current task state. Invalid state returns 409. This operation only queues or updates panel work; query the returned job_id to follow execution."
+        "description": "Valid transitions depend on current task state. Invalid state returns 409. This operation only queues or updates panel work; query the returned job_id to follow execution. Optionally pass expected_job_id and expected_job_status to reject a stale action. On a failed initial installation, undo only the failed job and retain the local row. Existing DNS and reused resources are protected.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "expected_job_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expected_job_status": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/jobs/{id}": {
@@ -3116,7 +3254,7 @@
         }
       },
       "Error429": {
-        "description": "Per-key rate limit exceeded.",
+        "description": "API rate limit or manual retry cooldown exceeded.",
         "headers": {
           "X-Request-ID": {
             "schema": {
@@ -3606,6 +3744,65 @@
               "string",
               "null"
             ]
+          },
+          "progress": {
+            "type": "object",
+            "description": "Retry limits, next scheduled run in UTC, validation deadline and last sanitized failure. Details are available for domain and job reads.",
+            "properties": {
+              "retry_limit": {
+                "type": "integer"
+              },
+              "retry_count": {
+                "type": "integer"
+              },
+              "retry_available_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "next_run": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "validation_deadline": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "failure": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "stage": {
+                    "type": "string"
+                  },
+                  "attempt": {
+                    "type": "integer"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "at": {
+                    "type": "string"
+                  },
+                  "provider_code": {
+                    "type": "string"
+                  }
+                }
+              },
+              "delete_after_cleanup": {
+                "type": "boolean"
+              }
+            }
           }
         },
         "required": [
@@ -3661,6 +3858,45 @@
                   "type": "object",
                   "properties": {},
                   "additionalProperties": true
+                }
+              },
+              "recovery": {
+                "type": "object",
+                "description": "Scope of the current failed onboarding task, if any. Cleanup is constrained to the recorded writes of this job.",
+                "properties": {
+                  "cleanup_job_id": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "description": "Source job whose writes can be undone."
+                  },
+                  "can_rebuild": {
+                    "type": "boolean"
+                  },
+                  "owned_hostname": {
+                    "type": "boolean"
+                  },
+                  "writes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "purpose": {
+                          "type": "string"
+                        },
+                        "action": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "total": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
                 }
               }
             },
@@ -4189,11 +4425,16 @@
               "restore",
               "delete_remote"
             ],
-            "description": "forget only archives local management. Other modes enqueue ownership-aware cloud cleanup/restoration."
+            "description": "For failed onboarding, delete_records or delete_remote queues scoped cleanup before local deletion. After rollback only the local entry is removed. No active DNS is deleted by this path. A failed task with remaining writes cannot be forgotten."
           },
           "expected_version": {
             "type": "integer",
             "minimum": 1
+          },
+          "expected_job_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional guard for failed-record cleanup. A job change or a recovered active record returns 409."
           }
         },
         "required": [
@@ -4605,7 +4846,7 @@
     }
   },
   "externalDocs": {
-    "url": "https://github.com/Sigusama/cloudflare-saas-panel/blob/v0.1.0-beta.25/docs/API.md",
+    "url": "https://github.com/Sigusama/cloudflare-saas-panel/blob/v0.1.0-beta.26/docs/API.md",
     "description": "Detailed Chinese API contract and administrator-only endpoints"
   }
 }

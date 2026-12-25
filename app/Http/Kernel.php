@@ -116,19 +116,23 @@ final class Kernel
                 $this->json($result,202);return;
             }
             if (preg_match('#^/api/v1/domains/(\d+)/(retry|resume|pause|rollback|diagnose|cancel)$#D',$path,$m)&&$method==='POST') {
-                $result=$db->operationalLock(fn():array=>$auth->idempotent($actor,$_SERVER['HTTP_IDEMPOTENCY_KEY']??null,$input,fn():array=>$domains->action((int)$m[1],$m[2],$actor),$method.' '.$path));
+                $result=$db->operationalLock(fn():array=>$auth->idempotent($actor,$_SERVER['HTTP_IDEMPOTENCY_KEY']??null,$input,fn():array=>$domains->action((int)$m[1],$m[2],$actor,isset($input['expected_job_id'])?(int)$input['expected_job_id']:null,isset($input['expected_job_status'])?(string)$input['expected_job_status']:null),$method.' '.$path));
                 $this->json($result,202);
                 return;
             }
             if (preg_match('#^/api/v1/jobs/(\d+)$#D',$path,$m)&&$method==='GET') {
                 $job=$db->one('SELECT * FROM jobs WHERE id=?',[(int)$m[1]]);
                 if (!$job) { throw new AppException('任务不存在',404); }
+                $job['progress']=\Panel\Services\JobPolicy::describe($job);
                 $this->json($job);return;
             }
             if ($path==='/api/v1/logs'&&$method==='GET') {
                 [$page,$per,$offset]=$this->pagination();$where=[];$params=[];
                 foreach (['domain_id','job_id'] as $field) { if (!empty($_GET[$field])) { $where[]=$field.'=?';$params[]=(int)$_GET[$field]; } }
-                if (!empty($_GET['hostname'])) { $where[]='domain_id IN (SELECT id FROM domains WHERE hostname LIKE ?)';$params[]='%'.mb_substr((string)$_GET['hostname'],0,253).'%'; }
+                if (!empty($_GET['hostname'])) {
+                    $where[]="(domain_id IN (SELECT id FROM domains WHERE hostname LIKE ?) OR (event='dns.error' AND message LIKE ?))";
+                    $search='%'.mb_substr((string)$_GET['hostname'],0,253).'%';$params[]=$search;$params[]=$search;
+                }
                 if (!empty($_GET['event'])) { $where[]='event LIKE ?';$params[]=mb_substr((string)$_GET['event'],0,100).'%'; }
                 if (!empty($_GET['actor'])) { $where[]='actor=?';$params[]=mb_substr((string)$_GET['actor'],0,100); }
                 foreach (['since'=>'>=','until'=>'<='] as $field=>$operator) {

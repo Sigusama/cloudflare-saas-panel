@@ -37,8 +37,12 @@ final class ManagedOrigin
     }
     private function selectSource(array $profile,string $hostname,?string $ip,?string $source,string $prefix):int
     {
-        [$alias,$existing]=$this->checkSource($profile,$hostname,$ip,$source,$prefix);
+        $selection=$this->checkSource($profile,$hostname,$ip,$source,$prefix);
+        [$alias,$existing]=$selection;
         if($existing!==null){return $existing;}
+        if(isset($selection[2])){
+            $this->db->run('UPDATE origins SET deleted_at=UTC_TIMESTAMP(),active=0 WHERE id=?',[$selection[2]]);
+        }
         return $this->db->insert("INSERT INTO origins(name,profile_id,mode,hostname,source_ip,source_hostname) VALUES(?,?,'custom',?,?,?)",[mb_substr($hostname.' → '.($ip??$source),0,100),$profile['id'],$alias,$ip,$source]);
     }
 
@@ -53,8 +57,16 @@ final class ManagedOrigin
             throw new AppException('回源前缀与业务域名、入口或默认回源冲突，请换一个前缀',409);
         }
         if($source===$alias){throw new AppException('CNAME 回源不能指向自身代理别名');}
-        $old=$this->db->one('SELECT id,source_ip,source_hostname FROM origins WHERE profile_id=? AND hostname=? AND deleted_at IS NULL',[$profile['id'],$alias]);
+        $old=$this->db->one('SELECT id,source_ip,source_hostname,external_dns_json FROM origins WHERE profile_id=? AND hostname=? AND deleted_at IS NULL',[$profile['id'],$alias]);
         if ($old) {
+            if(!$old['external_dns_json']&&($old['source_ip']||$old['source_hostname'])&&($old['source_ip']!==$ip||$old['source_hostname']!==$source)){
+                $previous=$this->db->one('SELECT * FROM domains WHERE hostname=? AND origin_id=?',[$hostname,$old['id']]);
+                if($previous&&DomainService::canRebuild($this->db,$previous)
+                    &&!$this->db->value('SELECT id FROM domains WHERE origin_id=? AND id<>? AND deleted_at IS NULL',[$old['id'],$previous['id']])
+                    &&!$this->db->value("SELECT id FROM managed_sources WHERE hostname=? AND state<>'deleted'",[$alias])){
+                    return [$alias,null,(int)$old['id']];
+                }
+            }
             if ($old['source_ip']!==$ip||$old['source_hostname']!==$source
                 ||$this->db->value('SELECT id FROM domains WHERE origin_id=? AND hostname<>? AND deleted_at IS NULL',[$old['id'],$hostname])
                 ||$this->db->value("SELECT s.id FROM managed_sources s JOIN domains d ON d.id=s.domain_id WHERE s.hostname=? AND s.state<>'deleted' AND d.hostname<>?",[$alias,$hostname])) {
@@ -65,6 +77,22 @@ final class ManagedOrigin
         return [$alias,null];
     }
 
+    public function preflight(array $domain,array $config,Cloud $cloud):void
+    {
+        $origin=$config['origin'];$profile=$config['profile'];
+        if(!empty($origin['external_dns'])){ObservedDns::verifySource($origin,$cloud);return;}
+        if(empty($origin['source_ip'])&&empty($origin['source_hostname'])){
+            OriginCheck::validate($this->db,$cloud,$profile,$origin,false);
+            return;
+        }
+        $prior=$this->db->one("SELECT * FROM managed_sources WHERE domain_id=? AND hostname=? AND state<>'deleted'",[$domain['id'],$origin['hostname']]);
+        $expected=$prior?json_decode($prior['after_json']??'null',true):null;
+        foreach($cloud->dns((int)$profile['account_id'])->records($profile['zone_id'],$origin['hostname']) as $record){
+            if(!$expected||!DnsChanges::same($record,$expected)||($record['comment']??'')!==($expected['comment']??'')||(!empty($prior['record_id'])&&$record['id']!==$prior['record_id'])){
+                throw new AppException('自动回源记录已存在或被外部修改，停止覆盖：'.$origin['hostname'],409);
+            }
+        }
+    }
     public function ensure(array $domain,array $job,array $config,Cloud $cloud): void
     {
         $origin=$config['origin'];
@@ -75,6 +103,10 @@ final class ManagedOrigin
         $source=$ip===null?Validator::hostname($origin['source_hostname']):null;
         $dns=$cloud->dns((int)$profile['account_id']);
         $row=$this->db->one('SELECT * FROM managed_sources WHERE domain_id=? AND hostname=?',[$domain['id'],$origin['hostname']]);
+        if($row&&$row['state']==='deleted'){
+            $this->db->run("DELETE FROM managed_sources WHERE id=? AND state='deleted'",[$row['id']]);
+            $row=null;
+        }
         if (!$row) {
             $id=$this->db->insert('INSERT INTO managed_sources(domain_id,account_id,zone_id,hostname,source_ip,source_hostname) VALUES(?,?,?,?,?,?)',[$domain['id'],$profile['account_id'],$profile['zone_id'],$origin['hostname'],$ip,$source]);
             $row=$this->db->one('SELECT * FROM managed_sources WHERE id=?',[$id]);
@@ -84,7 +116,7 @@ final class ManagedOrigin
         $records=$dns->records($profile['zone_id'],$origin['hostname']);
         $found=null;
         foreach ($records as $record) {
-            if (!DnsChanges::same($record,$desired)||($record['comment']??'')!==$marker) { throw new AppException('自动回源记录已存在或被外部修改，停止覆盖：'.$origin['hostname'],409); }
+            if (!DnsChanges::same($record,$desired)||($record['comment']??'')!==$marker||(!empty($row['record_id'])&&$record['id']!==$row['record_id'])) { throw new AppException('自动回源记录已存在或被外部修改，停止覆盖：'.$origin['hostname'],409); }
             $found=$record;
         }
         // Persist intent before the request; a lost response can be reconciled by the unique marker.
@@ -98,13 +130,24 @@ final class ManagedOrigin
     }
 
     /** Only call after the remote custom hostname has been deleted (or confirmed absent). */
-    public function cleanup(array $domain,array $job,Cloud $cloud): void
+    public function cleanup(array $domain,array $job,Cloud $cloud,?string $onlyAlias=null): void
     {
         foreach ($this->db->all("SELECT * FROM managed_sources WHERE domain_id=? AND state<>'deleted'",[$domain['id']]) as $row) {
-            $dns=$cloud->dns((int)$row['account_id']);
+            if($onlyAlias!==null&&$row['hostname']!==$onlyAlias){continue;}
             $expected=json_decode($row['after_json']??'null',true);
-            foreach ($dns->records($row['zone_id'],$row['hostname']) as $record) {
-                if (!$expected||!DnsChanges::same($record,$expected)||($record['comment']??'')!==($expected['comment']??'')) { throw new AppException('清理回源发现外部修改，停止删除：'.$row['hostname'],409); }
+            if(!$expected&&$row['state']==='planned'&&!$row['record_id']){
+                // No intent was ever written. An external collision is not ours to undo.
+                $this->db->run("UPDATE managed_sources SET state='deleted' WHERE id=?",[$row['id']]);
+                continue;
+            }
+            $dns=$cloud->dns((int)$row['account_id']);
+            $records=$dns->records($row['zone_id'],$row['hostname']);
+            $marker='cf-saas-panel:source:'.$domain['id'].':'.$row['id'];
+            foreach ($records as $record) {
+                if (!$expected||!DnsChanges::same($record,$expected)||($record['comment']??'')!==$marker
+                    ||($row['record_id']&&($record['id']!==$row['record_id']||ObservedDns::fingerprint([$record])!==ObservedDns::fingerprint([$expected])))) { throw new AppException('清理回源发现外部修改，停止删除：'.$row['hostname'],409); }
+            }
+            foreach($records as $record){
                 $dns->delete($row['zone_id'],$record['id']);
             }
             $this->db->run("UPDATE managed_sources SET state='deleted' WHERE id=?",[$row['id']]);

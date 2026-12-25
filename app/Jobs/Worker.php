@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Panel\Jobs;
 
 use Panel\Core\{Database, Validator, AppException};
-use Panel\Services\{Cloud, Audit, DnsChanges, DomainService, Diagnostics,DomainConfig,DomainChange,ManagedOrigin,DnsMode,SaasProvision,OriginCheck,ObservedDns};
+use Panel\Services\{Cloud, Audit, DnsChanges, DomainService, Diagnostics,DomainConfig,DomainChange,ManagedOrigin,DnsMode,SaasProvision,OriginCheck,ObservedDns,JobPolicy};
 
 final class Worker
 {
@@ -29,21 +29,29 @@ final class Worker
             if (!$job) { return false; }
             $domain=$this->db->one('SELECT * FROM domains WHERE id=?',[$job['domain_id']]);
             try {
+                $job=JobPolicy::startWindow($this->db,$job);
                 $this->step($domain,$job);
             } catch (\Throwable $exception) {
                 if ($this->db->isBusy($exception)) { throw $exception; }
                 $recoverable=$exception instanceof AppException && $exception->status>=500;
                 $attempts=(int)$job['attempts']+1;
-                $status=$recoverable&&$attempts<=8?'waiting':($recoverable?'failed':'needs_attention');
-                $message=$exception instanceof AppException?$exception->getMessage():'执行异常，请查看服务器日志并重试';
-                if (!$exception instanceof AppException) { error_log('Panel worker job '.$job['id'].' '.get_class($exception).' '.$exception->getMessage()); }
+                $inWindow=in_array($job['stage'],JobPolicy::VERIFY,true);
+                $delay=JobPolicy::backoff($attempts,$exception instanceof AppException?$exception->retryAfter:null);
+                $status=$recoverable&&$attempts<=JobPolicy::MAX_RETRIES&&(!$inWindow||$delay<=JobPolicy::remaining($job))?'waiting':($recoverable?'failed':'needs_attention');
+                $message=$exception instanceof AppException?Audit::redact($exception->getMessage()):'执行异常，请查看服务器日志并重试';
+                if (!$exception instanceof AppException) { error_log('Panel worker job '.$job['id'].' '.get_class($exception).' '.Audit::redact($exception->getMessage())); }
+                $code=$exception instanceof AppException?$exception->errorCode:'internal_error';
+                $context=JobPolicy::context($this->db->one('SELECT context_json FROM jobs WHERE id=?',[$job['id']]));
+                $context['last_failure']=['stage'=>$job['stage'],'attempt'=>$attempts,'code'=>$code,'message'=>$message,'at'=>gmdate('c')];
+                if(preg_match('/Cloudflare[：:]\s*([0-9]{3,10})\b/u',$message,$match)){$context['last_failure']['provider_code']=$match[1];}
+                $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
+                $job['context_json']=Validator::json($context);
+                $this->audit->write('worker','job.error',$job['stage'].' #'.$attempts.' ['.$code.'] '.$message,(int)$domain['id'],(int)$job['id']);
                 if ($status!=='waiting'&&(new DomainChange($this->db,$this->cloud,$this->diagnostics))->onFailure($domain,$job,$message)) { return true; }
-                $delay=max(min(300,10*(2**min($attempts,5))),$exception instanceof AppException?($exception->retryAfter??0):0);
                 $this->db->run('UPDATE jobs SET status=?,attempts=?,last_error=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?',[$status,$attempts,$message,$delay,$job['id']]);
                 $domainStatus=in_array($job['kind'],['diagnose','change','renew'],true)&&$job['stage']!=='change_restore'?($job['kind']==='change'?'active':$domain['status']):($job['stage']==='cleanup'?'active':(in_array($job['kind'],['rollback','change_rollback'],true)||$job['stage']==='change_restore'?'rollback_failed':$status));
                 if ($job['stage']==='change_restore') { $context=json_decode($job['context_json']??'{}',true);$this->db->run('UPDATE domain_changes SET status=?,last_error=? WHERE id=?',[$status==='waiting'?'restoring':'rollback_failed',$message,$context['change_id']??0]); }
                 $this->db->run('UPDATE domains SET status=?,last_error=?,cleanup_status=IF(?=\'cleanup\',\'cleanup_pending\',cleanup_status) WHERE id=?',[$domainStatus,$message,$job['stage'],$domain['id']]);
-                $this->audit->write('worker','job.error',$message,(int)$domain['id'],(int)$job['id']);
             }
             return true;
         } finally { $this->db->releaseLock('cf_panel_worker'); }
@@ -87,6 +95,10 @@ final class Worker
     {
         if (in_array($job['kind'],['change','change_rollback'],true)) { (new DomainChange($this->db,$this->cloud,$this->diagnostics))->step($domain,$job);return; }
         $configs=new DomainConfig($this->db);$applied=$configs->applied($domain);
+        if($job['kind']==='rollback'&&isset(JobPolicy::context($job)['cleanup_job_id'])){
+            (new \Panel\Services\FailedCleanup($this->db,$this->cloud,$this->changes,$this->audit))->run($domain,$job,$applied);
+            return;
+        }
         if (!in_array($job['kind'],['rollback','remove'],true)) { $configs->assertAvailable($applied,(int)$domain['dns_account_id']); }
         if(in_array($job['kind'],['inspect','revalidate'],true)||(!empty($domain['adopted'])&&in_array($job['kind'],['diagnose','renew'],true))){(new \Panel\Services\AdoptedDomain($this->db,$this->cloud,$this->diagnostics))->inspect($domain,$job,$applied);return;}
         if (!DnsMode::preferred($applied)&&!in_array($job['kind'],['rollback','remove'],true)) { $this->direct($domain,$job,$applied);return; }
@@ -120,14 +132,20 @@ final class Worker
                 break;
             case 'precheck':
                 $bootstrap=SaasProvision::bootstrap($domain,$profile);
-                (new \Panel\Services\EntryAlias($this->db))->ensure($domain,$job,$applied,$this->cloud);
-                (new ManagedOrigin($this->db))->ensure($domain,$job,$applied,$this->cloud);
-                OriginCheck::validate($this->db,$this->cloud,$profile,$origin);
                 $current=$dns->records($domain['dns_zone_id'],$domain['hostname']);
                 foreach ($current as $r) {
-                    if (in_array($r['type'],['A','AAAA','CNAME'],true)&&!DnsChanges::same($r,$bootstrap)&&!$domain['replace_existing']) { throw new AppException('接入需先配置 SaaS 标准 CNAME，已有记录需授权替换后继续'); }
+                    if (in_array($r['type'],['A','AAAA','CNAME'],true)&&!$domain['replace_existing']&&
+                        (!DnsChanges::same($r,$bootstrap)||!array_filter(DnsMode::desired($domain,$applied),fn($want)=>DnsChanges::same($r,$want)))) {
+                        throw new AppException('接入需先配置 SaaS 标准 CNAME，已有记录需授权替换后继续');
+                    }
                     if ($r['type']==='NS') { throw new AppException('此名称已有 NS 委派，不能直接替换其他记录'); }
                 }
+                OriginCheck::fallback($this->cloud,$profile);
+                $managed=new ManagedOrigin($this->db);
+                $managed->preflight($domain,$applied,$this->cloud);
+                (new \Panel\Services\EntryAlias($this->db))->ensure($domain,$job,$applied,$this->cloud);
+                $managed->ensure($domain,$job,$applied,$this->cloud);
+                OriginCheck::validate($this->db,$this->cloud,$profile,$origin,false);
                 $context=json_decode($job['context_json']??'{}',true);
                 $context['onboard_dns']=ObservedDns::records($current);
                 $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
@@ -144,9 +162,9 @@ final class Worker
                 if (($remote['status']??'')==='active'&&($remote['ssl']['status']??'')==='active') {
                     $this->advance($domain,$job,'routing','域名与证书均已就绪');
                 } else {
-                    if ((int)$job['checks']>2880) { throw new AppException('验证等待已超时，请查看 Cloudflare 状态并重试'); }
+                    $delay=JobPolicy::pollDelay($job,min(300,15+15*(int)$job['checks']));
                     (new SaasProvision($this->db,$this->cloud))->verification($domain,$job,$remote);
-                    $this->db->run("UPDATE jobs SET status='waiting',checks=checks+1,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?",[min(300,15+15*(int)$job['checks']),$job['id']]);
+                    $this->db->run("UPDATE jobs SET status='waiting',checks=checks+1,attempts=0,last_error=NULL,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?",[$delay,$job['id']]);
                     $this->db->run("UPDATE domains SET status='waiting',last_error=NULL WHERE id=?",[$domain['id']]);
                 }
                 break;

@@ -165,14 +165,18 @@ final class DnsChanges
         foreach ($records as $record) { $this->mutation($domain,$job,$dns,$domain['dns_zone_id'],'delete','routing',$record,null); }
         if (array_filter($dns->records($domain['dns_zone_id'],$domain['hostname']),static fn($r):bool=>in_array($r['type'],['A','AAAA','CNAME'],true))) { throw new AppException('删除后出现新的解析，已保留新记录并停止移除管理',409,'dns_external_change'); }
     }
+    private function assertTxtUnused(int $domainId,string $zone,string $recordId):void
+    {
+        $shared=$this->db->value("SELECT COUNT(*) FROM verification_records v JOIN domains d ON d.id=v.domain_id WHERE v.domain_id<>? AND v.zone_id=? AND v.record_id=? AND v.status='present' AND (d.hostname_status<>'active' OR d.ssl_status<>'active')",[$domainId,$zone,$recordId]);
+        if ($shared) { throw new AppException('TXT 仍被其他待验证域名使用，将稍后重试',503); }
+    }
     public function cleanup(array $domain,array $job,DnsProvider $dns,bool $removing=false): void
     {
         if (!$removing&&($domain['hostname_status']!=='active'||$domain['ssl_status']!=='active')) { throw new AppException('验证尚未完成，不能清理 TXT'); }
         foreach ($this->db->all("SELECT * FROM verification_records WHERE domain_id=? AND status='present'",[$domain['id']]) as $row) {
             $status='retained';
             if ($row['owned']) {
-                $shared=$this->db->value("SELECT COUNT(*) FROM verification_records v JOIN domains d ON d.id=v.domain_id WHERE v.domain_id<>? AND v.zone_id=? AND v.record_id=? AND v.status='present' AND (d.hostname_status<>'active' OR d.ssl_status<>'active')",[$domain['id'],$row['zone_id'],$row['record_id']]);
-                if ($shared) { throw new AppException('TXT 仍被其他待验证域名使用，将稍后重试',503); }
+                $this->assertTxtUnused((int)$domain['id'],$row['zone_id'],$row['record_id']);
                 $record=$dns->get($row['zone_id'],$row['record_id']);
                 if (!$record) { $status='deleted'; }
                 elseif ($record['type']!=='TXT'||$record['name']!==$row['name']||trim($record['content'],'"')!==trim($row['value'],'"')||!str_starts_with($record['comment']??'','cf-saas-panel:domain:'.$domain['id'].':')) { $status='external_change'; }
@@ -190,22 +194,30 @@ final class DnsChanges
     {
         $this->reconcile($domain,$job,$dns,false,$onlyJob);
         $scopeParams=$onlyJob!==null?[$domain['id'],$onlyJob]:[$domain['id']];
-        $priorRecords=array_map(static fn($r):array=>json_decode($r['before_json'],true),$this->db->all("SELECT before_json FROM dns_changes WHERE domain_id=? AND action='delete' AND purpose<>'cleanup' AND before_json IS NOT NULL".($onlyJob!==null?' AND job_id=?':''),$scopeParams));
+        $priorRecords=array_map(static fn($r):array=>json_decode($r['before_json'],true),$this->db->all("SELECT before_json FROM dns_changes WHERE domain_id=? AND action='delete' AND purpose<>'cleanup' AND state<>'archived' AND before_json IS NOT NULL".($onlyJob!==null?' AND job_id=?':''),$scopeParams));
+        $scoped=$onlyJob!==null&&isset(JobPolicy::context($job)['cleanup_job_id']);
         foreach ($this->db->all("SELECT * FROM dns_changes WHERE domain_id=? AND state='applied' AND purpose<>'cleanup'".($onlyJob!==null?' AND job_id=?':'').' ORDER BY id DESC',$onlyJob!==null?[$domain['id'],$onlyJob]:[$domain['id']]) as $change) {
             if ($change['action']==='create') {
                 $after=json_decode($change['after_json'],true);
                 $current=$dns->get($change['zone_id'],$change['record_id']);
-                if ($current===null) {
+                if ($current===null&&!$scoped) {
                     foreach ($dns->records($change['zone_id'],$after['name']) as $candidate) {
                         if (($candidate['comment']??'')===($after['comment']??'')&&self::same($candidate,$after)) { $current=$candidate;break; }
                     }
                 }
                 if ($current!==null) {
+                    if($change['purpose']==='verification'){$this->assertTxtUnused((int)$domain['id'],$change['zone_id'],$current['id']);}
+                    if($scoped){ObservedDns::assertSame([$after],[$current],$after['name']);}
                     if (!self::same($current,$after)||($current['comment']??'')!==($after['comment']??'')||(int)($current['ttl']??1)!==(int)($after['ttl']??1)) { throw new AppException('回滚发现外部改动，已停止：'.$after['name']); }
                     $dns->delete($change['zone_id'],$current['id']);
                 }
             } else {
                 $before=json_decode($change['before_json'],true);
+                if($scoped&&$this->db->value("SELECT id FROM dns_changes WHERE job_id=? AND action='create' AND zone_id=? AND record_id=? AND id<?",[$onlyJob,$change['zone_id'],$change['record_id'],$change['id']])){
+                    // This temporary route was both created and removed by the failed job.
+                    $this->db->run("UPDATE dns_changes SET state='rolled_back' WHERE id=?",[$change['id']]);
+                    continue;
+                }
                 $records=$dns->records($change['zone_id'],$before['name']);
                 $matches=array_filter($records,static fn($r):bool=>self::same($r,$before)&&(int)($r['ttl']??1)===(int)($before['ttl']??1));
                 if (!$matches) {
@@ -216,6 +228,9 @@ final class DnsChanges
                     $restored=$dns->create($change['zone_id'],self::payload($before));
                     $this->db->run("UPDATE dns_changes SET after_json=? WHERE id=?",[Validator::json($restored),$change['id']]);
                 }
+            }
+            if($change['purpose']==='verification'&&$change['action']==='create'){
+                $this->db->run("UPDATE verification_records SET status='deleted' WHERE domain_id=? AND zone_id=? AND record_id=? AND owned=1",[$domain['id'],$change['zone_id'],$change['record_id']]);
             }
             $this->db->run("UPDATE dns_changes SET state='rolled_back' WHERE id=?",[$change['id']]);
             $this->audit->write('worker','dns.rollback','已恢复 DNS 变更 #'.$change['id'],(int)$domain['id'],(int)$job['id']);

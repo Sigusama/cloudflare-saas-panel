@@ -45,16 +45,35 @@ final class SaasAdoption
                 foreach($route['baselines'] as $baseline){ObservedDns::assertSame($baseline['records'],$inventory->currentRecords($links->zones[$baseline['zone_ref']],$baseline['hostname']),$baseline['hostname']);}
                 ObservedDns::assertSame($origin['records'],$inventory->currentRecords($links->zones[$origin['zone_ref']],$origin['hostname']),$origin['hostname']);
             }
+            $item['remote']=$remote;
             $existing=$this->db->one('SELECT * FROM domains WHERE hostname=? FOR UPDATE',[$item['hostname']]);
             if($existing){
                 $applied=(new DomainConfig($this->db))->applied($existing);
-                $same=!$existing['deleted_at']&&$existing['cf_hostname_id']===$remote['id']&&(int)$applied['profile']['account_id']===$item['account_id']&&$applied['profile']['zone_id']===$zone['zone_id']&&(int)$existing['dns_account_id']===(int)$dnsZone['account_id']&&$existing['dns_zone_id']===$dnsZone['zone_id']&&$applied['origin']['hostname']===$origin['hostname']&&DnsMode::preferred($applied);
+                $same=$existing['cf_hostname_id']===$remote['id']&&(int)$applied['profile']['account_id']===$item['account_id']&&$applied['profile']['zone_id']===$zone['zone_id']&&(int)$existing['dns_account_id']===(int)$dnsZone['account_id']&&$existing['dns_zone_id']===$dnsZone['zone_id']&&$applied['origin']['hostname']===$origin['hostname']&&DnsMode::preferred($applied);
                 $same=$same&&$applied['origin']['mode']===$origin['mode']&&$applied['entry']['kind']===$route['entry']['kind']&&ObservedDns::sameTargets(json_decode($applied['entry']['targets'],true),$route['entry']['targets'])&&($applied['entry']['hostname']??null)===($route['entry']['hostname']??null);
                 if(!empty($route['entry']['hostname'])){$owner=$links->zones[$route['entry']['zone_ref']];$same=$same&&(int)$applied['entry']['dns_account_id']===(int)$owner['account_id']&&$applied['entry']['dns_zone_id']===$owner['zone_id'];}
                 if(!empty($applied['origin']['external_dns'])){$same=$same&&ObservedDns::fingerprint($applied['origin']['external_dns']['records'])===ObservedDns::fingerprint($origin['records']);}
                 elseif(!empty($applied['origin']['source_ip'])||!empty($applied['origin']['source_hostname'])){$same=$same&&ObservedDns::sameTargets([$applied['origin']['source_ip']??$applied['origin']['source_hostname']],$origin['targets']);}
                 if($same){$desired=DnsMode::desired($existing,$applied);$addresses=array_values(array_filter($route['records'],fn($r)=>in_array($r['type'],['A','AAAA','CNAME'],true)));$same=count($desired)===count($addresses);foreach($desired as $want){$same=$same&&(bool)array_filter($addresses,fn($r)=>DnsChanges::same($r,$want));}}
                 if(!$same){throw new AppException('本地已有不同配置或归档历史，请在域名管理中处理，纳管不会覆盖',409);}
+                $last=$this->db->one('SELECT * FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1',[$existing['id']]);
+                if($existing['deleted_at']||$existing['status']==='rolled_back'){
+                    // Only reopen a verified, externally owned import after its scoped cleanup.
+                    if(!$existing['adopted']||$existing['hostname_created']||!$last||$last['kind']!=='rollback'||
+                        $last['status']!=='completed'||empty(JobPolicy::context($last)['cleanup_job_id'])||
+                        $applied['profile']['fallback_origin']!==$item['profile']['fallback_origin']||
+                        $applied['profile']['cname_target']!==$standard){
+                        throw new AppException('本地已有不同配置或归档历史，请在域名管理中处理，纳管不会覆盖',409);
+                    }
+                    (new DomainConfig($this->db))->assertAvailable($applied,(int)$existing['dns_account_id']);
+                    $this->db->run("UPDATE domains SET deleted_at=NULL,status='queued',config_version=config_version+1,last_error=NULL,
+                        diagnostic_json=NULL,cleanup_status='not_managed',remote_json=?,hostname_status=?,ssl_status=? WHERE id=?",
+                        [Validator::json($remote),$remote['status'],$remote['ssl']['status'],$existing['id']]);
+                    return $this->queueInspection((int)$existing['id'],$applied,$item,$route,$standard,$runId,$actor,$preview);
+                }
+                if($last&&in_array($last['status'],['failed','needs_attention','cancelled','paused'],true)){
+                    throw new AppException('已有任务未完成，请在记录详情中查看日志、重试或清理 #'.$last['id'],409);
+                }
                 $result=['domain_id'=>(int)$existing['id'],'reused'=>true,'hostname'=>$item['hostname'],'job_id'=>null,'message'=>'已有相同配置，复用本地记录'];
                 if($preview){throw new AdoptionPreview($result);}return $result+['preview'=>false];
             }
@@ -84,25 +103,29 @@ final class SaasAdoption
             foreach($route['baselines'] as $baseline){$owner=$links->zones[$baseline['zone_ref']];$config['observed_dns'][]=['account_id'=>(int)$owner['account_id'],'zone_id'=>$owner['zone_id'],'hostname'=>$baseline['hostname'],'records'=>$baseline['records']];}
             (new EntryAlias($this->db))->assertBusiness($item['hostname'],$config);(new DomainConfig($this->db))->assertAvailable($config,(int)$dnsZone['account_id']);
             $domainId=$this->db->insert("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,adopted,cf_hostname_id,hostname_created,hostname_status,ssl_status,cleanup_status,remote_json,applied_config) VALUES(?,?,?,?,?,?,1,?,0,?,?,'not_managed',?,?)",[$item['hostname'],$profileId,$dnsZone['account_id'],$dnsZone['zone_id'],$entryId,$originId,$remote['id'],$remote['status'],$remote['ssl']['status'],Validator::json($remote),Validator::json($config)]);
-            $retry=$remote['ssl']['retry_reason']??null;
-            $jobId=(new DomainService($this->db))->queue($domainId,$retry?'revalidate':'inspect',$retry?'refresh_ssl':'inspect');
-            $resolution=['inventory_run_id'=>$runId,'route_id'=>$route['id'],'preferred_confirmed'=>true,'confirmation_source'=>$route['known']?'automatic':'manual','cname_target'=>$standard];
-            if($retry){$resolution['validation_retry']=$retry;}
-            $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($resolution),$jobId]);
             $defaults=(new Settings($this->db))->read();
             if(!$defaults['profile_id']){
                 $shared=$this->db->value("SELECT id FROM origins WHERE profile_id=? AND mode='fallback' AND source_ip IS NULL AND source_hostname IS NULL AND external_dns_json IS NULL AND active=1 AND deleted_at IS NULL LIMIT 1",[$profileId]);
                 (new Settings($this->db))->save(['profile_id'=>$profileId,'origin_id'=>$shared?:null,'dns_account_id'=>$defaults['dns_account_id']?:$dnsZone['account_id'],'entry_id'=>$defaults['entry_id']?:$entryId],$actor);
             }
-            $result=['hostname'=>$item['hostname'],'domain_id'=>$domainId,'job_id'=>$jobId,'reused'=>false,'profile_id'=>$profileId,'entry_id'=>$entryId,'origin_id'=>$originId,'chain'=>$route['chain'],'origin'=>$origin['hostname'],'source_targets'=>$origin['targets'],'message'=>'保留当前 DNS 与回源，纳管后执行只读检查'];
-            if($retry){
-                $result['validation_retry']=$retry;
-                $result['message']='复用已有 SaaS 主机名，自动重试验证并按需写入临时 TXT，保留原优选解析和回源';
-            }
-            if($preview){throw new AdoptionPreview($result);}
-            (new Audit($this->db))->write($actor,'inventory.adopted','从批次 #'.$runId.' 纳入已有 SaaS：'.$item['hostname'].'；现有云端资源按外部归属保留；确认方案：'.Validator::json($resolution),$domainId,$jobId);
-            return $result+['preview'=>false];
+            return $this->queueInspection($domainId,$config,$item,$route,$standard,$runId,$actor,$preview);
         });}catch(AdoptionPreview $preview){return $preview->result+['preview'=>true];}
+    }
+    private function queueInspection(int $domainId,array $config,array $item,array $route,string $standard,int $runId,string $actor,bool $preview):array
+    {
+        $retry=$item['remote']['ssl']['retry_reason']??null;
+        $jobId=(new DomainService($this->db))->queue($domainId,$retry?'revalidate':'inspect',$retry?'refresh_ssl':'inspect');
+        $resolution=['inventory_run_id'=>$runId,'route_id'=>$route['id'],'preferred_confirmed'=>true,'confirmation_source'=>$route['known']?'automatic':'manual','cname_target'=>$standard];
+        if($retry){$resolution['validation_retry']=$retry;}
+        $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($resolution),$jobId]);
+        $result=['hostname'=>$item['hostname'],'domain_id'=>$domainId,'job_id'=>$jobId,'reused'=>false,'profile_id'=>(int)$config['profile']['id'],'entry_id'=>(int)$config['entry']['id'],'origin_id'=>(int)$config['origin']['id'],'chain'=>$route['chain'],'origin'=>$item['origin']['hostname'],'source_targets'=>$item['origin']['targets'],'message'=>'保留当前 DNS 与回源，纳管后执行只读检查'];
+        if($retry){
+            $result['validation_retry']=$retry;
+            $result['message']='复用已有 SaaS 主机名，自动重试验证并按需写入临时 TXT，保留原优选解析和回源';
+        }
+        if($preview){throw new AdoptionPreview($result);}
+        (new Audit($this->db))->write($actor,'inventory.adopted','从批次 #'.$runId.' 纳入已有 SaaS：'.$item['hostname'].'；现有云端资源按外部归属保留；确认方案：'.Validator::json($resolution),$domainId,$jobId);
+        return $result+['preview'=>false];
     }
 }
 

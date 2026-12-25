@@ -71,8 +71,14 @@ final class DnsOperations
     public function retry(int $id,string $actor):array
     {
         $row=$this->detail($id);if(!in_array($row['status'],['failed','needs_attention'],true)){throw new AppException('只有失败或待处理的 DNS 任务可以重试',409);}
-        if($row['domain_id']&&$row['job_id']){(new DomainService($this->db))->action((int)$row['domain_id'],'retry',$actor);}
-        $this->db->run("UPDATE dns_operations SET status=?,attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?",[$row['domain_id']?'waiting_domain':'queued',$id]);
+        $options=JobPolicy::manualRetry($row['options']??[]);
+        if($row['domain_id']&&$row['job_id']){
+            $latest=$this->db->value('SELECT id FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1',[$row['domain_id']]);
+            if((int)$latest!==(int)$row['job_id']){throw new AppException('关联任务已变化，请在域名详情中核对',409);}
+            $result=(new DomainService($this->db))->action((int)$row['domain_id'],'retry',$actor,(int)$row['job_id']);
+            $row['job_id']=$result['job_id'];
+        }
+        $this->db->run("UPDATE dns_operations SET status=?,job_id=?,options_json=?,attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?",[$row['domain_id']?'waiting_domain':'queued',$row['job_id'],Validator::json($options),$id]);
         (new Audit($this->db))->write($actor,'dns.retry','重试 DNS 修改任务 #'.$id.'，仍核对原始基线');return ['operation_id'=>$id];
     }
     public function once():bool
@@ -97,10 +103,11 @@ final class DnsOperations
             $this->complete($op,$result);return true;
         }catch(\Throwable $e){
             if($this->db->isBusy($e)){throw $e;}
-            $attempt=(int)$op['attempts']+1;$retry=$e instanceof AppException&&$e->status>=500&&$attempt<=8;$message=$e instanceof AppException?$e->getMessage():'DNS 执行异常，请查看服务器日志';
-            if(!$e instanceof AppException){error_log('DNS operation '.$op['id'].' '.get_class($e).' '.$e->getMessage());}
-            $this->db->run('UPDATE dns_operations SET status=?,attempts=?,last_error=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?',[$retry?'waiting':($e instanceof AppException&&$e->status<500?'needs_attention':'failed'),$attempt,$message,max(min(300,10*2**min($attempt,5)),$e instanceof AppException?($e->retryAfter??0):0),$op['id']]);
-            (new Audit($this->db))->write('worker','dns.error','DNS 任务 #'.$op['id'].'：'.$message);return true;
+            $attempt=(int)$op['attempts']+1;$retry=$e instanceof AppException&&$e->status>=500&&$attempt<=JobPolicy::MAX_RETRIES;
+            $message=$e instanceof AppException?Audit::redact($e->getMessage()):'DNS 执行异常，请查看服务器日志';
+            if(!$e instanceof AppException){error_log('DNS operation '.$op['id'].' '.get_class($e).' '.Audit::redact($e->getMessage()));}
+            $this->db->run('UPDATE dns_operations SET status=?,attempts=?,last_error=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?',[$retry?'waiting':($e instanceof AppException&&$e->status<500?'needs_attention':'failed'),$attempt,$message,JobPolicy::backoff($attempt,$e instanceof AppException?$e->retryAfter:null),$op['id']]);
+            (new Audit($this->db))->write('worker','dns.error','DNS #'.$op['id'].' '.$op['hostname'].' '.$op['action'].' #'.$attempt.'：'.$message,$op['domain_id']?(int)$op['domain_id']:null,$op['job_id']?(int)$op['job_id']:null);return true;
         }finally{$this->db->releaseLock($lock);}
     }
     private function matchesChanges(array $record,array $changes):bool
@@ -136,6 +143,9 @@ final class DnsOperations
         $domain=$this->db->one('SELECT * FROM domains WHERE id=? AND deleted_at IS NULL',[$op['domain_id']]);if(!$domain){throw new AppException('优选转换的本地记录不存在',409);}
         if($op['job_id']){
             $job=$this->db->one('SELECT * FROM jobs WHERE id=?',[$op['job_id']]);
+            if($job['stage']==='change_restore'&&$job['status']==='completed'){
+                throw new AppException($job['last_error']?:'优选切换已撤销，请重新核对',409,'change_restored');
+            }
             if(in_array($job['status'],['failed','needs_attention','paused','cancelled'],true)){throw new AppException('优选任务需处理：'.($job['last_error']??$job['status']),409);}
             if($job['status']!=='completed'){$this->db->run("UPDATE dns_operations SET run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 3 SECOND) WHERE id=?",[$op['id']]);return false;}
         }

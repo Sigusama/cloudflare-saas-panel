@@ -7,10 +7,14 @@ use Panel\Core\{Database,Validator,AppException};
 
 final class OriginCheck
 {
-    public static function validate(Database $db,Cloud $cloud,array $profile,array $origin):void
+    public static function fallback(Cloud $cloud,array $profile):void
     {
         $fallback=$cloud->client((int)$profile['account_id'])->request('GET','/zones/'.$profile['zone_id'].'/custom_hostnames/fallback_origin')['result'];
         if (($fallback['status']??'')!=='active'||($fallback['origin']??'')!==$profile['fallback_origin']) { throw new AppException('默认回源未就绪或与配置不一致'); }
+    }
+    public static function validate(Database $db,Cloud $cloud,array $profile,array $origin,bool $checkFallback=true):void
+    {
+        if($checkFallback){self::fallback($cloud,$profile);}
         if ($origin['mode']!=='custom') { return; }
         $zone=null;
         foreach ($db->all('SELECT * FROM zones WHERE account_id=? ORDER BY CHAR_LENGTH(name) DESC',[$profile['account_id']]) as $candidate) {

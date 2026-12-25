@@ -189,6 +189,15 @@ details[open] > summary { margin-bottom: 14px; }
 dialog { width: min(620px, 94vw); max-height: 90vh; margin: auto; padding: 24px; overflow: auto; border: 1px solid #d4d8de; border-radius: 6px; box-shadow: 0 12px 38px #19263522; background: #fff; color: var(--ink); }
 dialog::backdrop { background: #27314066; }
 .wide-dialog { width: min(980px, 96vw); }
+.job-progress { margin: 14px 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 5px; background: #f8f9fb; }
+.job-progress.is-failed { background: #fff9f3; border-color: #f0cfaa; }
+.job-progress header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.job-progress p { margin: 8px 0 0; overflow-wrap: anywhere; }
+.job-progress .job-meta { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; font-size: 13px; color: #454b56; }
+#detail-content .actions { flex-wrap: wrap; }
+#detail-content .delete-failed { border-color: #d5a0a0; color: #a22424; }
+#detail-logs:focus { outline: 2px solid var(--accent); outline-offset: 3px; }
+.job-progress textarea { margin-top: 8px; min-height: 110px; font: 12px/1.5 monospace; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
 .dialog-head h2 { margin: 0; font-size: 20px; font-weight: 600; }
 .dialog-head .eyebrow { margin-bottom: 4px; }

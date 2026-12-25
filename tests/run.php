@@ -270,5 +270,6 @@ try {
     require __DIR__.'/zone-accounts.php';
     require __DIR__.'/panel-settings.php';
     require __DIR__.'/zone-management.php';
+    require __DIR__.'/failure-recovery.php';
     echo "\n$passed checks passed with $driver and simulated Cloudflare.\n";
 } catch (\Throwable $e) { fwrite(STDERR,$e->getMessage()."\n".$e->getTraceAsString()."\n");exit(1); }

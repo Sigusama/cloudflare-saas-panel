@@ -19,7 +19,7 @@
 A PHP panel for Cloudflare for SaaS. Manage custom hostnames, DNS records, TXT validation, entry hostnames, and origin settings in one place. New installations can use MySQL or SQLite.
 
 > [!IMPORTANT]
-> **[0.1.0-beta.25](https://github.com/Sigusama/cloudflare-saas-panel/releases/tag/v0.1.0-beta.25)** fixes CNAME conflicts when switching to preferred mode, supports direct onboarding and custom origin prefixes, and retries expired certificates and timed-out TXT validation on import. Run `php bin/console.php version` to check the installed version.
+> **[0.1.0-beta.26](CHANGELOG.md)** adds retry, logs, undo and deletion to failed onboarding and initial adoption. Cleanup checks the original task’s changes and stops on external edits. Run `php bin/console.php version` to check the installed version.
 
 <a id="preview"></a>
 
@@ -93,11 +93,13 @@ Cloudflare is the only implemented DNS provider. DNSPod and other providers are 
 
 ## Quick start
 
-Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.25/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
+The pull commands below require a published tag. Check [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases) or [build from source](docs/DEPLOYMENT.md#local-build) if the tag is pending.
+
+Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.26/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
 
 ```sh
 mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.25/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.26/compose.yaml
 ```
 
 ### SQLite (default)
@@ -132,7 +134,7 @@ Back up `.env`, the Compose file and your data. Keep the original directory, pro
 - **SQLite** Stop Web and worker before backing up the entire `./data` directory or your custom `PANEL_DATA_DIR`. The previous `PANEL_SQLITE_IMAGE` setting still works if `PANEL_IMAGE` is unset.
 - **MySQL** Back up the database and private configuration. For the previous default volumes, keep your original passwords and add both `COMPOSE_PROFILES=mysql` and `PANEL_DATA_DIR=panel_storage` to the existing `.env` before the first start. Avoid `docker compose down -v`, which deletes volumes.
 
-Set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.25` in the existing `.env` and run the following commands.
+Set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.26` in the existing `.env` and run the following commands.
 
 ```sh
 docker compose pull
@@ -228,6 +230,14 @@ Each domain has its own applied snapshot. After editing an entry or origin prese
 
 </details>
 
+### Recover from a failed task
+
+Open the record details to review the failed step and logs. After correcting the cause, retry the task. Transient failures allow up to eight automatic retries. Validation waits up to 30 minutes. A manual retry starts a new window, with a 10-second cooldown. The diagnostic copy omits hostnames, IP addresses, secrets and raw error messages.
+
+- **Undo and clean up** restores the original routing and removes only verified resources created by that task. The local record remains available for review and eligible records can be onboarded again.
+- **Delete record** performs the same cleanup for failed onboarding or initial adoption before removing the local record. Failed cleanup can be retried. Deleting an already reverted record only removes its local entry.
+- Active records keep their existing removal options. After a failed switch restores the previous configuration, the next attempt requires a manual retry.
+
 ### Adopt existing SaaS
 
 1. Add and synchronize accounts. The panel discovers enabled Cloudflare accounts automatically; you can restart discovery from **Import existing SaaS**. Business DNS, SaaS, and entry zones may belong to different accounts.
@@ -260,7 +270,7 @@ The detailed documents below are currently maintained in Simplified Chinese.
 
 ## Testing and development
 
-Run `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.25`.
+Run `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.26`.
 
 Run `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` to verify SQLite installation and persistence. Version-specific results are recorded in the [verification status](docs/IMPLEMENTATION_STATUS.md). CI results for published commits are available in [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml).
 

@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.25`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.26`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -129,7 +129,7 @@ entry_id 只表示优选目标，与回源地址分开。kind=cname 的目标只
 
 返回 `batch_id`（预览为 null）、`summary` 与 `items`。summary 包含 total / ready / queued / removed / unchanged / failed；items 含 id、hostname、expected_version、status，以及已排队项的 job_id 或失败项的 error.code / error.message / error.status。不同 Zone 或已移除的 ID 不返回域名。queued 只表示已提交后台任务，不能解释为 DNS 已切换或已删除；后续通过记录详情、任务接口和日志查看执行结果。
 
-批量删除将 action 改为 `delete`，通过 `mode` 明确处理方式：
+批量删除将 action 改为 `delete`，通过 `mode` 明确处理方式。下表适用于普通记录。失败的新建、首次纳管和已撤销记录按[失败恢复规则](#recovery)处理。
 
 | mode | 行为 |
 | --- | --- |
@@ -257,11 +257,22 @@ Idempotency-Key: switch-domain-12-001
 
 `replace_existing: true` 表示预检允许以当前 DNS 为基线接管偏离面板配置的记录，不表示允许覆盖任务执行期间发生的外部修改。
 
+<a id="recovery"></a>
+
+## 失败恢复与日志
+
+- `GET /api/v1/jobs/{id}` 和域名详情的 `jobs[]` 返回 `progress`。其中 `retry_count`、`retry_limit` 表示本阶段自动重试进度和上限，`next_run` 为 UTC 时间，`validation_deadline`、`retry_available_at` 为带时区的时间。无排期或截止时间时为 null。`failure` 保留最近的失败阶段、尝试次数、错误码、时间和经过脱敏的消息，能够识别时附带 `provider_code`。
+- 临时故障最多自动重试 8 次，验证最多等 30 分钟。显式重试失败任务会重置验证窗口和计数。10 秒内再次重试同一失败任务可返回 `429 retry_cooldown`。暂停后继续沿用原验证窗口。配置切换自动恢复后，重试会新建任务，请跟踪返回的 `job_id`。
+- `GET /api/v1/domains/{id}` 的 `recovery` 含原任务编号 `cleanup_job_id`、是否可重建 `can_rebuild`、变更统计 `writes` 和主机名归属 `owned_hostname`。用 `GET /api/v1/logs?job_id=123` 查任务日志，或按 `domain_id`、`hostname`、事件前缀 `job.error`、`dns.error` 查询。
+- 重试、撤销等动作可在请求体传入 `{"expected_job_id":123,"expected_job_status":"needs_attention"}`。任务已变化返回 409。对已取消的新建任务，请先处理原任务，直接发起诊断会返回 409。
+- 失败的新建或首次纳管可调用 `POST /api/v1/domains/{id}/rollback` 撤销并保留本地记录。要在清理后删除，可调用 `DELETE /api/v1/domains/{id}`，请求体如 `{"mode":"delete_records","expected_job_id":123,"expected_version":2}`。其中 `expected_job_id` 专用于失败清理和已撤销记录的删除保护。已恢复正常的记录会拒绝此请求。
+- 此时 `delete_records` 和 `delete_remote` 都只撤销原任务的写入，保护原解析和复用资源。清理成功后才归档，已撤销再删除只归档本地记录。清理失败可重试。清理进行中或仍有未清理的变更时，`forget` 不能绕过清理。返回 202 后请跟踪任务，或检查 `removed` 是否为 true。
+
 ## 回滚与移除
 
 `POST /domains/{id}/rollback` 恢复最近一个未完成或已生效的配置变更，只影响该变更；没有配置变更时撤销原始接入。暂停、取消及重试不自动撤销已有云端修改。
 
-`DELETE /domains/{id}` 必须明确传入以下模式之一：
+普通记录的 `DELETE /domains/{id}` 必须明确传入以下模式之一。失败的首次接入和已撤销记录适用上面的恢复规则。
 
 | mode | 处理方式 |
 | --- | --- |
@@ -342,7 +353,7 @@ items[].confidence：confirmed（关系已确定）、pending（需确认）、b
 
 发现证书过期或 TXT 验证超时时，列表的 `remote.ssl.retry_reason` 和纳管计划的 `validation_retry` 返回 `expired` 或 `validation_timed_out`。确认时以最新查询为准。符合条件的首次纳管会排队 `revalidate`，无需单独提交验证请求。阶段 `refresh_ssl` 按原配置刷新证书，`verify_ssl` 轮询最新验证要求。保留原有业务解析、入口、回源和外部 TXT。只有本轮新增的 TXT 会被清理。重复纳管相同域名复用现有记录，不重复排队。
 
-未修改纳管记录的定期 / 手动诊断为只读，外部 DNS 增删改会停止检查并提示核对。明确 PATCH 切换成功后 adopted=0，进入原变更及续期流程；共享原源站保持外部归属，改源站时创建独立的新回源。无配置变更的纳管记录不能执行“撤销原始接入”，可选择 forget；显式变更仍支持按次回滚。delete_records 仅按明确请求删除业务 DNS，原有 SaaS 主机名、外部回源、共享入口和原 TXT 不自动删除。
+未修改纳管记录的定期 / 手动诊断为只读，外部 DNS 增删改会停止检查并提示核对。明确 PATCH 切换成功后 adopted=0，进入原变更及续期流程；共享原源站保持外部归属，改源站时创建独立的新回源。首次纳管失败并完成清理后，可重新读取并确认纳管同一主机名。面板会核对云端 ID、账号、入口和回源，普通新建接口不能覆盖该归档。已成功纳管且无配置变更的记录不能执行“撤销原始接入”，可选择 forget；显式变更仍支持按次回滚。delete_records 仅按明确请求删除业务 DNS，原有 SaaS 主机名、外部回源、共享入口和原 TXT 不自动删除。
 
 Web 每次最多选择 20 条，逐条预览并仅确认通过项；每条确认独立幂等，部分失败可修正后重试。读取最多 1000 个已同步 Zone、每批 DNS 50000 / SaaS 10000 条、单 Zone JSON 8 MB；超过上限显示不完整，不将部分数据当作完整清单。当前泛域名、开启代理的业务 DNS、缺少回源 / 标准入口或授权范围外的必要记录只读显示为需处理。
 
