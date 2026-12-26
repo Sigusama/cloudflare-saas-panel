@@ -344,3 +344,22 @@ dialog::backdrop { background: #27314066; }
 .inventory-plan select { max-width: 100%; }
 .inventory-plan .inventory-chain { max-width: none; }
 #inventory-adopt-result { font-size: 13px; line-height: 1.8; }
+.account-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+.account-heading h2 { margin: 0; }
+#account-cleanup-dialog { width: min(680px, 94vw); }
+#account-cleanup-dialog .dialog-head { margin-bottom: 8px; }
+#account-cleanup-status { margin: 18px 0 10px; font-weight: 500; }
+#account-cleanup-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 14px; background: var(--bg); border-radius: var(--radius); }
+#account-cleanup-summary strong { display: block; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#account-cleanup-summary span, .cleanup-account small { color: var(--muted); font-size: 12px; }
+#account-cleanup-list { max-height: 36vh; overflow: auto; overscroll-behavior: contain; }
+.cleanup-account { padding: 13px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; font-size: 13px; }
+.cleanup-account small { display: block; margin-top: 4px; }
+.cleanup-account strong { font-weight: 600; }
+.cleanup-account .cleanup-skip { color: #98510b; }
+#account-cleanup-warning { margin: 14px 0 0; color: #984010; }
+@media (max-width: 520px) {
+    #account-cleanup-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #account-cleanup-dialog { padding: 16px; }
+    #account-cleanup-list { max-height: 28vh; }
+}

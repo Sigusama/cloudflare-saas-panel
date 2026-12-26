@@ -24,4 +24,29 @@ expectHttp($deleteResult['status']===200&&$cleared['zones']===1&&$cleared['dns_s
 expectHttp(!$database->one('SELECT * FROM zones WHERE id=?',[$otherZone])&&!$database->one('SELECT * FROM zone_dns_snapshots WHERE zone_ref=?',[$otherZone])&&$beforeOriginal===$database->one('SELECT * FROM zones WHERE id=?',[$zoneId]),'HTTP removal cleans only the selected account');
 expectHttp(requestHttp($removeAccountPath,'DELETE',[],$headers)['status']===404,'repeated HTTP deletion returns 404');
 expectHttp(requestHttp('/api/v1/zones?account_id='.$accountFixtureId,'GET',null,$zoneAccountReadAuth,false)['json']['data']['items']===[],'HTTP deleted account has no selectable domains');
+$history='/api/admin/accounts/cleanup/';
+$former=$database->insert("INSERT INTO accounts(name,active,token_encrypted,deleted_at) VALUES('Legacy HTTP',0,'',UTC_TIMESTAMP())");
+$formerZone=$database->insert("INSERT INTO zones(account_id,cf_id,name,status) VALUES(?,?,?,'active')",[$former,'http-zone-fixture','customer.test']);
+$database->run('INSERT INTO zone_dns_snapshots(zone_ref,records_json) VALUES(?,?)',[$formerZone,'[{"id":"hidden-snapshot"}]']);
+$auditStart=(int)$database->value('SELECT COUNT(*) FROM audit_logs');
+foreach(['preview','confirm'] as $action){
+    expectHttp(requestHttp($history.$action,'POST',[],$writeAuth,false)['status']===403,'API keys cannot run administrator cleanup '.$action);
+    expectHttp(requestHttp($history.$action,'POST',[])['status']===403,'historical cleanup requires CSRF for '.$action);
+}
+$direct=requestHttp($history.'confirm','POST',['confirm'=>true,'preview_token'=>str_repeat('0',48)],$headers);
+expectHttp($direct['status']===409&&$direct['json']['error']['code']==='cleanup_preview_expired','confirmation without a session preview is rejected');
+$preview=requestHttp($history.'preview','POST',[],$headers);
+$plan=$preview['json']['data'];
+expectHttp($preview['status']===200&&array_column($plan['items'],'id')===[$former]&&$plan['totals']['dns_records']===1&&!str_contains($preview['text'],'hidden-snapshot')&&!str_contains($preview['text'],'token_encrypted'),'administrator sees safe, scoped preview counts');
+expectHttp($auditStart===(int)$database->value('SELECT COUNT(*) FROM audit_logs')&&$database->value('SELECT zone_ref FROM zone_dns_snapshots WHERE zone_ref=?',[$formerZone]),'preview does not modify stored data or write audit events');
+$confirm=['confirm'=>true,'preview_token'=>$plan['preview_token']];
+expectHttp(requestHttp($history.'confirm','POST',$confirm+['account_ids'=>[$accountId]],$headers)['status']===422,'history endpoint refuses client-selected account IDs');
+$database->run('UPDATE zone_dns_snapshots SET records_json=? WHERE zone_ref=?',['[{"id":"changed-snapshot"}]',$formerZone]);
+expectHttp(requestHttp($history.'confirm','POST',$confirm,$headers)['status']===409&&$database->value('SELECT id FROM zones WHERE id=?',[$formerZone]),'changed history requires fresh confirmation');
+$confirm['preview_token']=requestHttp($history.'preview','POST',[],$headers)['json']['data']['preview_token'];
+$done=requestHttp($history.'confirm','POST',$confirm,$headers);
+expectHttp($done['status']===200&&$done['json']['data']['cleaned']&&!$database->value('SELECT id FROM zones WHERE id=?',[$formerZone])&&$beforeOriginal===$database->one('SELECT * FROM zones WHERE id=?',[$zoneId]),'historical cleanup keeps the current account even with an identical Cloudflare zone ID');
+expectHttp(requestHttp($history.'confirm','POST',$confirm,$headers)['status']===409,'cleanup cannot be replayed');
+expectHttp(requestHttp($history.'preview','POST',[],$headers)['json']['data']['preview_token']===null,'empty preview has no confirmation capability');
+expectHttp((int)$database->value('SELECT COUNT(*) FROM audit_logs')===$auditStart+1&&$database->value("SELECT event FROM audit_logs ORDER BY id DESC LIMIT 1")==='account.history_cleaned','confirmed history cleanup appends a single audit event');
 requestHttp('/api/admin/tokens/'.$zoneAccountToken['id'].'/revoke','POST',[],$headers);

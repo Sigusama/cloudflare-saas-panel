@@ -149,6 +149,14 @@ final class Kernel
                 $this->json(['items'=>$db->all('SELECT * FROM audit_logs'.$condition.' ORDER BY id DESC LIMIT '.$per.' OFFSET '.$offset,$params),'page'=>$page,'per_page'=>$per,'total'=>(int)$db->value('SELECT COUNT(*) FROM audit_logs'.$condition,$params)]);return;
             }
             if ($admin) {
+                if ($method==='POST' && $path==='/api/admin/accounts/cleanup/preview') {
+                    $this->json((new \Panel\Services\AccountCleanup($db))->previewHistory($actor,$_SESSION));
+                    return;
+                }
+                if ($method==='POST' && $path==='/api/admin/accounts/cleanup/confirm') {
+                    $this->json((new \Panel\Services\AccountCleanup($db))->confirmHistory($actor,$input,$_SESSION));
+                    return;
+                }
                 if($path==='/api/admin/panel-settings'){
                     $panelSettings=new \Panel\Services\PanelSettings($db);
                     if($method==='GET'){$this->json($panelSettings->read());return;}

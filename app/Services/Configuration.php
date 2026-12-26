@@ -95,13 +95,9 @@ final class Configuration
     public function references(string $resource,int $id):int
     {
         $this->table($resource);
-        $field=['accounts'=>'dns_account_id','profiles'=>'profile_id','entries'=>'entry_id','origins'=>'origin_id'][$resource];
+        if ($resource==='accounts') { return (new AccountCleanupPlan($this->db))->references($id); }
+        $field=['profiles'=>'profile_id','entries'=>'entry_id','origins'=>'origin_id'][$resource];
         $count=(int)$this->db->value('SELECT COUNT(*) FROM domains WHERE '.$field.'=? AND deleted_at IS NULL',[$id]);
-        if ($resource==='accounts') {
-            $count+=(int)$this->db->value('SELECT COUNT(*) FROM profiles WHERE account_id=? AND deleted_at IS NULL',[$id]);
-            $count+=(int)$this->db->value('SELECT COUNT(*) FROM entries e JOIN zones z ON z.id=e.zone_ref WHERE z.account_id=? AND e.deleted_at IS NULL',[$id]);
-            $count+=(int)$this->db->value("SELECT COUNT(*) FROM dns_operations o JOIN zones z ON z.id=o.zone_ref WHERE z.account_id=? AND o.status NOT IN ('completed','failed','needs_attention')",[$id]);
-        }
         if ($resource==='profiles') { $count+=(int)$this->db->value('SELECT COUNT(*) FROM origins WHERE profile_id=? AND deleted_at IS NULL',[$id]); }
         if (in_array($resource,['entries','origins'],true)) {
             $path=$resource==='entries'?'$.entry.id':'$.origin.id';

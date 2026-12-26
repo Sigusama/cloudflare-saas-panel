@@ -27,6 +27,8 @@ node tests/browser-init.js
 
 ### 数据库与 HTTP
 
+历史清理回归使用 `tests/account-history.php` 模拟旧版软删除、同名账号、混合读取批次、CNAME 间接依赖、历史外键和故障回滚。`tests/http-zone-accounts.php` 检查会话、CSRF、过期预览和重复确认。Chrome 回归覆盖中英文、窄屏、取消、确认及清理后再次预览。测试只能使用一次性站点和模拟数据。
+
 账号删除回归位于 `tests/account-cleanup.php`，由 `tests/run.php` 调用。两个数据库均使用模拟账号，测试期间一旦尝试创建 Cloudflare 客户端就会失败。HTTP 用例通过管理员接口删除独立的账号，检查公开 API Key 无权删除账号及其他账号的数据保持不变。
 
 `tests/run.php` 使用真实数据库和模拟 Cloudflare 客户端。用 `TEST_DB_DRIVER=sqlite php tests/run.php` 可直接运行 SQLite 集成测试。测试 MySQL 时先创建专用空数据库，名称须以 `_test` 结尾：

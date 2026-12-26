@@ -47,6 +47,15 @@ foreach ($zones as $id=>[$account,$name]) {
     $db->run('INSERT INTO profiles(id,name,account_id,zone_id,zone_name,cname_target,fallback_origin) VALUES(?,?,?,?,?,?,?)',
         [$id,'Profile '.$id,$account,'zone-'.$id,$name,$id===1?'':'connect.'.$name,'origin.'.$name]);
 }
+if (in_array($mode,['zones','multiple'],true)) {
+    $db->run("INSERT INTO accounts(id,name,active,token_encrypted,deleted_at)
+        VALUES(11,'Legacy <b>example</b>',0,'',UTC_TIMESTAMP()),(12,'Busy account',0,'',UTC_TIMESTAMP())");
+    $db->run("INSERT INTO zones(id,account_id,cf_id,name,status)
+        VALUES(11,11,'zone-1','first.test','active'),(12,12,'zone-busy','busy.test','active')");
+    $cache->store(11,[['id'=>'old-record','name'=>'old.first.test','type'=>'A','content'=>'1.1.1.1','proxied'=>false,'ttl'=>60]]);
+    $db->run("INSERT INTO dns_operations(zone_ref,record_id,hostname,action,actor,before_json,options_json)
+        VALUES(12,'pending','busy.test','update','test','[]','{}')");
+}
 if ($mode==='zones') {
     $db->run("INSERT INTO users(username,password_hash) SELECT 'other-admin',password_hash FROM users WHERE username='browser-test'");
     exit;

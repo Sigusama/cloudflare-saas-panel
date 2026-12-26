@@ -47,7 +47,12 @@
 <label id="account-key-label" hidden>Global API Key<input name="global_key" type="password" autocomplete="new-password" disabled></label>
 <p class="hint" id="account-token-help"><?= e(tr('Token 权限：Zone → Zone → Read、Zone → DNS → Edit；SaaS 账号另加 Zone → SSL and Certificates → Edit。资源仅包含 SaaS 与测试主域名。')) ?></p>
 <p class="hint" id="account-key-help" hidden><?= e(tr('填写 Cloudflare 个人资料 → API Tokens 中的 Global API Key 和账号邮箱。保存后自动读取主域名与已有 SaaS；密钥和邮箱加密保存，密钥不会回显。')) ?></p>
-<button class="primary"><?= e(tr('保存并同步 Zone')) ?></button></form><div class="card"><h2><?= e(tr('已添加账号')) ?></h2><div id="accounts-list"></div></div></div><details class="card"><summary><?= e(tr('SaaS 服务设置')) ?></summary><p class="hint"><?= e(tr('首次绑定负责证书和验证的 CF 站点，已有默认回源会自动读取。日常只在域名管理里填写回源地址、选择优选目标。')) ?></p><div class="actions"><button class="secondary" data-goto="profiles"><?= e(tr('配置 CF SaaS 服务')) ?></button><button class="secondary" data-goto="origins"><?= e(tr('维护历史回源预设')) ?></button></div></details></section>
+<button class="primary"><?= e(tr('保存并同步 Zone')) ?></button></form><div class="card">
+  <div class="account-heading">
+    <h2><?= e(tr('已添加账号')) ?></h2>
+    <button type="button" class="secondary small" id="preview-account-cleanup"><?= e(tr('清理历史残留')) ?></button>
+  </div>
+  <div id="accounts-list"></div></div></div><details class="card"><summary><?= e(tr('SaaS 服务设置')) ?></summary><p class="hint"><?= e(tr('首次绑定负责证书和验证的 CF 站点，已有默认回源会自动读取。日常只在域名管理里填写回源地址、选择优选目标。')) ?></p><div class="actions"><button class="secondary" data-goto="profiles"><?= e(tr('配置 CF SaaS 服务')) ?></button><button class="secondary" data-goto="origins"><?= e(tr('维护历史回源预设')) ?></button></div></details></section>
 <section id="page-profiles" class="page-section" hidden><div class="split"><form class="card" data-resource="profiles" novalidate>
 <h2><?= e(tr('添加 CF SaaS服务设置')) ?></h2><p class="hint"><?= e(tr('首次接入时设置一次，以后添加记录不用重复填写。')) ?></p>
 <label><?= e(tr('Cloudflare 账号')) ?><select name="account_id" class="account-select" id="profile-account" required></select></label>
@@ -86,6 +91,22 @@ GET  /api/v1/jobs/{id}
 GET  /api/v1/logs</pre><p class="hint"><?= e(tr('完整参数与示例见仓库 docs/API.md。')) ?></p></div></div></div></section>
 <section id="page-settings" class="page-section" hidden><div class="split"><?php require __DIR__.'/panel-settings.php'; ?><form class="card" id="defaults-form"><h2><?= e(tr('新任务默认配置')) ?></h2><label><?= e(tr('CF SaaS服务设置')) ?><select name="profile_id" id="default-profile"></select></label><label><?= e(tr('DNS 账号')) ?><select name="dns_account_id" id="default-account"></select></label><label><?= e(tr('优选目标')) ?><select name="entry_id" id="default-entry"></select></label><label><?= e(tr('回源预设')) ?><select name="origin_id" id="default-origin"></select></label><label><?= e(tr('默认检查路径')) ?><input name="check_path" value="/" placeholder="/health"></label><label><?= e(tr('预期状态码')) ?><input name="check_statuses" placeholder="200,204"></label><label><?= e(tr('响应关键字（可选）')) ?><input name="check_keyword" maxlength="512"></label><p class="hint"><?= e(tr('默认值用于新任务，已有域名保持当前生效配置。')) ?></p><button class="primary"><?= e(tr('保存默认配置')) ?></button></form><form class="card" data-endpoint="/api/admin/password"><h2><?= e(tr('修改管理员密码')) ?></h2><label><?= e(tr('当前密码')) ?><input type="password" name="current_password" required autocomplete="current-password"></label><label><?= e(tr('新密码')) ?><input type="password" name="password" required minlength="12" maxlength="72" autocomplete="new-password"></label><button class="primary"><?= e(tr('保存新密码')) ?></button></form></div></section>
 </main><footer><?= e(tr('Cloudflare SaaS自动接入面板 · v')) ?><?= e(\Panel\Core\Version::current()) ?> <a href="https://github.com/Sigusama/cloudflare-saas-panel/tree/v<?= e(rawurlencode(\Panel\Core\Version::current())) ?>"><?= e(tr('源码')) ?> · AGPLv3</a><span><?= e(tr('所有检测以实际执行结果为准')) ?></span></footer></div>
+<dialog id="account-cleanup-dialog" aria-labelledby="account-cleanup-title" aria-describedby="account-cleanup-note">
+  <div class="dialog-head">
+    <h2 id="account-cleanup-title"><?= e(tr('清理历史残留')) ?></h2>
+    <button type="button" class="text-button" data-close="account-cleanup-dialog" aria-label="<?= e(tr('关闭')) ?>">×</button>
+  </div>
+  <p class="hint" id="account-cleanup-note"><?= e(tr('只清理已删除账号的本地数据。保留正常账号、停用账号和审计日志，不修改 Cloudflare 解析。')) ?></p>
+  <div id="account-cleanup-status" role="status"></div>
+  <div id="account-cleanup-summary" hidden></div>
+  <div id="account-cleanup-list"></div>
+  <p class="hint" id="account-cleanup-warning" hidden><?= e(tr('清理后无法恢复，失败任务也将无法重试。预览 5 分钟内有效。')) ?></p>
+  <div class="dialog-actions">
+    <button type="button" class="secondary" data-close="account-cleanup-dialog" id="cancel-account-cleanup" autofocus><?= e(tr('取消')) ?></button>
+    <button type="button" class="secondary" id="retry-account-cleanup" hidden><?= e(tr('重新预览')) ?></button>
+    <button type="button" class="secondary danger-button" id="confirm-account-cleanup" hidden disabled><?= e(tr('确认清理')) ?></button>
+  </div>
+</dialog>
 <dialog id="inventory-adopt-dialog" class="wide-dialog">
   <div class="dialog-head"><h2><?= e(tr('核对并纳入管理')) ?></h2><button class="text-button" data-close="inventory-adopt-dialog" aria-label="<?= e(tr('关闭')) ?>">×</button></div>
   <p class="hint"><?= e(tr('预览不会改动 Cloudflare。确认纳管时，证书已过期或 TXT 验证超时的域名将自动重试验证，按需添加临时 TXT。原有主机名、解析和回源保持不变。')) ?></p>

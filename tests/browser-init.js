@@ -144,7 +144,7 @@ async function checkPanel(browser, mode, locale, width, url, password) {
     await page.route('**/*', route => {
         const request = route.request(), target = new URL(request.url());
         if (target.origin === url && (request.method()==='GET' ||
-            (request.method()==='POST' && ['/login','/logout'].includes(target.pathname)))) return route.continue();
+            (request.method()==='POST' && ['/login','/logout','/api/admin/accounts/cleanup/preview'].includes(target.pathname)))) return route.continue();
         errors.push('Unexpected request '+request.method()+' '+target.pathname);
         return route.abort();
     });
@@ -277,6 +277,15 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             await go('entries');
             await visible('#entries-list .list-item');
             await go('accounts');
+            await click('#preview-account-cleanup');
+            await visible('#confirm-account-cleanup:enabled');
+            assert.match(await one('#account-cleanup-note').textContent(),locale==='en'?/audit logs/:/审计日志/);
+            assert.match(await one('#account-cleanup-list').textContent(),/Legacy <b>example<\/b>/);
+            assert.equal(await one('#account-cleanup-list b').count(),0);
+            assert.match(await one('.cleanup-skip').textContent(),locale==='en'?/Skipped/:/已跳过/);
+            assert.equal(await one('#account-cleanup-dialog').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+            await click('#cancel-account-cleanup');
+            assert.equal(await one('#account-cleanup-dialog').isVisible(),false);
             await click('#page-accounts details summary');
             await click('#page-accounts [data-goto="origins"]');
             await visible('#origins-list .list-item');
@@ -308,12 +317,18 @@ async function checkAccountMemory(dir,url,password) {
     const errors=[];
     const accountPath='/api/admin/accounts/2';
     let allowDelete=false;
+    let allowCleanup=false;
     const launch=async()=>{
         const context=await chromium.launchPersistentContext(profile,{...launchOptions,serviceWorkers:'block'});
         await context.route('**/*',route=>{
             const req=route.request(),target=new URL(req.url());
             if(target.origin===url){
                 if(req.method()==='GET'||(req.method()==='POST'&&['/login','/logout'].includes(target.pathname)))return route.continue();
+                if(req.method()==='POST'&&target.pathname==='/api/admin/accounts/cleanup/preview')return route.continue();
+                if(allowCleanup&&req.method()==='POST'&&target.pathname==='/api/admin/accounts/cleanup/confirm'){
+                    allowCleanup=false;
+                    return route.continue();
+                }
                 if(allowDelete&&req.method()==='DELETE'&&target.pathname===accountPath){
                     allowDelete=false;
                     return route.continue();
@@ -378,6 +393,31 @@ async function checkAccountMemory(dir,url,password) {
         await expectFilter('1',first);
         await select('2');
         await page.locator('[data-page="accounts"]').click();
+        const preview=page.locator('#preview-account-cleanup');
+        const confirm=page.locator('#confirm-account-cleanup');
+        const cancel=page.locator('#cancel-account-cleanup');
+        await preview.click();
+        await confirm.waitFor({state:'visible'});
+        assert.equal(await page.locator('#account-cleanup-list .cleanup-account').count(),2);
+        await cancel.click();
+        await preview.click();
+        await confirm.waitFor({state:'visible'});
+        allowCleanup=true;
+        const cleaned=page.waitForResponse(url+'/api/admin/accounts/cleanup/confirm');
+        await confirm.click();
+        assert.equal((await (await cleaned).json()).data.totals.dns_records,1);
+        await confirm.waitFor({state:'hidden'});
+        assert.match(await page.locator('#account-cleanup-status').textContent(),/审计日志|audit log/i);
+        await cancel.click();
+        await preview.click();
+        await page.locator('#account-cleanup-list .cleanup-skip').waitFor();
+        assert.equal(await confirm.isVisible(),false);
+        assert.equal(await page.locator('#account-cleanup-list .cleanup-account').count(),1);
+        await cancel.click();
+        await page.locator('[data-page="domains"]').click();
+        await expectFilter('2',second);
+        await page.locator('[data-page="accounts"]').click();
+        console.log('PASS browser account history preview, cancellation, confirmation, protected account and empty result');
         const remove=page.locator('[data-config-delete="accounts"][data-config-id="2"]');
         await page.locator('[data-config-edit="accounts"][data-config-id="2"]').click();
         const editor=page.locator('form[data-resource="accounts"] [name="name"]');

@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.31`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.32`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -49,6 +49,17 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 `/api/v1/config` 的账号仅增加 `auth_type` 元数据，不返回邮箱和密钥；导出格式和公开 API Key 的 Bearer 认证保持不变。账号 API Token 与面板公开 API Key 是不同凭据。
 
 界面和接口错误提示支持简体中文 / English。通过 `Accept-Language: en` 请求英文；已保存的 `panel_locale` Cookie 优先。响应 `Content-Language` 标识本次语言。HTTP 状态、error.code、字段名与枚举值保持稳定，持久化日志及原始诊断仍保留来源文本。
+
+## 预览和清理已删除账号的历史数据
+
+以下两个接口仅供管理员 Web 会话使用。两步均要求 `X-CSRF-Token`，公开 API Key 返回 403。服务端确定待清理范围，不接受客户端指定待删除的账号或 Zone。
+
+1. 调用 `POST /api/admin/accounts/cleanup/preview`，提交 `{}`。预览只查询本地数据库。响应 `data.items` 包含可清理账号的编号、显示名称、原删除时间、各类数量和 `keep_placeholder`。归档外键需要保留匿名编号时该值为 true。`data.skipped` 列出跳过的账号及原因，`active` 表示状态异常，`in_use` 表示仍有引用或任务，`ambiguous` 表示归属不明确。
+2. 核对 `data.totals` 和账号列表。若 `data.preview_token` 为 null，表示没有可清理项。否则，在同一会话中于 5 分钟内调用 `POST /api/admin/accounts/cleanup/confirm`，提交 `{"preview_token":"<上一步返回值>","confirm":true}`。成功返回 `data.cleaned=true`、`totals` 和 `skipped`。每个清理成功的账号都会追加一条 `account.history_cleaned` 审计事件。
+
+汇总包括 `accounts`、`placeholders`、`zones`、`dns_snapshots`、`dns_records`、`dns_operations`、`inventory_zones`、`inventory_items` 和 `cached_responses`。多个账号共享的批次响应只统计一次。预览不返回凭据、DNS 内容或旧请求体。
+
+新预览会使上一次预览失效。缺少明确确认或提交额外参数返回 422。令牌无效或重复使用返回 409 `cleanup_preview_expired`，目标变化返回 409 `cleanup_preview_changed`，后台或扫描锁冲突返回 409 `operation_busy`。请重新预览，勿自动确认。
 
 ## 添加 Cloudflare 主域名
 

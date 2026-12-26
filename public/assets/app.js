@@ -350,6 +350,96 @@ if (document.body.hasAttribute('data-panel')) {
         $('button.primary',form).textContent=form.dataset.editId?L('保存修改'):(global?L('保存并连接账号'):L('保存并同步 Zone'));
     }
     $('#account-auth-type').addEventListener('change',()=>{const form=$('form[data-resource="accounts"]');$('[name="token"]',form).value='';$('[name="global_key"]',form).value='';accountAuthFields();});
+    function clearInventoryView(){
+        inventoryRevision++;inventoryItemsSeq++;inventorySelection.clear();adoptionContext=null;
+        inventoryItems=[];inventoryTotal=0;inventoryPage=1;inventorySearch='';
+        $('#inventory-search').reset();renderInventoryState({run:null});renderInventoryItems();
+    }
+    const cleanupDialog=$('#account-cleanup-dialog');
+    const cleanupStatus=$('#account-cleanup-status'),cleanupSummary=$('#account-cleanup-summary');
+    const cleanupList=$('#account-cleanup-list'),cleanupConfirm=$('#confirm-account-cleanup');
+    const cleanupRetry=$('#retry-account-cleanup'),cleanupCancel=$('#cancel-account-cleanup'),cleanupWarning=$('#account-cleanup-warning');
+    let cleanupToken=null,cleanupSaving=false,cleanupRevision=0;
+    function resetCleanupPreview(message){
+        cleanupToken=null;
+        cleanupStatus.textContent=message;
+        cleanupSummary.hidden=true;
+        cleanupWarning.hidden=true;
+        cleanupConfirm.hidden=true;
+        cleanupConfirm.disabled=true;
+        cleanupList.replaceChildren();
+    }
+    function renderCleanup(plan,done=false){
+        const t=plan.totals,canClean=!done&&Boolean(plan.preview_token)&&t.accounts>0;
+        cleanupStatus.textContent=done?L('清理完成，操作已记入审计日志。')
+            :canClean?L('请核对以下清理范围'):L('没有可清理的历史残留。');
+        cleanupSummary.replaceChildren();
+        cleanupSummary.hidden=!t.accounts;
+        for(const [label,value] of [[L('已删除账号'),t.accounts],[L('主域名'),t.zones],[L('DNS 记录'),t.dns_records],
+            [L('已结束的 DNS 任务'),t.dns_operations],[L('SaaS 读取条目'),t.inventory_items],[L('请求缓存'),t.cached_responses]]){
+            const stat=document.createElement('div'),number=document.createElement('strong'),name=document.createElement('span');
+            number.textContent=value;name.textContent=label;stat.append(number,name);cleanupSummary.append(stat);
+        }
+        cleanupList.replaceChildren();
+        const reasons={active:L('账号状态异常'),in_use:L('仍被配置、域名或未结束的任务引用'),ambiguous:L('数据归属不明确')};
+        for(const item of [...(plan.items??[]),...plan.skipped]){
+            const row=document.createElement('div'),title=document.createElement('strong'),info=document.createElement('small');
+            row.className='cleanup-account';
+            title.textContent=item.name+' · #'+item.id;
+            row.append(title,info);
+            if(item.reason){
+                info.className='cleanup-skip';
+                info.textContent=L.tpl`已跳过 · ${reasons[item.reason]}`;
+            }else{
+                info.textContent=L.tpl`${item.zones} 个主域名 · ${item.dns_snapshots} 份快照 · ${item.dns_records} 条 DNS · ${item.dns_operations} 个任务 · ${item.inventory_items} 条 SaaS`;
+                const detail=document.createElement('small');
+                detail.textContent=L.tpl`删除时间 ${item.deleted_at} UTC`+(item.keep_placeholder?L(' · 归档记录仍需保留匿名账号编号'):'');
+                row.append(detail);
+            }
+            cleanupList.append(row);
+        }
+        cleanupCancel.textContent=canClean?L('取消'):L('关闭');
+        cleanupToken=canClean?plan.preview_token:null;
+        cleanupConfirm.hidden=cleanupConfirm.disabled=!canClean;
+        cleanupWarning.hidden=!canClean;
+    }
+    function cleanupError(error){
+        resetCleanupPreview(error.message);
+        cleanupRetry.hidden=false;cleanupCancel.textContent=L('关闭');
+    }
+    async function previewCleanup(){
+        if(inventoryBusy||adoptionBusy){toast(L('请等待当前读取或纳管结束后再预览。'),true);return;}
+        const revision=++cleanupRevision;
+        resetCleanupPreview(L('正在检查已删除账号的本地数据…'));
+        cleanupRetry.hidden=true;
+        cleanupCancel.textContent=L('取消');
+        if(!cleanupDialog.open)cleanupDialog.showModal();
+        try{
+            const plan=await api('/api/admin/accounts/cleanup/preview','POST',{});
+            if(cleanupDialog.open&&revision===cleanupRevision)renderCleanup(plan);
+        }catch(error){if(cleanupDialog.open&&revision===cleanupRevision)cleanupError(error);}
+    }
+    $('#preview-account-cleanup').addEventListener('click',previewCleanup);
+    cleanupRetry.addEventListener('click',previewCleanup);
+    cleanupDialog.addEventListener('close',()=>{cleanupToken=null;cleanupRevision++;cleanupList.replaceChildren();});
+    cleanupDialog.addEventListener('cancel',event=>{if(cleanupSaving)event.preventDefault();});
+    cleanupConfirm.addEventListener('click',async()=>{
+        if(!cleanupToken||cleanupSaving)return;
+        const token=cleanupToken;
+        cleanupToken=null;cleanupSaving=true;cleanupConfirm.disabled=true;
+        for(const button of $$('[data-close]',cleanupDialog))button.disabled=true;
+        cleanupStatus.textContent=L('正在清理本地数据…');
+        try{
+            const result=await api('/api/admin/accounts/cleanup/confirm','POST',{preview_token:token,confirm:true});
+            renderCleanup(result,true);
+            clearInventoryView();
+        }catch(error){cleanupError(error);}
+        finally{
+            cleanupSaving=false;
+            for(const button of $$('[data-close]',cleanupDialog))button.disabled=false;
+            cleanupCancel.focus();
+        }
+    });
     function resetEditor(form) {
         const resource=form.dataset.resource; delete form.dataset.editId; form.reset();
         $('h2',form).textContent={accounts:L('添加 Cloudflare 账号'),profiles:L('添加 CF SaaS服务设置'),entries:L('添加优选目标'),origins:L('添加回源预设')}[resource];
@@ -1079,9 +1169,7 @@ if (document.body.hasAttribute('data-panel')) {
             if(account){
                 const form=$('form[data-resource="accounts"]');
                 if(form.dataset.editId===String(row.id))resetEditor(form);
-                inventoryRevision++;inventoryItemsSeq++;inventorySelection.clear();adoptionContext=null;
-                inventoryItems=[];inventoryTotal=0;inventoryPage=1;inventorySearch='';
-                $('#inventory-search').reset();renderInventoryState({run:null});renderInventoryItems();
+                clearInventoryView();
                 domainLoad++;loadingDomains=false;
                 for(const zone of config.zones.filter(z=>Number(z.account_id)===Number(row.id))){
                     dnsSyncTimes.delete(Number(zone.id));
