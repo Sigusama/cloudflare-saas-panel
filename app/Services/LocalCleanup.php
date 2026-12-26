@@ -44,8 +44,8 @@ final class LocalCleanup
     private function resources():void
     {
         $unused=new UnusedResources($this->db);
-        foreach($unused->origins() as $row){
-            $this->add('origins',(int)$row['id'],$row['hostname'],$row);
+        foreach($unused->origins(null,$this->lock!=='') as $row){
+            $this->add('origins',(int)$row['id'],$row['hostname'],$row,1,$row['withdrawals']);
         }
         foreach($this->db->all("SELECT e.* FROM entries e LEFT JOIN zones z ON z.id=e.zone_ref LEFT JOIN accounts a ON a.id=z.account_id
             WHERE e.deleted_at IS NOT NULL AND e.hostname IS NOT NULL AND (e.zone_ref IS NULL OR (a.active=1 AND a.deleted_at IS NULL)) ORDER BY e.id".$this->lock) as $entry){
@@ -142,9 +142,19 @@ final class LocalCleanup
             $this->add('runs',$id,$row['updated_at'].' UTC',$row);
             $runs[$id]=true;
         }
+        // Keep raw deletion receipts until the associated automatic origin has
+        // been archived. Pruning history first must not strand a legacy name.
         $eligible=[];
         foreach($this->db->run("SELECT o.*,z.name AS zone_name FROM dns_operations o JOIN zones z ON o.zone_ref=z.id JOIN accounts a ON z.account_id=a.id
-            WHERE o.status='completed' AND o.updated_at<? AND o.before_json<>'[]' AND a.active=1 AND a.deleted_at IS NULL ORDER BY o.id".$this->lock,[$cutoff]) as $op){
+            WHERE o.status='completed' AND o.updated_at<? AND o.before_json<>'[]' AND a.active=1 AND a.deleted_at IS NULL
+            AND NOT EXISTS (
+                SELECT 1 FROM domains d JOIN origins r ON r.id=d.origin_id
+                WHERE o.action='delete' AND o.domain_id IS NULL AND o.write_planned=1
+                AND d.dns_account_id=z.account_id AND d.dns_zone_id=z.cf_id AND d.hostname=o.hostname
+                AND d.deleted_at<=o.created_at AND d.status='unmanaged' AND d.cf_hostname_id IS NULL AND d.adopted=0
+                AND r.active=1 AND r.deleted_at IS NULL AND r.external_dns_json IS NULL
+                AND (r.source_ip IS NOT NULL OR r.source_hostname IS NOT NULL)
+            ) ORDER BY o.id".$this->lock,[$cutoff]) as $op){
             $id=(int)$op['id'];$eligible[$id]=true;
             $this->add('operations',$id,$op['zone_name'].' · '.$op['updated_at'].' UTC',$op);
         }
@@ -169,7 +179,7 @@ final class LocalCleanup
         $unused=new UnusedResources($this->db);
         foreach($this->actions as [$kind,$id,$args]){
             switch($kind){
-                case 'origins':$unused->archiveOrigin($id);break;
+                case 'origins':$unused->archiveOrigin($id,$args);break;
                 case 'entries':$unused->releaseEntry($id);break;
                 case 'dns_records':
                     $rows=json_decode($this->db->value('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=? FOR UPDATE',[$id]),true,512,JSON_THROW_ON_ERROR);

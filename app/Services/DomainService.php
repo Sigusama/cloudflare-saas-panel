@@ -33,8 +33,9 @@ final class DomainService
     public static function canRebuild(Database $db,array $row):bool
     {
         if((!$row['deleted_at']&&$row['status']!=='rolled_back')||$row['cf_hostname_id']||$row['adopted']){return false;}
-        $last=$db->one('SELECT kind,status FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1',[$row['id']]);
-        return $last&&$last['status']==='completed'&&in_array($last['kind'],['remove','rollback'],true)
+        $last=$db->one('SELECT id,kind,status,context_json FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1',[$row['id']]);
+        return $last&&(($last['status']==='completed'&&in_array($last['kind'],['remove','rollback'],true))
+            ||DirectWithdrawal::confirmed($row,$last))
             &&!$db->value("SELECT id FROM managed_sources WHERE domain_id=? AND state<>'deleted'",[$row['id']])
             &&!$db->value("SELECT id FROM dns_changes WHERE domain_id=? AND state='planned'",[$row['id']]);
     }
@@ -416,6 +417,7 @@ final class DomainService
                 }
             }
             if ($mode==='forget') {
+                if($last){(new DirectWithdrawal($this->db))->rememberForget($last);}
                 $this->db->run("UPDATE jobs SET status='cancelled' WHERE domain_id=? AND status NOT IN ('completed','cancelled')",[$id]);
                 $this->db->run("UPDATE domain_changes SET status='abandoned',last_error='已移除面板管理，云端变更保留' WHERE domain_id=? AND status IN ('queued','applying','failed','restoring','rollback_failed')",[$id]);
                 $this->db->run("UPDATE domains SET deleted_at=UTC_TIMESTAMP(),status='unmanaged',next_check_at=NULL WHERE id=?",[$id]);

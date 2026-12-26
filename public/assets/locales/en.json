@@ -1165,7 +1165,7 @@
   "不可用主域名": "Unavailable zones",
   "旧扫描批次": "Old scans",
   "已完成任务详情": "Completed task details",
-  "仅归档已安全移除的自动回源、释放未部署的前缀并移除与删除凭据完全匹配的缓存。": "Archive safely withdrawn origins, free unused prefixes and remove only cached records that match confirmed deletions.",
+  "释放已删除且从未部署的入口前缀，归档有删除凭据的闲置自动回源，并清除匹配的旧 DNS 缓存。仅移除管理会保留回源。": "Release deleted entry names that were never deployed, archive unused automatic origins with confirmed withdrawals, and clear matching stale DNS records. Removing a domain from management alone keeps its origin.",
   "只隐藏无引用的不可用主域名并移除其 DNS 快照。恢复授权后可重新同步。": "Hide unreferenced unavailable zones and remove their DNS snapshots. Synchronize again when access returns.",
   "保留各主域名最新扫描、失败任务和防重复执行凭据。只移除过期详情。": "Keep the latest scan for each zone, failed tasks and protection against duplicate execution. Only expired details will be removed.",
   "清理后无法恢复。预览 5 分钟内有效。": "Cleanup is permanent. This preview expires in 5 minutes.",

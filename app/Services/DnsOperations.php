@@ -99,7 +99,7 @@ final class DnsOperations
             }
             if($op['action']==='preferred'){return $this->preferred($op,$zone,$options,$before);}
             $dns=$this->cloud->dns((int)$zone['account_id']);$current=$dns->get($zone['cf_id'],$op['record_id']);
-            if($op['write_planned']&&($after===null&&$current===null||$after!==null&&$current!==null&&$this->matchesIntent($current,$before[0],$options['changes']))){$this->complete($op,$current);return true;}
+            if($op['write_planned']&&($after===null&&$current===null||$after!==null&&$current!==null&&$this->matchesIntent($current,$before[0],$options['changes']))){$this->complete($op,$current,$zone);return true;}
             if(!$current){throw new AppException('执行前原记录已被删除，停止覆盖',409,'dns_external_change');}
             ObservedDns::assertSame($before,[$current],$op['hostname']);
             if(!empty($current['locked'])||!empty($current['meta']['managed_by_apps'])||!empty($current['meta']['managed_by_argo_tunnel'])){
@@ -112,7 +112,7 @@ final class DnsOperations
                 $result=$dns->get($zone['cf_id'],$op['record_id']);
                 if(!$result||!$this->matchesChanges($result,$options['changes'])){throw new AppException('DNS 修改尚未读回确认，稍后重新核对',503);}
             }
-            $this->complete($op,$result);return true;
+            $this->complete($op,$result,$zone);return true;
         }catch(\Throwable $e){
             if($this->db->isBusy($e)){throw $e;}
             $attempt=(int)$op['attempts']+1;$retry=$e instanceof AppException&&$e->status>=500&&$attempt<=JobPolicy::MAX_RETRIES;
@@ -135,14 +135,52 @@ final class DnsOperations
         foreach([&$expected,&$record] as &$row){if(array_key_exists('comment',$row)&&$row['comment']===''){$row['comment']=null;}}unset($row);
         return ObservedDns::fingerprint([$record])===ObservedDns::fingerprint([$expected]);
     }
-    private function complete(array $op,?array $record):void
+    private function complete(array $op,?array $record,array $zone):void
     {
-        $this->db->transaction(function()use($op,$record):void{
+        $archived=null;$fresh=null;
+        if($op['action']==='delete'&&$record===null
+            &&in_array(json_decode($op['before_json'],true)[0]['type']??null,['A','AAAA','CNAME'],true)){
+            $archived=$this->db->value("SELECT id FROM domains WHERE dns_account_id=? AND dns_zone_id=? AND hostname=?
+                AND deleted_at IS NOT NULL AND status='unmanaged' AND adopted=0 AND cf_hostname_id IS NULL",
+                [$zone['account_id'],$zone['cf_id'],$op['hostname']]);
+            if($archived){
+                // A 404 on the deleted ID says nothing about its siblings or a replacement.
+                try{
+                    $fresh=ObservedDns::records($this->currentSet($zone,$op['hostname']));
+                    foreach($fresh as $row){
+                        if($row['name']!==$op['hostname']){$fresh=null;break;}
+                    }
+                }catch(\Throwable){$fresh=null;}
+            }
+        }
+        $this->db->transaction(function()use($op,$record,$archived,$fresh):void{
             $cache=$this->db->one('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=? FOR UPDATE',[$op['zone_ref']]);
-            if($cache){$rows=array_values(array_filter(json_decode($cache['records_json'],true),fn($r)=>$r['id']!==$op['record_id']));if($record){$rows[]=$record;}(new ZoneDns($this->db))->store((int)$op['zone_ref'],$rows);}
+            if($cache){
+                $rows=array_values(array_filter(json_decode($cache['records_json'],true),fn($r)=>$r['id']!==$op['record_id']
+                    &&($fresh===null||$r['name']!==$op['hostname'])));
+                if($record){$rows[]=$record;}
+                $stale=$archived&&$fresh===null;
+                try{(new ZoneDns($this->db))->store((int)$op['zone_ref'],array_merge($rows,$fresh??[]));}
+                catch(AppException $e){
+                    if(!$archived){throw $e;}
+                    $stale=true;
+                }
+                if($stale){
+                    $this->db->run("INSERT INTO settings(name,value) VALUES(?,'1') ON DUPLICATE KEY UPDATE value='1'",['dns_stale_'.$op['zone_ref']]);
+                    (new Audit($this->db))->write('worker','dns.refresh_pending','DNS 快照需要重新同步，主域名 #'.$op['zone_ref'],(int)$archived);
+                }
+            }
             $this->db->run("UPDATE dns_operations SET status='completed',last_error=NULL WHERE id=?",[$op['id']]);
             (new Audit($this->db))->write('worker','dns.completed','原 DNS '.$op['action'].' 已读回确认：'.$op['hostname'].'，任务 #'.$op['id']);
         });
+        // A housekeeping failure must never retry a confirmed provider deletion.
+        if($archived&&$fresh!==null){
+            try{
+                $this->db->transaction(fn()=>(new UnusedResources($this->db))->afterWithdrawal((int)$archived));
+            }catch(\Throwable $error){
+                error_log('Post-delete origin archival failed for DNS operation #'.$op['id'].' '.get_class($error));
+            }
+        }
     }
     private function preferred(array $op,array $zone,array $options,array $before):bool
     {

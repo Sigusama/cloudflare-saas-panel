@@ -364,7 +364,7 @@ if (document.body.hasAttribute('data-panel')) {
     const cleanupNames={origins:L('闲置自动回源'),entries:L('未部署入口前缀'),zones:L('不可用主域名'),dns_records:L('DNS 记录'),
         runs:L('旧扫描批次'),operations:L('已完成任务详情'),responses:L('请求缓存')};
     const cleanupNotes={accounts:L('只清理已删除账号的本地数据。保留正常账号、停用账号和审计日志，不修改 Cloudflare 解析。'),
-        resources:L('仅归档已安全移除的自动回源、释放未部署的前缀并移除与删除凭据完全匹配的缓存。'),
+        resources:L('释放已删除且从未部署的入口前缀，归档有删除凭据的闲置自动回源，并清除匹配的旧 DNS 缓存。仅移除管理会保留回源。'),
         zones:L('只隐藏无引用的不可用主域名并移除其 DNS 快照。恢复授权后可重新同步。'),
         history:L('保留各主域名最新扫描、失败任务和防重复执行凭据。只移除过期详情。')};
     function resetCleanupPreview(message){
