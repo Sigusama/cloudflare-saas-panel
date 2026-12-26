@@ -15,12 +15,12 @@ final class ZoneRecords
         return ['items'=>$this->db->all("SELECT z.*,a.name AS account_name,a.active AS account_active,
             COALESCE((SELECT JSON_LENGTH(s.records_json) FROM zone_dns_snapshots s WHERE s.zone_ref=z.id),(SELECT COUNT(*) FROM domains d WHERE d.dns_account_id=z.account_id AND d.dns_zone_id=z.cf_id AND d.deleted_at IS NULL)) AS record_count,
             (SELECT COUNT(*) FROM domains d WHERE d.dns_account_id=z.account_id AND d.dns_zone_id=z.cf_id AND d.deleted_at IS NULL) AS managed_count
-            FROM zones z JOIN accounts a ON a.id=z.account_id WHERE a.deleted_at IS NULL".($accountId===null?'':' AND a.id=?')." ORDER BY z.name,a.id",$accountId===null?[]:[$accountId])];
+            FROM zones z JOIN accounts a ON a.id=z.account_id WHERE a.deleted_at IS NULL AND z.status<>'archived'".($accountId===null?'':' AND a.id=?')." ORDER BY z.name,a.id",$accountId===null?[]:[$accountId])];
     }
 
     public function zone(int $id,bool $write=false): array
     {
-        $zone=$this->db->one('SELECT z.*,a.active AS account_active FROM zones z JOIN accounts a ON a.id=z.account_id WHERE z.id=? AND a.deleted_at IS NULL',[$id]);
+        $zone=$this->db->one("SELECT z.*,a.active AS account_active FROM zones z JOIN accounts a ON a.id=z.account_id WHERE z.id=? AND a.deleted_at IS NULL AND z.status<>'archived'",[$id]);
         if (!$zone) { throw new AppException('主域名不存在，请先同步账号 Zone',404); }
         if ($write&&($zone['status']!=='active'||!$zone['account_active'])) { throw new AppException('该主域名或 DNS 账号尚未启用'); }
         return $zone;

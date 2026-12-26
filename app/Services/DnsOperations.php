@@ -33,6 +33,7 @@ final class DnsOperations
                 $plan=(new DnsPreference($this->db,$this->cloud))->plan($zone,$before,$beforeSet,$input);$options=$plan['options'];$after=$plan['after'];$message=$plan['message'];
             }else{$options['changes']=['proxied'=>$mode==='proxied'];if($mode==='proxied'){$options['changes']['ttl']=1;}$after=[array_replace($before,$options['changes'])];}
         }else{throw new AppException('不支持的原 DNS 操作');}
+        (new DnsProtection($this->db))->mutation($zone,$before,$after);
         $references=$this->references($zone,$before['name']);$unchanged=$after!==null&&ObservedDns::fingerprint($beforeSet)===ObservedDns::fingerprint($after);
         // Preferred mode can still need SaaS adoption even when the DNS targets match.
         if($action==='preferred'){$unchanged=false;}
@@ -73,6 +74,10 @@ final class DnsOperations
     {
         $row=$this->detail($id);if(!in_array($row['status'],['failed','needs_attention'],true)){throw new AppException('只有失败或待处理的 DNS 任务可以重试',409);}
         $options=JobPolicy::manualRetry($row['options']??[]);
+        if(!$row['domain_id']){
+            $zone=(new ZoneRecords($this->db))->zone((int)$row['zone_ref'],true);
+            (new DnsProtection($this->db))->mutation($zone,$options['selected_record']??$row['before'][0],$row['after']);
+        }
         if($row['domain_id']&&$row['job_id']){
             $latest=$this->db->value('SELECT id FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1',[$row['domain_id']]);
             if((int)$latest!==(int)$row['job_id']){throw new AppException('关联任务已变化，请在域名详情中核对',409);}
@@ -89,11 +94,17 @@ final class DnsOperations
         $lock='cf_panel_dns_'.$op['zone_ref'];if(!$this->db->acquireLock($lock)){return false;}
         try{
             $zone=(new ZoneRecords($this->db))->zone((int)$op['zone_ref'],true);$options=json_decode($op['options_json'],true);$before=json_decode($op['before_json'],true);$after=$op['after_json']===null?null:json_decode($op['after_json'],true);
+            if(!$op['domain_id']){
+                (new DnsProtection($this->db))->mutation($zone,$options['selected_record']??$before[0],$after);
+            }
             if($op['action']==='preferred'){return $this->preferred($op,$zone,$options,$before);}
             $dns=$this->cloud->dns((int)$zone['account_id']);$current=$dns->get($zone['cf_id'],$op['record_id']);
             if($op['write_planned']&&($after===null&&$current===null||$after!==null&&$current!==null&&$this->matchesIntent($current,$before[0],$options['changes']))){$this->complete($op,$current);return true;}
             if(!$current){throw new AppException('执行前原记录已被删除，停止覆盖',409,'dns_external_change');}
             ObservedDns::assertSame($before,[$current],$op['hostname']);
+            if(!empty($current['locked'])||!empty($current['meta']['managed_by_apps'])||!empty($current['meta']['managed_by_argo_tunnel'])){
+                throw new AppException('该记录由 Cloudflare 其他服务管理，不能直接修改',409);
+            }
             $this->db->run('UPDATE dns_operations SET write_planned=1 WHERE id=?',[$op['id']]);
             if($after===null){$dns->delete($zone['cf_id'],$op['record_id']);$result=$dns->get($zone['cf_id'],$op['record_id']);if($result!==null){throw new AppException('DNS 删除尚未确认，等待重新核对',503);}}
             else{

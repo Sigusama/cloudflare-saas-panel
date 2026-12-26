@@ -369,6 +369,7 @@ final class DomainService
                 if ($change) {
                     $before=(new DomainConfig($this->db))->applied($domain);
                     if ($change['status']==='applied'&&!DomainConfig::equivalent($before,json_decode($change['to_config'],true))) { throw new AppException('该变更不是当前生效配置，不能跨版本回滚',409); }
+                    (new DomainConfig($this->db))->assertAvailable(json_decode($change['from_config'],true,512,JSON_THROW_ON_ERROR),(int)$domain['dns_account_id']);
                     $job['id']=$this->queue($id,'change_rollback','change_restore');
                     $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json(['change_id'=>(int)$change['id'],'restore_source_job'=>(int)$change['job_id'],'automatic'=>false]),$job['id']]);
                     $this->db->run("UPDATE domain_changes SET status='restoring' WHERE id=?",[$change['id']]);
@@ -400,6 +401,7 @@ final class DomainService
             if($domain['status']==='rolled_back'&&$last&&$last['kind']==='rollback'&&$last['status']==='completed'){
                 // The original records may already be live again. Never delete them on dismissal.
                 $this->db->run("UPDATE domains SET deleted_at=UTC_TIMESTAMP(),status='unmanaged',next_check_at=NULL WHERE id=?",[$id]);
+                (new UnusedResources($this->db))->afterWithdrawal($id);
                 (new Audit($this->db))->write($actor,'domain.removed','移除已撤销的本地记录，保留已恢复的解析',$id,(int)$last['id']);
                 return ['domain_id'=>$id,'removed'=>true];
             }
@@ -420,11 +422,20 @@ final class DomainService
                 (new Audit($this->db))->write($actor,'domain.unmanaged','仅移除面板管理，DNS 和云端主机名保留',$id);
                 return ['domain_id'=>$id,'removed'=>true,'mode'=>$mode];
             }
+            $context=['mode'=>$mode];
+            $result=['domain_id'=>$id,'mode'=>$mode];
+            if($mode==='delete_records'){
+                $context['remove_dns']=(new RemovalDns($this->db))->baseline($domain);
+                $result['expected_rrset']=RemovalDns::signature($context['remove_dns']);
+                if(isset($input['expected_rrset'])&&(!is_string($input['expected_rrset'])||!hash_equals($result['expected_rrset'],$input['expected_rrset']))){
+                    throw new AppException('DNS 快照已更新，请重新选择后预览',409,'dns_version_conflict');
+                }
+            }
             $job=$this->queue($id,'remove','remove');
-            $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json(['mode'=>$mode]),$job]);
+            $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job]);
             $this->db->run("UPDATE domains SET status='removing' WHERE id=?",[$id]);
             (new Audit($this->db))->write($actor,'domain.remove_queued','提交移除任务：'.$mode,$id,$job);
-            return ['domain_id'=>$id,'job_id'=>$job,'mode'=>$mode];
+            return $result+['job_id'=>$job];
         });
     }
 }

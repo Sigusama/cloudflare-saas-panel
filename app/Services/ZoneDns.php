@@ -12,8 +12,30 @@ final class ZoneDns
     public function snapshot(int $zone):array
     {
         $row=$this->db->one('SELECT * FROM zone_dns_snapshots WHERE zone_ref=?',[$zone]);
-        return ['loaded'=>$row!==null,'synced_at'=>$row['synced_at']??null,'records'=>$row?json_decode($row['records_json'],true,512,JSON_THROW_ON_ERROR):[]];
+        $stale=$row&&$this->db->value("SELECT value FROM settings WHERE name=?",['dns_stale_'.$zone]);
+        return ['loaded'=>$row!==null&&!$stale,'synced_at'=>$row['synced_at']??null,'records'=>$row&&!$stale?json_decode($row['records_json'],true,512,JSON_THROW_ON_ERROR):[]];
     }
+    public function revision(int $zone):string
+    {
+        $row=$this->db->one('SELECT records_json,synced_at FROM zone_dns_snapshots WHERE zone_ref=?',[$zone]);
+        return hash('sha256',serialize($row));
+    }
+
+    /** A scan may span several pages and overlap a removal or manual refresh. */
+    public function publishScan(int $zone,array $rows,?string $revision):void
+    {
+        $lock='cf_panel_dns_'.$zone;
+        if(!$revision||!$this->db->acquireLock($lock)){return;}
+        try{
+            $this->db->transaction(function()use($zone,$rows,$revision){
+                $state=$this->db->value('SELECT status FROM zones WHERE id=? FOR UPDATE',[$zone]);
+                if($state!=='active'||!hash_equals($revision,$this->revision($zone))){return;}
+                $this->store($zone,$rows);
+                $this->db->run('DELETE FROM settings WHERE name=?',['dns_stale_'.$zone]);
+            });
+        }finally{$this->db->releaseLock($lock);}
+    }
+
     public function store(int $zone,array $records):void
     {
         $records=ObservedDns::records($records);$ids=[];
@@ -22,6 +44,76 @@ final class ZoneDns
         if(count($records)>50000||strlen($json)>8000000){throw new AppException('DNS 列表超过 50000 条或 8 MB，保留上次完整结果');}
         $this->db->run('INSERT INTO zone_dns_snapshots(zone_ref,records_json) VALUES(?,?) ON DUPLICATE KEY UPDATE records_json=VALUES(records_json),synced_at=UTC_TIMESTAMP()',[$zone,$json]);
     }
+    /** Run only after a successful worker transition. A failed cache GET must
+     * never turn an already committed remote operation into a retry. */
+    public function afterJob(array $domain,array $job,Cloud $cloud):void
+    {
+        if(!in_array($job['kind'],['onboard','change','change_rollback','remove','rollback','revalidate'],true)){return;}
+        $done=$this->db->one("SELECT context_json FROM jobs WHERE id=? AND status='completed'",[$job['id']]);
+        if(!$done){return;}
+        $id=(int)$domain['id'];
+        $current=$this->db->one('SELECT * FROM domains WHERE id=?',[$id]);
+        $config=json_decode($current['applied_config']??'{}',true);
+        $targets=[];
+        $add=static function($account,$zone,$name)use(&$targets){
+            if($account&&$zone&&$name){$targets[(int)$account][$zone][$name]=true;}
+        };
+        $add($domain['dns_account_id'],$domain['dns_zone_id'],$domain['hostname']);
+        foreach($this->db->all('SELECT DISTINCT name FROM verification_records WHERE domain_id=?',[$id]) as $txt){
+            $add($domain['dns_account_id'],$domain['dns_zone_id'],$txt['name']);
+        }
+        foreach($this->db->all('SELECT account_id,zone_id,hostname FROM managed_sources WHERE domain_id=?',[$id]) as $source){
+            $add($source['account_id'],$source['zone_id'],$source['hostname']);
+        }
+        $entry=$config['entry']??[];
+        if(!empty($entry['hostname'])){$add($entry['dns_account_id'],$entry['dns_zone_id'],$entry['hostname']);}
+        foreach($targets as $account=>$zones){
+            foreach($zones as $cf=>$names){
+                $zone=(int)$this->db->value('SELECT id FROM zones WHERE account_id=? AND cf_id=?',[$account,$cf]);
+                if(!$zone){continue;}
+                $business=isset($names[$domain['hostname']])&&$account===(int)$domain['dns_account_id']&&$cf===$domain['dns_zone_id'];
+                $verify=$business&&$current['status']==='active'&&!$current['deleted_at'];
+                $cached=$this->snapshot($zone);
+                if(!$cached['loaded']&&!$verify){continue;}
+                $lock='cf_panel_dns_'.$zone;
+                $held=$this->db->acquireLock($lock,2);
+                try{
+                    if(!$held){throw new AppException('该主域名正在同步，请稍后刷新',409);}
+                    $provider=$cloud->dns($account);
+                    $fresh=[];
+                    foreach($names as $name=>$_){
+                        if(!$cached['loaded']&&$name!==$domain['hostname']){continue;}
+                        $records=$provider->records((string)$cf,$name);
+                        foreach($records as $row){
+                            if(strtolower(rtrim($row['name'],'.'))!==$name){throw new AppException('Cloudflare DNS 列表响应不正确',503);}
+                            $fresh[]=$row;
+                        }
+                        if($verify&&$name===$domain['hostname']){
+                            $context=JobPolicy::context($done);
+                            $context['verified_routing']=RemovalDns::fingerprints($records,$name);
+                            $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
+                        }
+                    }
+                    if($cached['loaded']){
+                        $this->db->transaction(function()use($zone,$names,$fresh){
+                            $json=$this->db->value('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=? FOR UPDATE',[$zone]);
+                            if($json===null){return;}
+                            $keep=array_filter(json_decode($json,true),static fn($r)=>!isset($names[$r['name']]));
+                            $this->store($zone,array_merge($keep,$fresh));
+                        });
+                    }
+                }catch(\Throwable $error){
+                    if($cached['loaded']){
+                        $this->db->run("INSERT INTO settings(name,value) VALUES(?,'1') ON DUPLICATE KEY UPDATE value='1'",['dns_stale_'.$zone]);
+                    }
+                    (new Audit($this->db))->write('worker','dns.refresh_pending','DNS 快照需要重新同步，主域名 #'.$zone,$id,(int)$job['id']);
+                }finally{
+                    if($held){$this->db->releaseLock($lock);}
+                }
+            }
+        }
+    }
+
     public function sync(int $zoneId,Cloud $cloud,string $actor):array
     {
         $zone=(new ZoneRecords($this->db))->zone($zoneId,true);$lock='cf_panel_dns_'.$zoneId;
@@ -39,8 +131,9 @@ final class ZoneDns
             }
             if(!$complete||isset($response['result_info']['total_count'])&&(int)$response['result_info']['total_count']!==count($records)){throw new AppException('Cloudflare DNS 分页结果不完整，保留上次完整列表',503);}
             return $this->db->transaction(function()use($zoneId,$zone,$records,$actor):array{
-                if(!$this->db->value('SELECT id FROM zones WHERE id=? AND account_id=? FOR UPDATE',[$zoneId,$zone['account_id']])){throw new AppException('主域名不存在，请先同步账号 Zone',404);}
+                if(!$this->db->value("SELECT id FROM zones WHERE id=? AND account_id=? AND status<>'archived' FOR UPDATE",[$zoneId,$zone['account_id']])){throw new AppException('主域名不存在，请先同步账号 Zone',404);}
                 $this->store($zoneId,$records);
+                $this->db->run('DELETE FROM settings WHERE name=?',['dns_stale_'.$zoneId]);
                 (new Audit($this->db))->write($actor,'dns.synchronized','只读同步 '.$zone['name'].'：'.count($records).' 条 DNS，云端解析未修改');
                 return ['count'=>count($records),'message'=>'已载入全部 DNS 记录，原解析保持不变','synced_at'=>$this->snapshot($zoneId)['synced_at']];
             });

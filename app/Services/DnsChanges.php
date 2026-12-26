@@ -159,6 +159,7 @@ final class DnsChanges
     public function deleteRouting(array $domain,array $job,DnsProvider $dns,array $expected):void
     {
         $records=array_values(array_filter($dns->records($domain['dns_zone_id'],$domain['hostname']),static fn($r):bool=>in_array($r['type'],['A','AAAA','CNAME'],true)));
+        (new RemovalDns($this->db))->verify($domain,$job,$records);
         foreach ($records as $record) {
             if (!array_filter($expected,static fn($want):bool=>self::same($record,$want))) { throw new AppException('删除发现 DNS 内容或代理状态被外部修改，停止删除：'.$domain['hostname'],409,'dns_external_change'); }
         }
@@ -202,12 +203,20 @@ final class DnsChanges
                 $current=$dns->get($change['zone_id'],$change['record_id']);
                 if ($current===null&&!$scoped) {
                     foreach ($dns->records($change['zone_id'],$after['name']) as $candidate) {
-                        if (($candidate['comment']??'')===($after['comment']??'')&&self::same($candidate,$after)) { $current=$candidate;break; }
+                        if (($candidate['comment']??'')!==($after['comment']??'')||!self::same($candidate,$after)){continue;}
+                        // A previous inverse delete can recreate this record under a new ID.
+                        // A copied comment is not enough to establish that lineage.
+                        $receipt=$this->db->value("SELECT after_json FROM dns_changes WHERE domain_id=? AND zone_id=? AND id>?
+                            AND action='delete' AND state='rolled_back' AND JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.id'))=?
+                            ORDER BY id DESC LIMIT 1",[$domain['id'],$change['zone_id'],$change['id'],$candidate['id']]);
+                        if(!$receipt){throw new AppException('回滚发现外部改动，已停止：'.$after['name'],409,'dns_external_change');}
+                        $after=json_decode($receipt,true,512,JSON_THROW_ON_ERROR);
+                        $current=$candidate;break;
                     }
                 }
                 if ($current!==null) {
                     if($change['purpose']==='verification'){$this->assertTxtUnused((int)$domain['id'],$change['zone_id'],$current['id']);}
-                    if($scoped){ObservedDns::assertSame([$after],[$current],$after['name']);}
+                    ObservedDns::assertSame([$after],[$current],$after['name']);
                     if (!self::same($current,$after)||($current['comment']??'')!==($after['comment']??'')||(int)($current['ttl']??1)!==(int)($after['ttl']??1)) { throw new AppException('回滚发现外部改动，已停止：'.$after['name']); }
                     $dns->delete($change['zone_id'],$current['id']);
                 }

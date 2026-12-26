@@ -1,0 +1,200 @@
+<?php
+// SPDX-License-Identifier: AGPL-3.0-only
+declare(strict_types=1);
+namespace Panel\Services;
+
+use Panel\Core\{Database,Validator,AppException};
+
+/** An administrator reviews one scope at a time. No provider or queue access. */
+final class LocalCleanup
+{
+    private array $items=[];
+    private array $skipped=[];
+    private array $actions=[];
+    private array $totals=[];
+    private \HashContext $digest;
+    private string $lock;
+
+    public function __construct(private Database $db) {}
+
+    private function add(string $kind,int $id,string $label,array $row,int $count=1,array $args=[]):void
+    {
+        $this->totals[$kind]=($this->totals[$kind]??0)+$count;
+        $this->items[]=compact('kind','id','count')+['name'=>$label];
+        $this->actions[]=[$kind,$id,$args];
+        hash_update($this->digest,serialize([$kind,$row,$args]));
+    }
+
+    public function build(string $scope,string $cutoff,bool $lock=false):array
+    {
+        $this->lock=$lock?' FOR UPDATE':'';
+        $this->digest=hash_init('sha256');
+        $this->items=$this->skipped=$this->actions=$this->totals=[];
+        hash_update($this->digest,serialize([$scope,$cutoff]));
+        switch($scope){
+            case 'resources':$this->resources();break;
+            case 'zones':$this->zones();break;
+            case 'history':$this->history($cutoff);break;
+            default:throw new AppException('请选择有效的清理范围',422);
+        }
+        return ['scope'=>$scope,'cutoff'=>$cutoff,'items'=>$this->items,'skipped'=>$this->skipped,
+            'totals'=>$this->totals,'signature'=>hash_final($this->digest)];
+    }
+
+    private function resources():void
+    {
+        $unused=new UnusedResources($this->db);
+        foreach($unused->origins() as $row){
+            $this->add('origins',(int)$row['id'],$row['hostname'],$row);
+        }
+        foreach($this->db->all("SELECT e.* FROM entries e LEFT JOIN zones z ON z.id=e.zone_ref LEFT JOIN accounts a ON a.id=z.account_id
+            WHERE e.deleted_at IS NOT NULL AND e.hostname IS NOT NULL AND (e.zone_ref IS NULL OR (a.active=1 AND a.deleted_at IS NULL)) ORDER BY e.id".$this->lock) as $entry){
+            if($unused->releasableEntry($entry)){$this->add('entries',(int)$entry['id'],$entry['hostname'],$entry);}
+        }
+        // Old successful deletes could leave the exact former record in the
+        // current snapshot. Never match by hostname alone or remove a different ID.
+        $targets=[];
+        foreach($this->db->run("SELECT c.account_id,c.zone_id,c.record_id,c.before_json AS receipt FROM dns_changes c
+            JOIN domains d ON d.id=c.domain_id JOIN jobs j ON j.id=c.job_id
+            WHERE c.action='delete' AND c.state='applied' AND j.kind='remove' AND j.status='completed' AND d.deleted_at IS NOT NULL
+            UNION ALL SELECT s.account_id,s.zone_id,s.record_id,s.after_json FROM managed_sources s
+            JOIN domains d ON d.id=s.domain_id WHERE s.state='deleted' AND d.deleted_at IS NOT NULL AND s.record_id IS NOT NULL") as $receipt){
+            $r=json_decode($receipt['receipt']??'null',true);
+            if(!$r||empty($r['id'])||$r['id']!==$receipt['record_id']){continue;}
+            $targets[$receipt['account_id']][$receipt['zone_id']][$r['id']]=ObservedDns::fingerprint([$r]);
+        }
+        ksort($targets);
+        foreach($targets as $account=>$byZone){
+            ksort($byZone);
+            foreach($byZone as $zone=>$ids){
+                $row=$this->db->one("SELECT z.id,z.name,s.records_json,s.synced_at FROM zones z JOIN accounts a ON a.id=z.account_id
+                    JOIN zone_dns_snapshots s ON s.zone_ref=z.id
+                    WHERE a.id=? AND z.cf_id=? AND z.status='active' AND a.active=1 AND a.deleted_at IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM dns_operations o WHERE o.zone_ref=z.id AND o.status<>'completed')".$this->lock,[$account,$zone]);
+                if(!$row){continue;}
+                $remove=[];
+                foreach(json_decode($row['records_json'],true,512,JSON_THROW_ON_ERROR) as $r){
+                    if(!isset($ids[$r['id']])||$ids[$r['id']]!==ObservedDns::fingerprint([$r])){continue;}
+                    if($this->db->value('SELECT id FROM domains WHERE hostname=? AND deleted_at IS NULL',[$r['name']])
+                        ||$this->db->value("SELECT id FROM managed_sources WHERE hostname=? AND state<>'deleted'",[$r['name']])){continue;}
+                    $remove[]=$r['id'];
+                }
+                if($remove){$this->add('dns_records',(int)$row['id'],$row['name'],$row,count($remove),$remove);}
+            }
+        }
+    }
+
+    private function zones():void
+    {
+        $protected=[];
+        foreach($this->db->run("SELECT applied_config AS cfg FROM domains WHERE deleted_at IS NULL AND applied_config IS NOT NULL
+            UNION ALL SELECT from_config FROM domain_changes WHERE status IN ('queued','applying','restoring','rollback_failed')
+            UNION ALL SELECT to_config FROM domain_changes WHERE status IN ('queued','applying','restoring','rollback_failed')") as $row){
+            $cfg=json_decode($row['cfg'],true,512,JSON_THROW_ON_ERROR);
+            $e=$cfg['entry']??[];
+            $protected[$e['dns_account_id']??0][$e['dns_zone_id']??'']=true;
+            foreach([$cfg['profile']??[],$cfg['origin']['external_dns']??[],...($cfg['observed_dns']??[])] as $hop){
+                $protected[$hop['account_id']??0][$hop['zone_id']??'']=true;
+            }
+        }
+        foreach($this->db->run("SELECT z.*,s.records_json,s.synced_at FROM zones z JOIN accounts a ON a.id=z.account_id
+            LEFT JOIN zone_dns_snapshots s ON s.zone_ref=z.id
+            WHERE z.status='unavailable' AND a.active=1 AND a.deleted_at IS NULL ORDER BY z.id".$this->lock) as $row){
+            $id=(int)$row['id'];$account=(int)$row['account_id'];$cf=$row['cf_id'];
+            if(isset($protected[$account][$cf])
+                ||$this->db->value('SELECT id FROM domains WHERE dns_account_id=? AND dns_zone_id=? AND deleted_at IS NULL LIMIT 1',[$account,$cf])
+                ||$this->db->value('SELECT id FROM profiles WHERE account_id=? AND zone_id=? AND deleted_at IS NULL LIMIT 1',[$account,$cf])
+                ||$this->db->value('SELECT id FROM entries WHERE zone_ref=? AND deleted_at IS NULL LIMIT 1',[$id])
+                ||$this->db->value("SELECT id FROM managed_sources WHERE account_id=? AND zone_id=? AND state<>'deleted' LIMIT 1",[$account,$cf])
+                ||$this->db->value("SELECT id FROM dns_operations WHERE zone_ref=? AND status<>'completed' LIMIT 1",[$id])
+                ||$this->db->value("SELECT r.id FROM discovery_runs r JOIN discovery_zones z ON z.run_id=r.id WHERE z.zone_ref=? AND r.state<>'completed' LIMIT 1",[$id])){
+                $this->skipped[]=['name'=>$row['name'],'id'=>$id,'reason'=>'in_use'];continue;
+            }
+            $this->add('zones',$id,$row['name'],$row);
+            $this->totals['dns_records']=($this->totals['dns_records']??0)+count(json_decode($row['records_json']??'[]',true));
+        }
+    }
+
+    private function history(string $cutoff):void
+    {
+        // Keep the newest complete scan per zone, including when a new scan
+        // is only partially complete. Never prune a mixed disabled-account run.
+        $protected=[];
+        foreach($this->db->run("SELECT context_json FROM jobs WHERE status NOT IN ('completed','cancelled')") as $job){
+            $protected[(int)(JobPolicy::context($job)['inventory_run_id']??0)]=true;
+        }
+        $runs=[];
+        $sql="SELECT r.* FROM discovery_runs r WHERE r.state='completed' AND r.updated_at<?
+            AND EXISTS(SELECT 1 FROM discovery_zones dz WHERE dz.run_id=r.id)
+            AND NOT EXISTS(SELECT 1 FROM discovery_zones dz LEFT JOIN accounts a ON a.id=dz.account_id
+                WHERE dz.run_id=r.id AND (a.id IS NULL OR a.active=0 OR a.deleted_at IS NOT NULL OR NOT EXISTS(
+                    SELECT 1 FROM discovery_zones newer JOIN discovery_runs nr ON nr.id=newer.run_id
+                    WHERE newer.zone_ref=dz.zone_ref AND newer.account_id=dz.account_id AND nr.state='completed'
+                    AND newer.run_id>r.id AND newer.dns_status='completed' AND newer.read_saas>=dz.read_saas
+                    AND (dz.read_saas=0 OR newer.hostnames_status='completed')))) ORDER BY r.id";
+        foreach($this->db->all($sql.$this->lock,[$cutoff]) as $row){
+            $id=(int)$row['id'];if(isset($protected[$id])){continue;}
+            foreach(['discovery_zones'=>'position','discovery_items'=>'item_key'] as $table=>$key){
+                foreach($this->db->run("SELECT * FROM $table WHERE run_id=? ORDER BY $key".$this->lock,[$id]) as $data){
+                    hash_update($this->digest,serialize($data));
+                }
+            }
+            $this->add('runs',$id,$row['updated_at'].' UTC',$row);
+            $runs[$id]=true;
+        }
+        $eligible=[];
+        foreach($this->db->run("SELECT o.*,z.name AS zone_name FROM dns_operations o JOIN zones z ON o.zone_ref=z.id JOIN accounts a ON z.account_id=a.id
+            WHERE o.status='completed' AND o.updated_at<? AND o.before_json<>'[]' AND a.active=1 AND a.deleted_at IS NULL ORDER BY o.id".$this->lock,[$cutoff]) as $op){
+            $id=(int)$op['id'];$eligible[$id]=true;
+            $this->add('operations',$id,$op['zone_name'].' · '.$op['updated_at'].' UTC',$op);
+        }
+        foreach($this->db->run('SELECT * FROM idempotency_requests WHERE created_at<? AND response_json IS NOT NULL ORDER BY owner,request_key'.$this->lock,[$cutoff]) as $row){
+            $response=json_decode($row['response_json'],true,512,JSON_THROW_ON_ERROR);
+            $run=(int)($response['run']['id']??0);
+            $operations=array_column($response['items']??[],'operation_id');
+            if($run&&isset($runs[$run])&&isset($response['zones'])){
+                $read=true;
+            }elseif(isset($response['zone_id'],$response['action'])&&$operations){
+                foreach($operations as $id){
+                    if(!isset($eligible[(int)$id])&&!$this->db->value("SELECT id FROM dns_operations WHERE id=? AND zone_ref=? AND status='completed' AND before_json='[]'",[$id,$response['zone_id']])){continue 2;}
+                }
+                $read=false;
+            }else{continue;}
+            $this->add('responses',0,$row['created_at'].' UTC',$row,1,[$row['owner'],$row['request_key'],$read]);
+        }
+    }
+
+    public function apply(string $actor,array $plan):void
+    {
+        $unused=new UnusedResources($this->db);
+        foreach($this->actions as [$kind,$id,$args]){
+            switch($kind){
+                case 'origins':$unused->archiveOrigin($id);break;
+                case 'entries':$unused->releaseEntry($id);break;
+                case 'dns_records':
+                    $rows=json_decode($this->db->value('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=? FOR UPDATE',[$id]),true,512,JSON_THROW_ON_ERROR);
+                    $keep=array_values(array_filter($rows,fn($r)=>!in_array($r['id'],$args,true)));
+                    if(count($rows)-count($keep)!==count($args)){throw new AppException('待清理的数据已变化，请重新预览',409,'cleanup_preview_changed');}
+                    $this->db->run('UPDATE zone_dns_snapshots SET records_json=? WHERE zone_ref=?',[Validator::json($keep),$id]);
+                    break;
+                case 'zones':
+                    $this->db->run('DELETE FROM zone_dns_snapshots WHERE zone_ref=?',[$id]);
+                    $this->db->run('DELETE FROM settings WHERE name=?',['dns_stale_'.$id]);
+                    $this->db->run("UPDATE zones SET status='archived' WHERE id=? AND status='unavailable'",[$id]);
+                    break;
+                case 'runs':
+                    $this->db->run("DELETE FROM discovery_runs WHERE id=? AND state='completed'",[$id]);
+                    break;
+                case 'operations':
+                    $this->db->run("UPDATE dns_operations SET before_json='[]',after_json=NULL,options_json='{}' WHERE id=? AND status='completed'",[$id]);
+                    break;
+                case 'responses':
+                    [$owner,$key,$read]=$args;
+                    if($read){$this->db->run('DELETE FROM idempotency_requests WHERE owner=? AND request_key=?',[$owner,$key]);}
+                    else{$this->db->run('UPDATE idempotency_requests SET response_json=? WHERE owner=? AND request_key=?',[Validator::json(['history_expired'=>true]),$owner,$key]);}
+                    break;
+            }
+        }
+        (new Audit($this->db))->write($actor,'local.history_cleaned','清理本地历史数据 '.Validator::json([$plan['scope'],$plan['cutoff'],$plan['totals']]));
+    }
+}

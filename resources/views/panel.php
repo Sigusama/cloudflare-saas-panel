@@ -96,7 +96,25 @@ GET  /api/v1/logs</pre><p class="hint"><?= e(tr('完整参数与示例见仓库 
     <h2 id="account-cleanup-title"><?= e(tr('清理历史残留')) ?></h2>
     <button type="button" class="text-button" data-close="account-cleanup-dialog" aria-label="<?= e(tr('关闭')) ?>">×</button>
   </div>
-  <p class="hint" id="account-cleanup-note"><?= e(tr('只清理已删除账号的本地数据。保留正常账号、停用账号和审计日志，不修改 Cloudflare 解析。')) ?></p>
+  <p class="hint" id="account-cleanup-note"><?= e(tr('仅处理本地数据。保留正常账号、停用账号和审计日志，不修改 Cloudflare 解析。')) ?></p>
+  <div class="cleanup-filters">
+    <label><?= e(tr('清理范围')) ?>
+      <select id="cleanup-scope">
+        <option value="accounts"><?= e(tr('已删除账号')) ?></option>
+        <option value="resources"><?= e(tr('闲置回源、入口前缀和失效快照')) ?></option>
+        <option value="zones"><?= e(tr('不可用主域名的缓存')) ?></option>
+        <option value="history"><?= e(tr('旧扫描和已完成任务详情')) ?></option>
+      </select>
+    </label>
+    <label id="cleanup-days-label" hidden><?= e(tr('保留最近')) ?>
+      <select id="cleanup-days">
+        <option value="7"><?= e(tr('7 天')) ?></option>
+        <option value="30" selected><?= e(tr('30 天')) ?></option>
+        <option value="90"><?= e(tr('90 天')) ?></option>
+      </select>
+    </label>
+  </div>
+  <p id="cleanup-scope-note" class="hint"></p>
   <div id="account-cleanup-status" role="status"></div>
   <div id="account-cleanup-summary" hidden></div>
   <div id="account-cleanup-list"></div>

@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.32`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.33`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -50,7 +50,7 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 
 界面和接口错误提示支持简体中文 / English。通过 `Accept-Language: en` 请求英文；已保存的 `panel_locale` Cookie 优先。响应 `Content-Language` 标识本次语言。HTTP 状态、error.code、字段名与枚举值保持稳定，持久化日志及原始诊断仍保留来源文本。
 
-## 预览和清理已删除账号的历史数据
+## 预览和清理本地历史数据
 
 以下两个接口仅供管理员 Web 会话使用。两步均要求 `X-CSRF-Token`，公开 API Key 返回 403。服务端确定待清理范围，不接受客户端指定待删除的账号或 Zone。
 
@@ -60,6 +60,23 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 汇总包括 `accounts`、`placeholders`、`zones`、`dns_snapshots`、`dns_records`、`dns_operations`、`inventory_zones`、`inventory_items` 和 `cached_responses`。多个账号共享的批次响应只统计一次。预览不返回凭据、DNS 内容或旧请求体。
 
 新预览会使上一次预览失效。缺少明确确认或提交额外参数返回 422。令牌无效或重复使用返回 409 `cleanup_preview_expired`，目标变化返回 409 `cleanup_preview_changed`，后台或扫描锁冲突返回 409 `operation_busy`。请重新预览，勿自动确认。
+
+预览时可用 `scope` 选择一个范围，省略时为 `accounts`。确认时只传上面的令牌和确认值。每次成功处理其他范围会追加一条 `local.history_cleaned` 审计事件。
+
+| scope | 内容 |
+| --- | --- |
+| `accounts` | 原有已删除账号清理 |
+| `resources` | 已解除引用的自动回源、未部署的旧入口名称、有删除凭据的过期 DNS 缓存 |
+| `zones` | 无业务引用的不可用主域名，移除快照并隐藏，保留同步标识 |
+| `history` | 提交 `{"scope":"history","days":30}`，可选 7、30 或 90 天。保留每个主域名的最新有效扫描和未完成任务。旧写请求的幂等键继续防止重复提交，已清理详情返回 409 `history_expired` |
+
+在后三个范围，`items` 返回 `kind`、`id`、`name`、`count`，`totals` 按类型计数。计划与时间截止点绑定，不能提交任意行号。
+
+## DNS 删除保护
+
+批量预览纳管记录的 `delete_records` 时，随 `id` 和 `expected_version` 一并保留返回的 `expected_rrset`。确认时原样传回，单条删除也可带上此字段。任务执行前再次核对记录 ID、TTL、备注、代理状态、标签及内容。记录在外部发生变化时停止删除并记录原因。未使用预览字段的旧客户端也受后台核对保护。
+
+入口、回源及验证 TXT 有引用时，原生 DNS 操作可按项返回 `dns_in_use`。停用账号的原生 DNS 任务重试返回 422。手动回滚要求旧配置有效，失效时保留当前入口。
 
 ## 添加 Cloudflare 主域名
 

@@ -31,6 +31,14 @@ final class Worker
             try {
                 $job=JobPolicy::beginStep($this->db,$job);
                 $this->step($domain,$job);
+                try{
+                    if(in_array($job['kind'],['remove','rollback'],true)){
+                        $this->db->transaction(fn()=>(new \Panel\Services\UnusedResources($this->db))->afterWithdrawal((int)$domain['id']));
+                    }
+                    (new \Panel\Services\ZoneDns($this->db))->afterJob($domain,$job,$this->cloud);
+                }catch(\Throwable $error){
+                    error_log('Post-job DNS refresh failed for job #'.$job['id'].' '.get_class($error));
+                }
             } catch (\Throwable $exception) {
                 if ($this->db->isBusy($exception)) { throw $exception; }
                 $recoverable=$exception instanceof AppException && $exception->status>=500;

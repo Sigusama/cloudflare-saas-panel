@@ -399,6 +399,22 @@ async function checkAccountMemory(dir,url,password) {
         await preview.click();
         await confirm.waitFor({state:'visible'});
         assert.equal(await page.locator('#account-cleanup-list .cleanup-account').count(),2);
+        const scope=page.locator('#cleanup-scope'),days=page.locator('#cleanup-days');
+        for(const selected of ['resources','zones','history']){
+            const response=page.waitForResponse(url+'/api/admin/accounts/cleanup/preview');
+            await scope.selectOption(selected);
+            const body=await (await response).json();
+            assert.equal(body.data.scope,selected);
+            await page.locator('#cleanup-scope:enabled').waitFor();
+            assert.equal(await confirm.isVisible(),Boolean(body.data.preview_token));
+            assert.equal(await days.isVisible(),selected==='history');
+        }
+        const shorter=page.waitForResponse(url+'/api/admin/accounts/cleanup/preview');
+        await days.selectOption('7');
+        const latest=await (await shorter).json();
+        assert.equal(latest.data.scope,'history');
+        assert.ok(Math.abs(Date.now()-Date.parse(latest.data.cutoff.replace(' ','T')+'Z')-7*86400000)<60000);
+        console.log('PASS cleanup scopes and retention invalidate old confirmation');
         await cancel.click();
         await preview.click();
         await confirm.waitFor({state:'visible'});

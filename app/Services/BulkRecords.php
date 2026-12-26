@@ -50,9 +50,10 @@ final class BulkRecords
                     $hostname=$domain['hostname'];
                     if($action==='update'){throw new AppException('已纳管地址请使用记录编辑接口修改回源或优选目标');}
                     if ((int)$domain['config_version']!==$record['expected_version']) { throw new AppException('记录版本已更新，请重新选择后预览',409,'version_conflict'); }
-                    $result=$action==='set_mode'?$service->configure($record['id'],['dns_mode'=>$mode,'expected_version'=>$record['expected_version'],'source_prefix'=>$prefix]+($mode==='preferred'&&isset($input['entry_id'])?['entry_id'=>(int)$input['entry_id']]:[]),$actor):$service->remove($record['id'],['mode'=>$mode,'expected_version'=>$record['expected_version']],$actor);
+                    $result=$action==='set_mode'?$service->configure($record['id'],['dns_mode'=>$mode,'expected_version'=>$record['expected_version'],'source_prefix'=>$prefix]+($mode==='preferred'&&isset($input['entry_id'])?['entry_id'=>(int)$input['entry_id']]:[]),$actor):$service->remove($record['id'],['mode'=>$mode,'expected_version'=>$record['expected_version'],'expected_rrset'=>$record['expected_rrset']??null],$actor);
                     $status=$action==='set_mode'&&empty($result['changed'])?'unchanged':($preview?'ready':(!empty($result['removed'])?'removed':'queued'));
                     $item=['id'=>$record['id'],'hostname'=>$hostname,'expected_version'=>$record['expected_version'],'status'=>$status];
+                    if(isset($result['expected_rrset'])){$item['expected_rrset']=$result['expected_rrset'];}
                     if (!$preview&&isset($result['job_id'])) {
                         $item['job_id']=(int)$result['job_id'];
                         $context=json_decode($this->db->value('SELECT context_json FROM jobs WHERE id=?',[$result['job_id']])?:'{}',true);$context['batch_id']=$batchId;

@@ -348,6 +348,9 @@ dialog::backdrop { background: #27314066; }
 .account-heading h2 { margin: 0; }
 #account-cleanup-dialog { width: min(680px, 94vw); }
 #account-cleanup-dialog .dialog-head { margin-bottom: 8px; }
+.cleanup-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.cleanup-filters label { flex: 1 1 auto; min-width: 0; }
+.cleanup-filters select { width: 100%; }
 #account-cleanup-status { margin: 18px 0 10px; font-weight: 500; }
 #account-cleanup-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 14px; background: var(--bg); border-radius: var(--radius); }
 #account-cleanup-summary strong { display: block; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }

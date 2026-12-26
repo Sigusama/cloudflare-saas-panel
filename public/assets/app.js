@@ -360,6 +360,13 @@ if (document.body.hasAttribute('data-panel')) {
     const cleanupList=$('#account-cleanup-list'),cleanupConfirm=$('#confirm-account-cleanup');
     const cleanupRetry=$('#retry-account-cleanup'),cleanupCancel=$('#cancel-account-cleanup'),cleanupWarning=$('#account-cleanup-warning');
     let cleanupToken=null,cleanupSaving=false,cleanupRevision=0;
+    const cleanupScope=$('#cleanup-scope'),cleanupDays=$('#cleanup-days');
+    const cleanupNames={origins:L('闲置自动回源'),entries:L('未部署入口前缀'),zones:L('不可用主域名'),dns_records:L('DNS 记录'),
+        runs:L('旧扫描批次'),operations:L('已完成任务详情'),responses:L('请求缓存')};
+    const cleanupNotes={accounts:L('只清理已删除账号的本地数据。保留正常账号、停用账号和审计日志，不修改 Cloudflare 解析。'),
+        resources:L('仅归档已安全移除的自动回源、释放未部署的前缀并移除与删除凭据完全匹配的缓存。'),
+        zones:L('只隐藏无引用的不可用主域名并移除其 DNS 快照。恢复授权后可重新同步。'),
+        history:L('保留各主域名最新扫描、失败任务和防重复执行凭据。只移除过期详情。')};
     function resetCleanupPreview(message){
         cleanupToken=null;
         cleanupStatus.textContent=message;
@@ -370,13 +377,15 @@ if (document.body.hasAttribute('data-panel')) {
         cleanupList.replaceChildren();
     }
     function renderCleanup(plan,done=false){
-        const t=plan.totals,canClean=!done&&Boolean(plan.preview_token)&&t.accounts>0;
+        const t=plan.totals,canClean=!done&&Boolean(plan.preview_token);
+        const local=plan.scope&&plan.scope!=='accounts';
         cleanupStatus.textContent=done?L('清理完成，操作已记入审计日志。')
             :canClean?L('请核对以下清理范围'):L('没有可清理的历史残留。');
         cleanupSummary.replaceChildren();
-        cleanupSummary.hidden=!t.accounts;
-        for(const [label,value] of [[L('已删除账号'),t.accounts],[L('主域名'),t.zones],[L('DNS 记录'),t.dns_records],
-            [L('已结束的 DNS 任务'),t.dns_operations],[L('SaaS 读取条目'),t.inventory_items],[L('请求缓存'),t.cached_responses]]){
+        cleanupSummary.hidden=!done&&!canClean;
+        const stats=local?Object.entries(t).map(([key,value])=>[cleanupNames[key],value]):[[L('已删除账号'),t.accounts],[L('主域名'),t.zones],[L('DNS 记录'),t.dns_records],
+            [L('已结束的 DNS 任务'),t.dns_operations],[L('SaaS 读取条目'),t.inventory_items],[L('请求缓存'),t.cached_responses]];
+        for(const [label,value] of stats){
             const stat=document.createElement('div'),number=document.createElement('strong'),name=document.createElement('span');
             number.textContent=value;name.textContent=label;stat.append(number,name);cleanupSummary.append(stat);
         }
@@ -385,11 +394,13 @@ if (document.body.hasAttribute('data-panel')) {
         for(const item of [...(plan.items??[]),...plan.skipped]){
             const row=document.createElement('div'),title=document.createElement('strong'),info=document.createElement('small');
             row.className='cleanup-account';
-            title.textContent=item.name+' · #'+item.id;
+            title.textContent=item.name+(item.id?' · #'+item.id:'');
             row.append(title,info);
             if(item.reason){
                 info.className='cleanup-skip';
                 info.textContent=L.tpl`已跳过 · ${reasons[item.reason]}`;
+            }else if(local){
+                info.textContent=cleanupNames[item.kind]+' × '+item.count;
             }else{
                 info.textContent=L.tpl`${item.zones} 个主域名 · ${item.dns_snapshots} 份快照 · ${item.dns_records} 条 DNS · ${item.dns_operations} 个任务 · ${item.inventory_items} 条 SaaS`;
                 const detail=document.createElement('small');
@@ -408,18 +419,27 @@ if (document.body.hasAttribute('data-panel')) {
         cleanupRetry.hidden=false;cleanupCancel.textContent=L('关闭');
     }
     async function previewCleanup(){
-        if(inventoryBusy||adoptionBusy){toast(L('请等待当前读取或纳管结束后再预览。'),true);return;}
+        if(cleanupSaving)return;
+        if(inventoryBusy||adoptionBusy){resetCleanupPreview(L('请等待当前读取或纳管结束后再预览。'));toast(L('请等待当前读取或纳管结束后再预览。'),true);return;}
+        const scope=cleanupScope.value;
+        $('#cleanup-days-label').hidden=scope!=='history';
+        $('#cleanup-scope-note').textContent=cleanupNotes[scope];
+        cleanupWarning.textContent=scope==='accounts'?L('清理后无法恢复，失败任务也将无法重试。预览 5 分钟内有效。'):L('清理后无法恢复。预览 5 分钟内有效。');
         const revision=++cleanupRevision;
-        resetCleanupPreview(L('正在检查已删除账号的本地数据…'));
+        resetCleanupPreview(L('正在检查本地数据…'));
+        cleanupScope.disabled=cleanupDays.disabled=true;
         cleanupRetry.hidden=true;
         cleanupCancel.textContent=L('取消');
         if(!cleanupDialog.open)cleanupDialog.showModal();
         try{
-            const plan=await api('/api/admin/accounts/cleanup/preview','POST',{});
+            const plan=await api('/api/admin/accounts/cleanup/preview','POST',{scope,days:Number(cleanupDays.value)});
             if(cleanupDialog.open&&revision===cleanupRevision)renderCleanup(plan);
         }catch(error){if(cleanupDialog.open&&revision===cleanupRevision)cleanupError(error);}
+        finally{if(revision===cleanupRevision)cleanupScope.disabled=cleanupDays.disabled=false;}
     }
-    $('#preview-account-cleanup').addEventListener('click',previewCleanup);
+    $('#preview-account-cleanup').addEventListener('click',()=>{cleanupScope.value='accounts';cleanupDays.value='30';previewCleanup();});
+    cleanupScope.addEventListener('change',previewCleanup);
+    cleanupDays.addEventListener('change',previewCleanup);
     cleanupRetry.addEventListener('click',previewCleanup);
     cleanupDialog.addEventListener('close',()=>{cleanupToken=null;cleanupRevision++;cleanupList.replaceChildren();});
     cleanupDialog.addEventListener('cancel',event=>{if(cleanupSaving)event.preventDefault();});
@@ -427,15 +447,20 @@ if (document.body.hasAttribute('data-panel')) {
         if(!cleanupToken||cleanupSaving)return;
         const token=cleanupToken;
         cleanupToken=null;cleanupSaving=true;cleanupConfirm.disabled=true;
+        cleanupScope.disabled=cleanupDays.disabled=true;
         for(const button of $$('[data-close]',cleanupDialog))button.disabled=true;
         cleanupStatus.textContent=L('正在清理本地数据…');
         try{
             const result=await api('/api/admin/accounts/cleanup/confirm','POST',{preview_token:token,confirm:true});
             renderCleanup(result,true);
             clearInventoryView();
+            // Refresh local configuration only. Opening DNS later will read the current snapshots.
+            if(result.scope==='zones'||result.scope==='resources'){
+                try{await loadConfig();}catch(error){toast(error.message,true);}
+            }
         }catch(error){cleanupError(error);}
         finally{
-            cleanupSaving=false;
+            cleanupSaving=false;cleanupScope.disabled=cleanupDays.disabled=false;
             for(const button of $$('[data-close]',cleanupDialog))button.disabled=false;
             cleanupCancel.focus();
         }
@@ -572,7 +597,7 @@ if (document.body.hasAttribute('data-panel')) {
         const item=visibleRecords.get(id);if(item)selectedRecords.set(id,recordReference(item));
     }
     function recordReference(item){return {id:item.managed===false?item.id:Number(item.id),hostname:item.hostname,...(item.managed===false?{expected_fingerprint:item.expected_fingerprint}:{expected_version:Number(item.config_version)})};}
-    function requestReference(item){return {id:item.id,...(typeof item.id==='string'?{expected_fingerprint:item.expected_fingerprint,...(item.expected_rrset?{expected_rrset:item.expected_rrset}:{}),...(item.changes?{changes:item.changes}:{})}:{expected_version:item.expected_version})};}
+    function requestReference(item){return {id:item.id,...(typeof item.id==='string'?{expected_fingerprint:item.expected_fingerprint,...(item.expected_rrset?{expected_rrset:item.expected_rrset}:{}),...(item.changes?{changes:item.changes}:{})}:{expected_version:item.expected_version,...(item.expected_rrset?{expected_rrset:item.expected_rrset}:{})})};}
     const bulkDeleteNames={delete_records:L('删除当前接入解析及面板创建的 SaaS 资源'),restore:L('恢复原 DNS，保留主机名'),delete_remote:L('恢复原 DNS 并删除自有主机名'),forget:L('仅移除面板管理')};
     function availableEntries(select,profile,preferred){
         const standard=new Set(config.entries.filter(entry=>entry.kind==='standard').map(entry=>String(entry.id)));

@@ -150,7 +150,7 @@ final class Kernel
             }
             if ($admin) {
                 if ($method==='POST' && $path==='/api/admin/accounts/cleanup/preview') {
-                    $this->json((new \Panel\Services\AccountCleanup($db))->previewHistory($actor,$_SESSION));
+                    $this->json((new \Panel\Services\AccountCleanup($db))->previewHistory($actor,$_SESSION,$input));
                     return;
                 }
                 if ($method==='POST' && $path==='/api/admin/accounts/cleanup/confirm') {

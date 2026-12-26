@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.32",
+    "version": "0.1.0-beta.33",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -855,7 +855,7 @@
             }
           }
         },
-        "description": "Preview defaults to true and returns 200 without provider writes or queued work. Confirmation uses preview=false and returns 202. Check every item: partial failure is represented in summary/items. Raw preferred conversion confirmation requires expected_rrset from the preview. Only A/AAAA/CNAME can change proxy mode. Raw deletion uses delete_records; update applies to raw records only."
+        "description": "Preview defaults to true and returns 200 without provider writes or queued work. Confirmation uses preview=false and returns 202. Check every item: partial failure is represented in summary/items. Raw preferred conversion confirmation requires expected_rrset from the preview. Send the managed deletion preview's expected_rrset back on submission. Active origins, entry records, and pending dependencies are protected from raw changes. Only A/AAAA/CNAME can change proxy mode. Raw deletion uses delete_records; update applies to raw records only."
       }
     },
     "/api/v1/domains": {
@@ -1613,7 +1613,12 @@
                   "null"
                 ],
                 "properties": {
-                  "expected_job_id": {
+                  "expected_rrset": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "DNS baseline fingerprint from the managed delete_records preview. The worker checks each record ID and payload before deleting."
+          },
+          "expected_job_id": {
                     "type": "integer",
                     "minimum": 1
                   },
@@ -4560,6 +4565,11 @@
               "expected_version": {
                 "type": "integer",
                 "minimum": 1
+              },
+              "expected_rrset": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$",
+                "description": "Return the preview fingerprint when deleting managed records."
               }
             },
             "required": [

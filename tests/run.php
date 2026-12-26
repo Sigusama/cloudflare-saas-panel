@@ -273,5 +273,6 @@ try {
     require __DIR__.'/failure-recovery.php';
     require __DIR__.'/account-cleanup.php';
     require __DIR__.'/account-history.php';
+    require __DIR__.'/deletion-lifecycle.php';
     echo "\n$passed checks passed with $driver and simulated Cloudflare.\n";
 } catch (\Throwable $e) { fwrite(STDERR,$e->getMessage()."\n".$e->getTraceAsString()."\n");exit(1); }

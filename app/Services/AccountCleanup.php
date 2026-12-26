@@ -20,15 +20,24 @@ final class AccountCleanup
         });
     }
 
-    public function previewHistory(string $actor,array &$session): array
+    public function previewHistory(string $actor,array &$session,array $input=[]): array
     {
         unset($session['account_cleanup']);
-        $plan=$this->db->transaction(fn()=>(new AccountCleanupPlan($this->db))->build());
+        $scope=$input['scope']??'accounts';
+        $days=$input['days']??30;
+        if(!in_array($scope,['accounts','resources','zones','history'],true)||!in_array($days,[7,30,90],true)
+            ||array_diff(array_keys($input),['scope','days'])){
+            throw new AppException('请选择有效的清理范围',422);
+        }
+        $cutoff=$scope==='history'?gmdate('Y-m-d H:i:s',time()-86400*$days):'';
+        $plan=$this->db->transaction(fn()=>$scope==='accounts'?(new AccountCleanupPlan($this->db))->build()
+            :(new LocalCleanup($this->db))->build($scope,$cutoff));
         $token=null;
         if ($plan['items']) {
             $token=bin2hex(random_bytes(24));
             $session['account_cleanup']=['actor'=>$actor,'token'=>$token,'expires'=>time()+300,
-                'ids'=>array_column($plan['items'],'id'),'signature'=>$plan['signature']];
+                'ids'=>$scope==='accounts'?array_column($plan['items'],'id'):[],
+                'scope'=>$scope,'cutoff'=>$cutoff,'signature'=>$plan['signature']];
         }
         unset($plan['signature']);
         return $plan+['preview_token'=>$token];
@@ -46,6 +55,18 @@ final class AccountCleanup
             throw new AppException('预览已失效，请重新预览',409,'cleanup_preview_expired');
         }
         unset($session['account_cleanup']);
+        if(($plan['scope']??'accounts')!=='accounts'){
+            return $this->db->operationalLock(fn()=>$this->db->transaction(function()use($actor,$plan):array{
+                $cleanup=new LocalCleanup($this->db);
+                $current=$cleanup->build($plan['scope'],$plan['cutoff'],true);
+                if(!$current['items']||!hash_equals($plan['signature'],$current['signature'])){
+                    throw new AppException('待清理的数据已变化，请重新预览',409,'cleanup_preview_changed');
+                }
+                $cleanup->apply($actor,$current);
+                unset($current['signature']);
+                return ['cleaned'=>true]+$current;
+            }));
+        }
         return $this->db->operationalLock(fn()=>$this->withInventoryLocks($plan['ids'],function()use($actor,$plan):array{
             $current=(new AccountCleanupPlan($this->db))->build(true);
             if (array_column($current['items'],'id')!==$plan['ids'] || !hash_equals($plan['signature'],$current['signature'])) {
@@ -93,6 +114,9 @@ final class AccountCleanup
         $zoneSql='SELECT id FROM zones WHERE account_id=?';
         $totals=['zones'=>0,'dns_snapshots'=>0,'dns_records'=>0,'dns_operations'=>0,'inventory_zones'=>0,'inventory_items'=>0,'inventory_runs'=>0,'relinked'=>0];
         $totals['dns_records']=(int)$this->db->value("SELECT SUM(JSON_LENGTH(records_json)) FROM zone_dns_snapshots WHERE zone_ref IN ($zoneSql)",[$account]);
+        foreach($this->db->all('SELECT id FROM zones WHERE account_id=?',[$account]) as $zone){
+            $this->db->run('DELETE FROM settings WHERE name=?',['dns_stale_'.$zone['id']]);
+        }
         $this->clearResponses($account);
         $this->clearInventory($account,$totals);
         $totals['dns_snapshots']=$this->db->run("DELETE FROM zone_dns_snapshots WHERE zone_ref IN ($zoneSql)",[$account])->rowCount();

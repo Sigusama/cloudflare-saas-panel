@@ -109,6 +109,7 @@ final class Auth
             if (!hash_equals($record['fingerprint'], $fingerprint)) { throw new AppException('该幂等键已经用于不同请求', 409, 'idempotency_conflict'); }
             if ($record['response_json'] !== null) {
                 $response=json_decode($record['response_json'], true, 512, JSON_THROW_ON_ERROR);
+                if ($response===['history_expired'=>true]) { throw new AppException('请求详情已清理，原幂等键不可重复执行',409,'history_expired'); }
                 if ($response===['account_removed'=>true]) { throw new AppException('账号已删除，不能重放原请求',409,'account_removed'); }
                 return $response;
             }

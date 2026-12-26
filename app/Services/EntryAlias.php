@@ -25,7 +25,7 @@ final class EntryAlias
         if($kind==='cname'&&in_array($hostname,$targets,true)){throw new AppException('入口 CNAME 不能指向入口自身');}
         if($this->db->value('SELECT id FROM entries WHERE hostname=? AND id<>?',[$hostname,(int)($old['id']??0)])){throw new AppException('该入口域名已有配置或历史保留，请使用不同前缀',409);}
         if($this->db->value('SELECT id FROM profiles WHERE cname_target=? OR fallback_origin=?',[$hostname,$hostname])){throw new AppException('该名称用于 CF 标准接入或默认回源，请换一个入口前缀',409);}
-        if($this->db->value('SELECT id FROM origins WHERE hostname=?',[$hostname])){throw new AppException('该名称已保留为源站回源，不能用作优选入口',409);}
+        if($this->db->value('SELECT id FROM origins WHERE hostname=? AND deleted_at IS NULL',[$hostname])){throw new AppException('该名称已保留为源站回源，不能用作优选入口',409);}
         if($this->db->value('SELECT id FROM domains WHERE hostname=? AND deleted_at IS NULL',[$hostname])){throw new AppException('该名称已作为业务记录管理，请换一个入口前缀',409);}
         $cursor=$kind==='cname'?($targets[0]??null):null;$seen=[$hostname=>true];
         while($cursor!==null){

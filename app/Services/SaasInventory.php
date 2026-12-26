@@ -58,6 +58,7 @@ final class SaasInventory
             }
             $phase=$cursor['phase'];$page=(int)$cursor['page'];$field=$phase==='hosts'?'hostnames':$phase;
             try{
+                if($phase==='dns'&&$page===1){$cursor['dns_revision']=(new ZoneDns($this->db))->revision((int)$zone['zone_ref']);}
                 if($phase!=='dns'&&!$zone['read_saas']){$response=['result'=>[],'result_info'=>['total_pages'=>1]];}
                 else{$response=$this->readPage($zone,$phase,$page);}
                 if($phase==='fallback'){if(!is_array($response['result']??null)){throw new AppException('Cloudflare 默认回源响应格式不正确',503);}$this->db->run("UPDATE discovery_zones SET fallback_json=?,fallback_status='completed' WHERE run_id=? AND position=?",[Validator::json($response['result']),$id,$cursor['zone']]);$done=true;}
@@ -70,7 +71,10 @@ final class SaasInventory
                     $pages=$response['result_info']['total_pages']??null;$done=$pages!==null?$page>=max(1,(int)$pages):count($rows)<self::PAGE_SIZE;
                     if(!$done&&$page>=1000){throw new AppException('分页超过上限，读取未完成');}
                     $this->db->run('UPDATE discovery_zones SET '.$field.'_json=?,'.$field.'_status=? WHERE run_id=? AND position=?',[Validator::json($merged),$done?'completed':'reading',$id,$cursor['zone']]);
-                    if($phase==='dns'&&$done){(new ZoneDns($this->db))->store((int)$zone['zone_ref'],$merged);}
+                    if($phase==='dns'&&$done){
+                        (new ZoneDns($this->db))->publishScan((int)$zone['zone_ref'],$merged,$cursor['dns_revision']??null);
+                        unset($cursor['dns_revision']);
+                    }
                 }
                 $errors=json_decode($zone['errors_json'],true);unset($errors[$phase]);$this->db->run('UPDATE discovery_zones SET errors_json=? WHERE run_id=? AND position=?',[Validator::json($errors),$id,$cursor['zone']]);$cursor['retries']=0;$cursor['retry_at']=0;
                 if(!$done){$cursor['page']++;}else{$cursor=$this->next($cursor);}

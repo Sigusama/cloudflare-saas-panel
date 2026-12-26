@@ -12,7 +12,7 @@ final class Configuration
     {
         return [
             'accounts' => $this->withUsage('accounts',$this->db->all('SELECT id,name,provider,auth_type,active,checked_at FROM accounts WHERE deleted_at IS NULL ORDER BY id')),
-            'zones' => $this->db->all('SELECT z.* FROM zones z JOIN accounts a ON a.id=z.account_id WHERE a.deleted_at IS NULL ORDER BY z.name'),
+            'zones' => $this->db->all("SELECT z.* FROM zones z JOIN accounts a ON a.id=z.account_id WHERE a.deleted_at IS NULL AND z.status<>'archived' ORDER BY z.name"),
             'profiles' => $this->withUsage('profiles',$this->db->all('SELECT * FROM profiles WHERE deleted_at IS NULL ORDER BY id')),
             'entries' => $this->withUsage('entries',array_map(static function(array $row): array { $row['targets'] = json_decode($row['targets'], true); return $row; }, $this->db->all('SELECT * FROM entries WHERE deleted_at IS NULL ORDER BY id'))),
             'origins' => $this->withUsage('origins',$this->db->all('SELECT * FROM origins WHERE deleted_at IS NULL AND source_ip IS NULL AND source_hostname IS NULL AND external_dns_json IS NULL ORDER BY id')),
@@ -43,7 +43,7 @@ final class Configuration
                 break;
             case 'profiles':
                 $account = (int)($input['account_id'] ?? 0);
-                $zone = $this->db->one('SELECT * FROM zones WHERE account_id=? AND cf_id=? FOR UPDATE', [$account, $input['zone_id'] ?? '']);
+                $zone = $this->db->one("SELECT * FROM zones WHERE account_id=? AND cf_id=? AND status<>'archived' FOR UPDATE", [$account, $input['zone_id'] ?? '']);
                 if (!$zone) { throw new AppException('请先同步账号 Zone，再选择 SaaS Zone'); }
                 if ($this->db->value('SELECT id FROM profiles WHERE account_id=? AND zone_id=? AND deleted_at IS NULL',[$account,$zone['cf_id']])) { throw new AppException('该账号的 SaaS Zone 已有配置，请编辑现有配置或增加回源预设',409); }
                 $target=trim((string)($input['cname_target']??''));
@@ -101,7 +101,7 @@ final class Configuration
         if ($resource==='profiles') { $count+=(int)$this->db->value('SELECT COUNT(*) FROM origins WHERE profile_id=? AND deleted_at IS NULL',[$id]); }
         if (in_array($resource,['entries','origins'],true)) {
             $path=$resource==='entries'?'$.entry.id':'$.origin.id';
-            $count+=(int)$this->db->value("SELECT COUNT(*) FROM domain_changes WHERE status IN ('queued','applying','restoring','rollback_failed') AND CAST(JSON_UNQUOTE(JSON_EXTRACT(to_config,?)) AS UNSIGNED)=?",[$path,$id]);
+            $count+=(int)$this->db->value("SELECT COUNT(*) FROM domain_changes WHERE status IN ('queued','applying','restoring','rollback_failed') AND (CAST(JSON_UNQUOTE(JSON_EXTRACT(to_config,?)) AS UNSIGNED)=? OR CAST(JSON_UNQUOTE(JSON_EXTRACT(from_config,?)) AS UNSIGNED)=?)",[$path,$id,$path,$id]);
         }
         return $count;
     }
@@ -133,7 +133,7 @@ final class Configuration
             }
             if ($resource==='profiles') {
                 $account=(int)($input['account_id']??$old['account_id']);$zoneId=(string)($input['zone_id']??$old['zone_id']);
-                $zone=$this->db->one('SELECT * FROM zones WHERE account_id=? AND cf_id=?',[$account,$zoneId]);
+                $zone=$this->db->one("SELECT * FROM zones WHERE account_id=? AND cf_id=? AND status<>'archived'",[$account,$zoneId]);
                 if (!$zone) { throw new AppException('请选择已同步的 SaaS Zone'); }
                 $cnameInput=(string)($input['cname_target']??$old['cname_target']);
                 $data+=['account_id'=>$account,'zone_id'=>$zoneId,'zone_name'=>$zone['name'],'cname_target'=>$old['cname_target']===''&&trim($cnameInput)===''?'':Validator::hostname($cnameInput),'fallback_origin'=>Validator::hostname((string)($input['fallback_origin']??$old['fallback_origin']))];
@@ -192,6 +192,7 @@ final class Configuration
         return $this->db->operationalLock(fn():array=>$this->db->transaction(function()use($resource,$id,$actor,$prepare):array{
             $prepare();
             $this->db->run('UPDATE '.$resource.' SET active=0,deleted_at=UTC_TIMESTAMP() WHERE id=?',[$id]);
+            if($resource==='entries'){(new UnusedResources($this->db))->releaseEntry($id);}
             (new Audit($this->db))->write($actor,'config.deleted','移除配置 '.$resource.' #'.$id.'，云端资源不变，历史记录保留');
             return ['deleted'=>true];
         }));
@@ -206,7 +207,7 @@ final class Configuration
         $this->db->transaction(function()use($account,$zones):void{
             // A slow sync may finish after the local account has been removed.
             if(!$this->db->value('SELECT id FROM accounts WHERE id=? AND active=1 AND deleted_at IS NULL FOR UPDATE',[$account])){throw new AppException('Cloudflare 账号不存在或已停用');}
-            $this->db->run("UPDATE zones SET status='unavailable' WHERE account_id=?",[$account]);
+            $this->db->run("UPDATE zones SET status='unavailable' WHERE account_id=? AND status<>'archived'",[$account]);
             foreach ($zones as $zone) {
                 $this->db->run('INSERT INTO zones(account_id,cf_id,name,status) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE name=VALUES(name),status=VALUES(status)', [$account, $zone['id'], $zone['name'], $zone['status']]);
             }

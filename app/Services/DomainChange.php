@@ -165,6 +165,9 @@ final class DomainChange
     }
     private function restore(array $domain,array $job,array $change,array $from,array $to,array $context):void
     {
+        if(empty($context['automatic'])){
+            (new DomainConfig($this->db))->assertAvailable($from,(int)$domain['dns_account_id']);
+        }
         if (DnsMode::preferred($from)) { (new EntryAlias($this->db))->ensure($domain,$job,$from,$this->cloud);(new ManagedOrigin($this->db))->ensure($domain,$job,$from,$this->cloud); }
         $before=$change['remote_before_json']?json_decode($change['remote_before_json'],true):null;
         $after=$change['remote_after_json']?json_decode($change['remote_after_json'],true):$before;

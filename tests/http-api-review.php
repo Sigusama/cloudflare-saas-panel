@@ -27,9 +27,13 @@ expectHttp(requestHttp('/api/v1/config','POST',[],$reviewAuth,false)['status']==
 $database->run("UPDATE dns_operations SET status='failed',attempts=1 WHERE id=?",[$operationId]);
 $dnsProgress=requestHttp('/api/v1/dns-operations/'.$operationId,'GET',null,$reviewAuth,false)['json']['data']['progress'];
 expectHttp($dnsProgress['failure_count']===1&&$dnsProgress['retry_count']===0&&!$dnsProgress['retry_pending'],'DNS operation exposes first failure without claiming a retry');
+$disabledRetry=requestHttp('/api/v1/dns-operations/'.$operationId.'/retry','POST',[],$reviewAuth,false);
+expectHttp($disabledRetry['status']===422&&$database->value('SELECT status FROM dns_operations WHERE id=?',[$operationId])==='failed','retry leaves a disabled DNS account and its task untouched');
+expectHttp(requestHttp('/api/admin/accounts/'.$rawAccount,'PATCH',['active'=>true],$headers)['status']===200,'restore fixture DNS access before the authorized retry');
 $retryDns=requestHttp('/api/v1/dns-operations/'.$operationId.'/retry','POST',[],$reviewAuth,false);
 expectHttp($retryDns['status']===202&&(int)$retryDns['json']['data']['operation_id']===$operationId,'public API retries failed DNS operations using the original baseline');
 expectHttp(requestHttp('/api/v1/dns-operations/'.$operationId.'/retry','POST',[],$reviewAuth,false)['status']===409,'DNS retry rejects a second transition while already queued');
+requestHttp('/api/admin/accounts/'.$rawAccount,'PATCH',['active'=>false],$headers);
 requestHttp('/api/v1/domains/'.$reviewDomain,'DELETE',['mode'=>'forget'],$reviewAuth,false);
 $fixtureName='cleanup-'.bin2hex(random_bytes(5)).'.customer.test';
 $fixture=requestHttp('/api/v1/domains','POST',[...$payload,'hostnames'=>[$fixtureName]],$reviewAuth,false)['json']['data']['items'][0];
