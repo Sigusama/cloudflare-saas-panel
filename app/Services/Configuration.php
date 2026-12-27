@@ -137,6 +137,8 @@ final class Configuration
                 $data+=['kind'=>$kind,'targets'=>Validator::json($targets)];
                 $validateAlias=array_intersect(['zone_id','zone_ref','record_name','hostname'],array_keys($input))||$kind!==$old['kind']||$data['targets']!==$old['targets'];
                 $data+=$validateAlias?(new EntryAlias($this->db))->fields($input,$kind,$targets,$old):['zone_ref'=>$old['zone_ref'],'hostname'=>$old['hostname']];
+                // Saving invalidates older deletion consent even when a target is changed back.
+                $data['target_version']=(int)$old['target_version']+1;
                 $aliasChanged=$data['hostname']!==$old['hostname']||(string)$data['zone_ref']!==(string)$old['zone_ref']||$kind!==$old['kind']||$data['targets']!==$old['targets'];
                 if($aliasChanged&&(!empty($old['hostname'])||!empty($data['hostname']))&&($this->references('entries',$id)>0||$this->db->value('SELECT entry_id FROM entry_routes WHERE entry_id=?',[$id]))){throw new AppException('共享入口已被引用或开始部署，修改解析会影响多条记录；请新建入口后逐条切换',409,'entry_in_use');}
             }

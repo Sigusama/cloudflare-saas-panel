@@ -81,6 +81,47 @@ use Panel\Jobs\Worker;
     check(count($cf->requests)===$calls&&array_slice($audit(),0,count($before))===$before,'history cleanup retains old audit rows without provider calls');
     check((int)$db->value("SELECT count(*) FROM audit_logs WHERE event='entry.invalid_archived'")>=3,'entry archiving appends individual audit events');
     rejects(fn()=>$confirm($p),409,'cleanup token cannot be replayed');
+
+    // A prior deletion is not authority over a new draft, even at the same prefix.
+    $rebuilt=$alias('Named','edge.targets.test','alias');
+    $newPrefix=$alias('New prefix','edge.targets.test','next-alias');
+    $newDraft=$alias('Unbound','edge.targets.test');
+    $reused=$preview();
+    foreach([$rebuilt,$newPrefix,$newDraft] as $newId){
+        check($state($newId)==='missing'&&!$includes($reused,$newId),'same-name recreation cannot inherit a deleted entry receipt #'.$newId);
+    }
+    check($rebuilt!==$named&&$get($rebuilt)['hostname']==='alias.targets.test','a released prefix belongs only to its new entry');
+    $cf->records['again']=['name'=>'edge.targets.test','id'=>'again','type'=>'CNAME','content'=>'other.test','proxied'=>false,'ttl'=>60];
+    $sync();
+    $beforeEdit=$plan([$ref('again')])['items'][0];
+    $roundTrip=function(int $id,string $target)use($configs):void{
+        foreach(['temporary.other.test',$target] as $value){
+            $configs->update('entries',$id,['targets'=>[$value]],'user:1');
+        }
+    };
+    $roundTrip($rebuilt,'edge.targets.test');
+    $stale=$plan([$submit($beforeEdit,[$rebuilt])],false);
+    check($stale['items'][0]['error']['code']==='dns_references_changed','edit and revert invalidates deletion preview even with identical fields');
+    $fresh=$plan([$ref('again')])['items'][0];
+    $submitAgain=$plan([$submit($fresh,[$rebuilt])],false)['items'][0];
+    $opId=$submitAgain['operation_id'];
+    $options=json_decode($db->value('SELECT options_json FROM dns_operations WHERE id=?',[$opId]),true);
+    check($options['entry_versions'][$rebuilt]===3&&$options['entry_versions'][$newDraft]===1&&$options['entry_versions'][$newPrefix]===1,'fresh deletion binds only the reviewed versions including unchecked entries');
+    $roundTrip($rebuilt,'edge.targets.test');
+    $lateDraft=$alias('After submission','edge.targets.test');
+    tick($worker,$db);
+    $p=$preview();
+    check(!isset($cf->records['again'])&&$alive($rebuilt)&&!$includes($p,$rebuilt)&&!$includes($p,$lateDraft),'queued removal skips edited and newly added entries');
+    check($includes($p,$newDraft)&&$includes($p,$newPrefix),'a new DNS lifecycle issues its own receipts for unedited entries');
+    $roundTrip($newDraft,'edge.targets.test');
+    rejects(fn()=>$confirm($p),409,'cleanup confirmation expires after a target round trip');
+    $p=$preview();
+    check(!$includes($p,$newDraft)&&$includes($p,$newPrefix),'fresh preview excludes the revised target while retaining eligible peers');
+    $db->run("UPDATE dns_operations SET options_json='{}' WHERE id=?",[$opId]);
+    check(!$includes($preview(),$newPrefix),'legacy DNS receipts without a binding cannot authorize cleanup');
+    $db->run('UPDATE dns_operations SET options_json=? WHERE id=?',[json_encode($options),$opId]);
+    $confirm($preview());
+    check(!$alive($newPrefix)&&$alive($rebuilt)&&$alive($newDraft)&&$alive($lateDraft),'confirmation retires only an unchanged entry of this generation');
     $sibling=$alias('Multi-address','sibling.targets.test');
     $queue=function($key,$id)use($ref,$plan,$submit){
         $item=$plan([$ref($key)])['items'][0];
@@ -144,15 +185,27 @@ use Panel\Jobs\Worker;
     check($service->detail($managed)['status']==='active','managed preferred business active');
     $linked=$alias('Managed link','managed.targets.test','spare');
     $kept=$alias('Managed retained','managed.targets.test');
+    $edited=$alias('Managed edited','managed.targets.test');
     $sync();
     $item=$plan([['id'=>$managed,'expected_version'=>1]])['items'][0];
     check(in_array($linked,$offered($item),true),'managed removal offers eligible target');
-    $payload=$submit($item,[$linked])+['mode'=>'delete_records'];
+    $payload=$submit($item,[$linked,$edited])+['mode'=>'delete_records'];
     rejects(fn()=>$service->remove($managed,$payload,'api:1'),403,'direct DELETE cannot bypass entry admin restrictions');
     rejects(fn()=>$service->remove($managed,array_diff_key($payload,['expected_rrset'=>1]),'user:1'),409,'managed opt-in needs the DNS baseline');
-    $service->remove($managed,$payload,'user:1');
+    $removal=$service->remove($managed,$payload,'user:1');
+    $roundTrip($edited,'managed.targets.test');
     check($alive($linked),'managed opt-in waits for actual removal');
     tick($worker,$db);
     check(!$alive($linked)&&$alive($kept)&&$includes($preview(),$kept),'verified managed removal archives selected entry and leaves evidence for history cleanup');
+    $same=$alias('Managed link','managed.targets.test','spare');
+    $p=$preview();
+    check($alive($edited)&&!$includes($p,$edited)&&!$includes($p,$same),'managed receipt cannot transfer to a revised entry or a replacement at the same prefix');
+    $ctx=json_decode($db->value('SELECT context_json FROM jobs WHERE id=?',[$removal['job_id']]),true);
+    $legacy=$ctx;unset($legacy['entry_versions']);
+    $db->run('UPDATE jobs SET context_json=? WHERE id=?',[json_encode($legacy),$removal['job_id']]);
+    check(!$includes($preview(),$kept),'unbound legacy managed deletion stays in history without authorizing cleanup');
+    $db->run('UPDATE jobs SET context_json=? WHERE id=?',[json_encode($ctx),$removal['job_id']]);
+    $confirm($preview());
+    check(!$alive($kept)&&$alive($same)&&$alive($edited),'managed cleanup preserves new and edited drafts after confirmation');
     check($cf->records['normal']===$original&&array_slice($audit(),0,count($prior))===$prior,'unrelated DNS and audit unchanged');
 })();

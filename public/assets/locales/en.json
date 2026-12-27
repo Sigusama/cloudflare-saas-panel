@@ -1410,7 +1410,7 @@
   "仅在同名解析全部删除、入口仍未部署且无人使用时移除本地配置。不勾选则保留。": "Only remove selected local entries if no address remains and the entries are still undeployed and unused. Leave unchecked to keep them.",
   "失效优选入口": "Broken preferred entries",
   "只归档有解析删除凭据且未使用的失效入口，同时处理闲置回源、入口前缀和失效快照。不会删除云端 DNS。": "Archive unused entries with a confirmed DNS deletion and clean up unused origins, entry names and stale cache. Cloud DNS records stay intact.",
-  "缺少解析删除凭据，保留配置": "No verified DNS deletion. Configuration retained",
+  "没有匹配当前入口和版本的删除凭据，已保留": "No DNS deletion matches this entry and revision. Entry retained",
   "已部署入口的解析缺失或变化，请手动核实": "Deployed entry records are missing or have changed. Check them manually",
   "入口解析缺失": "Entry records missing",
   "入口解析已变化": "Entry records changed",

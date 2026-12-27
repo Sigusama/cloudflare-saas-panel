@@ -390,7 +390,7 @@ if (document.body.hasAttribute('data-panel')) {
             number.textContent=value;name.textContent=label;stat.append(number,name);cleanupSummary.append(stat);
         }
         cleanupList.replaceChildren();
-        const reasons={deployed:L('已部署入口的解析缺失或变化，请手动核实'),no_receipt:L('缺少解析删除凭据，保留配置'),active:L('账号状态异常'),in_use:L('仍被配置、域名或未结束的任务引用'),ambiguous:L('数据归属不明确')};
+        const reasons={deployed:L('已部署入口的解析缺失或变化，请手动核实'),no_receipt:L('没有匹配当前入口和版本的删除凭据，已保留'),active:L('账号状态异常'),in_use:L('仍被配置、域名或未结束的任务引用'),ambiguous:L('数据归属不明确')};
         for(const item of [...(plan.items??[]),...plan.skipped]){
             const row=document.createElement('div'),title=document.createElement('strong'),info=document.createElement('small');
             row.className='cleanup-account';

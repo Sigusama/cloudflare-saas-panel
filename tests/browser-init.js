@@ -336,14 +336,17 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             }
             await go('entries');
             await one('#entries-list .list-item').first().waitFor({state:'visible'});
-            assert.equal(await one('#entries-list .list-item').count(),4);
+            assert.equal(await one('#entries-list .list-item').count(),5);
             assert.equal(await one('.entry-health.present').count(),2);
             assert.equal(await one('.entry-health.unknown').count(),1);
-            assert.match(await one('.entry-health.missing').textContent(),locale==='en'?/Target record missing/:/目标缺少解析/);
+            assert.equal(await one('.entry-health.missing').count(),2);
+            assert.match(await one('.entry-health.missing').first().textContent(),locale==='en'?/Target record missing/:/目标缺少解析/);
             await click('#preview-entry-cleanup');
             await visible('#confirm-account-cleanup:enabled');
             assert.equal(await one('#cleanup-scope').inputValue(),'resources');
             assert.match(await one('#account-cleanup-list').textContent(),/Removed <i>draft<\/i>.*removed\.first\.test/);
+            const skippedDraft=one('#account-cleanup-list .cleanup-account').filter({hasText:'Replacement draft'});
+            assert.match(await skippedDraft.locator('.cleanup-skip').textContent(),locale==='en'?/matches this entry and revision/:/当前入口和版本/);
             assert.equal(await one('#account-cleanup-list i').count(),0);
             await click('#cancel-account-cleanup');
             console.log('PASS entry health, cleanup preview and scoped consent '+locale+' '+page.viewportSize().width);

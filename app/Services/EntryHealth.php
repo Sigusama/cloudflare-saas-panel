@@ -173,13 +173,15 @@ final class EntryHealth
         return $a['status']==='present'&&!$a['wildcard']&&$this->unused($entry);
     }
 
-    /** Only a successful, attributable address deletion authorizes historical cleanup.
-     * A newly planned target that never existed can also be missing from a snapshot. */
-    private function receipt(string $name,array $zone,string $time):?string
+    /** Never infer entry ownership from a matching name. Older tasks have no binding. */
+    private function receipt(string $name,array $zone,string $time,array $entry):?string
     {
-        foreach($this->db->run("SELECT record_id,before_json,id FROM dns_operations WHERE zone_ref=? AND hostname=?
+        $id=(int)$entry['id'];$version=(int)$entry['target_version'];
+        foreach($this->db->run("SELECT record_id,before_json,id,options_json FROM dns_operations WHERE zone_ref=? AND hostname=?
             AND action='delete' AND write_planned=1 AND status='completed' AND after_json IS NULL AND created_at<=?
             AND domain_id IS NULL ORDER BY id DESC",[$zone['id'],$name,$time]) as $op){
+            $options=json_decode($op['options_json'],true);
+            if(($options['entry_versions'][$id]??null)!==$version){continue;}
             $record=json_decode($op['before_json'],true)[0]??null;
             if(($record['name']??null)===$name&&($record['id']??null)===$op['record_id']
                 &&in_array($record['type']??null,['A','AAAA','CNAME'],true)){return 'dns:'.$op['id'];}
@@ -191,6 +193,7 @@ final class EntryHealth
             AND j.status='completed' AND j.created_at<=? ORDER BY c.id DESC",[$zone['account_id'],$zone['cf_id'],$name,$time]) as $change){
             $before=json_decode($change['before_json'],true);
             $ctx=JobPolicy::context($change);
+            if(($ctx['entry_versions'][$id]??null)!==$version){continue;}
             if(($ctx['mode']??'')==='delete_records'&&($before['name']??null)===$name&&($before['id']??null)===$change['record_id']
                 &&($ctx['remove_dns'][$change['record_id']]??null)===ObservedDns::fingerprint([$before])){return 'change:'.$change['id'];}
         }
@@ -209,7 +212,7 @@ final class EntryHealth
             ||$this->db->value("SELECT 1 FROM domains WHERE hostname=? AND deleted_at IS NULL LIMIT 1",[$name])){
             return ['reason'=>'in_use'];
         }
-        $proof=$this->receipt($name,$zone,$a['synced_at']);
+        $proof=$this->receipt($name,$zone,$a['synced_at'],$entry);
         if(!$proof){return ['reason'=>'no_receipt'];}
         return ['target'=>$name,'zone_id'=>(int)$zone['id'],'synced_at'=>$a['synced_at'],'receipt'=>$proof];
     }
@@ -248,7 +251,8 @@ final class EntryHealth
                     $id=$item['entry_id'];
                     $entry=$db->one('SELECT * FROM entries WHERE id=? AND deleted_at IS NULL FOR UPDATE',[$id]);
                     $proof=$entry?$health->missing($entry):null;
-                    if(($proof['target']??null)!==$name||$entry['name']!==$item['name']||$entry['hostname']!==$item['hostname']
+                    if(($proof['target']??null)!==$name||($item['target_version']??null)!==(int)$entry['target_version']
+                        ||$entry['name']!==$item['name']||$entry['hostname']!==$item['hostname']
                         ||(int)$entry['zone_ref']!==$item['zone_ref']){
                         (new Audit($db))->write('worker','entry.cleanup_skipped',$source.' 保留入口 #'.$id.'，配置或引用已变化，或缺少删除凭据');
                         continue;
@@ -270,7 +274,7 @@ final class EntryHealth
     {
         $id=(int)$entry['id'];
         $changed=$this->db->run("UPDATE entries SET active=0,deleted_at=UTC_TIMESTAMP(),hostname=NULL,zone_ref=NULL
-            WHERE id=? AND deleted_at IS NULL AND active=1",[$id]);
+            WHERE id=? AND target_version=? AND deleted_at IS NULL AND active=1",[$id,(int)$entry['target_version']]);
         if(!$changed->rowCount()){throw new AppException('待清理的数据已变化，请重新预览',409,'cleanup_preview_changed');}
         (new Audit($this->db))->write($actor,'entry.invalid_archived','归档失效优选入口 #'.$id.' '.$entry['name'].' → '.self::target($entry).' · '.$reason);
     }

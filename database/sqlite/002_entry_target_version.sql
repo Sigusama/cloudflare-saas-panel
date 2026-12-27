@@ -1,0 +1,1 @@
+ALTER TABLE entries ADD COLUMN target_version INTEGER NOT NULL DEFAULT 1;

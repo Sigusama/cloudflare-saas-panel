@@ -79,9 +79,10 @@ if($mode==='multiple'){
     $db->run("INSERT INTO entries(name,kind,targets) VALUES('Other draft','cname',?)",[json_encode(['linked.first.test'])]);
     $db->run("INSERT INTO entries(name,kind,targets) VALUES('Draft <b>edge</b>','cname',?)",[json_encode(['www.first.test'])]);
     $db->run("INSERT INTO entries(name,kind,targets) VALUES('Removed <i>draft</i>','cname',?)",[json_encode(['removed.first.test'])]);
+    $db->run("INSERT INTO entries(name,kind,targets) VALUES('Replacement draft','cname',?)",[json_encode(['removed.first.test'])]);
     $db->run("INSERT INTO dns_operations(zone_ref,record_id,hostname,action,actor,before_json,options_json,status,write_planned)
-        VALUES(1,'gone','removed.first.test','delete','test',?,'{}','completed',1)",[
-        json_encode([['id'=>'gone','name'=>'removed.first.test','type'=>'A','content'=>'192.0.2.37']])]);
+        VALUES(1,'gone','removed.first.test','delete','test',?,?,'completed',1)",[
+        json_encode([['id'=>'gone','name'=>'removed.first.test','type'=>'A','content'=>'192.0.2.37']]),json_encode(['entry_versions'=>[4=>1]])]);
     $db->run("INSERT INTO settings(name,value) VALUES('demo_inventory_json',?)",[json_encode([
         '1'=>['dns'=>$cache->snapshot(1)['records']]])]);
 }

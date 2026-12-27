@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.37`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.38`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -76,11 +76,13 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 
 ## 优选入口检查与清理
 
-`GET /api/v1/config` 的 `entries[]` 新增两个可空字段。判断依据是本地快照，不发起外部网络请求。
+`GET /api/v1/config` 的 `entries[]` 返回入口版本和两个可空的状态字段。状态来自本地快照，不发起外部网络请求。
 
+- `target_version` 是从 1 开始的只读整数，每次成功保存入口后递增。删除预览中的 `entry_target` 引用也包含该字段，服务端将入口 ID 与版本纳入 `expected_references`。请原样传回指纹，无需自行提交版本号。
 - `target_status` 对 CNAME 的直接目标返回 `present`（存在 A、AAAA 或 CNAME）、`missing`（没有对应地址）或 `unknown`（无法可靠判断）。标准入口与 IP 组返回 null。
 - `route_status` 将已部署的入口与其部署回执比对，返回 `matched`、`missing`、`changed` 或 `unknown`。未部署时为 null。解析匹配不保证业务 HTTPS 正常。
-- 用管理员会话预览 `scope=resources`。可归档的入口以 `kind=invalid_entries` 列出。每项都有入口名称和目标，`totals.invalid_entries` 是可归档数量。缺少删除凭据的目标标记 `no_receipt`，被引用或受保护的配置标记 `in_use`，已部署入口的解析缺失或变化标记 `deployed`，均列入 `skipped`。确认会处理同一预览内的全部资源，请核对完整清单。
+- 用管理员会话预览 `scope=resources`。可归档的入口以 `kind=invalid_entries` 列出。每项都有入口名称和目标，`totals.invalid_entries` 是可归档数量。确认会处理同一预览内的全部资源，请核对完整清单。
+- `skipped` 中的 `no_receipt` 表示没有匹配当前入口 ID 和版本的删除凭据，例如同名重建、编辑后改回原目标或仅有 beta.37 及更早的记录。`in_use` 表示配置被引用或受保护。`deployed` 表示已部署入口的解析缺失或变化。
 - 预览只查询本地数据。清理前请同步相关主域名。已标记待同步、快照超过 24 小时、无权限或目标归属不明确时，不会自动归档。历史清理不修改云端记录，保留已存在的审计日志。
 
 ## DNS 删除保护

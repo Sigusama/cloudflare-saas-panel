@@ -36,8 +36,7 @@ final class DnsOperations
         (new DnsProtection($this->db))->mutation($zone,$before,$after);
         $review=$action==='delete'?($reviewer??new DnsReferences($this->db,$zone))->review($before['name'],$before['type']):[];
         if($review&&!$preview){
-            $selected=DnsReferences::confirm($review,$reference,$actor);
-            if($selected){$options['entry_cleanup']=$selected;}
+            $options+=DnsReferences::confirm($review,$reference,$actor);
         }
         $references=$review['references']??$this->references($zone,$before['name']);
         $unchanged=$after!==null&&ObservedDns::fingerprint($beforeSet)===ObservedDns::fingerprint($after);

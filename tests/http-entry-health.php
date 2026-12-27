@@ -28,8 +28,9 @@ use Panel\Core\Validator;
     $operation=(int)$result['json']['data']['items'][0]['operation_id'];
     $options=json_decode($database->value('SELECT options_json FROM dns_operations WHERE id=?',[$operation]),true);
     expectHttp($result['status']===202&&$options['entry_cleanup'][0]['entry_id']===$id&&$status()==='present','HTTP administrator consent is queued without early archival');
-    // Simulate a pre-upgrade completed operation to exercise historical recovery.
-    $database->run("UPDATE dns_operations SET write_planned=1,status='completed',options_json='{}' WHERE id=?",[$operation]);
+    // Complete the DNS deletion without immediate archival to exercise historical recovery.
+    expectHttp(($options['entry_versions'][$id]??null)===$ref['target_version'],'HTTP deletion stores the reviewed target version');
+    $database->run("UPDATE dns_operations SET write_planned=1,status='completed' WHERE id=?",[$operation]);
     $sync($rawFixture);
     expectHttp($status()==='missing','HTTP config detects the missing destination');
     $cleanup='/api/admin/accounts/cleanup/';
@@ -43,4 +44,12 @@ use Panel\Core\Validator;
     $before=(int)$database->value('SELECT COUNT(*) FROM audit_logs');
     $result=requestHttp($cleanup.'confirm','POST',$confirm,$headers);
     expectHttp($result['status']===200&&$status()===null&&(int)$database->value('SELECT COUNT(*) FROM audit_logs')>=$before+2,'HTTP confirmation archives the local entry and appends audit events');
+    $replacement=(int)requestHttp('/api/admin/entries','POST',['name'=>'Health '.$rawZoneName,'kind'=>'cname','targets'=>[$name]],$headers)['json']['data']['id'];
+    $entries=requestHttp('/api/v1/config','GET',null,$actionAuth,false)['json']['data']['entries'];
+    $current=array_column($entries,null,'id')[$replacement];
+    expectHttp($replacement!==$id&&$current['target_status']==='missing'&&$current['target_version']===1,'HTTP new draft has an independent identity at the same target');
+    $p=requestHttp($cleanup.'preview','POST',['scope'=>'resources'],$headers)['json']['data'];
+    expectHttp(!in_array($replacement,array_column($p['items'],'id'),true)&&
+        in_array($replacement,array_column(array_filter($p['skipped'],fn($r)=>$r['reason']==='no_receipt'),'id'),true),
+        'HTTP same-name replacement is skipped without matching evidence');
 })();

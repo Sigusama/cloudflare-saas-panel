@@ -26,7 +26,7 @@ final class DnsReferences
         $zone=$this->zone;
         $health=new EntryHealth($this->db);
         // A target may be configured before it has a zone, route or business.
-        foreach($this->db->run("SELECT e.id,e.name,e.hostname,e.zone_ref,e.kind,e.targets,e.active,e.deleted_at,r.state
+        foreach($this->db->run("SELECT e.id,e.name,e.hostname,e.zone_ref,e.kind,e.targets,e.target_version,e.active,e.deleted_at,r.state
             FROM entries e LEFT JOIN entry_routes r ON r.entry_id=e.id WHERE e.deleted_at IS NULL") as $e){
             $info=['hostname'=>$e['hostname'],'deployed'=>$e['state']==='applied'];
             if((int)$e['zone_ref']===(int)$zone['id']){
@@ -36,7 +36,7 @@ final class DnsReferences
                 $target=EntryHealth::target($e);
                 if($target&&Validator::zoneMatches($target,$zone['name'])){
                     $this->add($target,'entry_target',(string)$e['id'],$e['name'],$info+[
-                        'entry_id'=>(int)$e['id'],'zone_ref'=>(int)$e['zone_ref'],
+                        'entry_id'=>(int)$e['id'],'target_version'=>(int)$e['target_version'],'zone_ref'=>(int)$e['zone_ref'],
                         'removable'=>$health->selectable($e,(int)$zone['id']),
                     ]);
                 }
@@ -85,7 +85,13 @@ final class DnsReferences
         if(!is_string($expected)||!hash_equals($review['expected_references'],$expected)){
             throw new AppException('请重新预览并确认 DNS 引用后再删除',409,'dns_references_changed');
         }
-        if($selected===[]){return [];}
+        // Bind all reviewed targets for history. Only admin selection grants immediate cleanup.
+        $versions=[];
+        foreach($review['reference_details'] as $ref){
+            if($ref['kind']==='entry_target'){$versions[$ref['entry_id']]=$ref['target_version'];}
+        }
+        $context=$versions?['entry_versions'=>$versions]:[];
+        if($selected===[]){return $context;}
         if(!str_starts_with($actor,'user:')){throw new AppException('此操作仅限管理员会话',403,'admin_required');}
         if(!is_array($selected)||!array_is_list($selected)){throw new AppException('请选择预览中可移除的优选入口');}
         $allowed=[];
@@ -97,6 +103,6 @@ final class DnsReferences
             if(!is_int($id)||!isset($allowed[$id])){throw new AppException('请选择预览中可移除的优选入口',409,'invalid_entry_selection');}
             $plan[]=$allowed[$id];unset($allowed[$id]);
         }
-        return $plan;
+        return $context+['entry_cleanup'=>$plan];
     }
 }
