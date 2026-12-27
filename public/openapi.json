@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.35",
+    "version": "0.1.0-beta.36",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -855,7 +855,7 @@
             }
           }
         },
-        "description": "Preview defaults to true and returns 200 without provider writes or queued work. Confirmation uses preview=false and returns 202. Check every item: partial failure is represented in summary/items. Raw preferred conversion confirmation requires expected_rrset from the preview. Send the managed deletion preview's expected_rrset back on submission. Active origins, entry records, and pending dependencies are protected from raw changes. Only A/AAAA/CNAME can change proxy mode. Raw deletion uses delete_records; update applies to raw records only."
+        "description": "Preview defaults to true and returns 200 without provider writes or queued work. Confirmation uses preview=false and returns 202. Check every item: partial failure is represented in summary/items. Raw preferred conversion confirmation requires expected_rrset from the preview. Send the managed deletion preview's expected_rrset back on submission. Active origins, entry records, and pending dependencies are protected from raw changes. Only A/AAAA/CNAME can change proxy mode. Raw deletion uses delete_records; update applies to raw records only. For delete_records, review reference_details and return expected_references per ready item. An unconfirmed or changed dependency fails only that item with dns_references_changed. Acknowledgement cannot override dns_in_use."
       }
     },
     "/api/v1/domains": {
@@ -1483,7 +1483,8 @@
               }
             }
           }
-        }
+        },
+        "description": "For delete_records, preview this managed record using POST /api/v1/zones/{zone_id}/records/bulk first. Include expected_references when dependencies exist. A missing or stale acknowledgement returns 409."
       }
     },
     "/api/v1/domains/{id}/retry": {
@@ -1613,12 +1614,7 @@
                   "null"
                 ],
                 "properties": {
-                  "expected_rrset": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$",
-            "description": "DNS baseline fingerprint from the managed delete_records preview. The worker checks each record ID and payload before deleting."
-          },
-          "expected_job_id": {
+                  "expected_job_id": {
                     "type": "integer",
                     "minimum": 1
                   },
@@ -3827,6 +3823,45 @@
               },
               "delete_after_cleanup": {
                 "type": "boolean"
+              },
+              "last_https_failure": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "Most recent failed HTTPS attempt for this task, including failures that recovered. Times are elapsed milliseconds from start. DNS lookup failures can precede cURL.",
+                "properties": {
+                  "failure_code": {
+                    "type": "string"
+                  },
+                  "error": {
+                    "type": "string"
+                  },
+                  "checked_at": {
+                    "type": "string"
+                  },
+                  "curl_errno": {
+                    "type": "integer"
+                  },
+                  "http_status": {
+                    "type": "integer"
+                  },
+                  "connect_ms": {
+                    "type": "number"
+                  },
+                  "tls_ms": {
+                    "type": "number"
+                  },
+                  "ttfb_ms": {
+                    "type": "number"
+                  },
+                  "total_ms": {
+                    "type": "number"
+                  },
+                  "retry": {
+                    "type": "boolean"
+                  }
+                }
               }
             },
             "required": [
@@ -4254,6 +4289,55 @@
                     }
                   },
                   "additionalProperties": true
+                },
+                "references": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "reference_details": {
+                  "type": "array",
+                  "description": "Local references from panel configuration and the current zone DNS snapshot. Entries can exist without a deployed hostname.",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "name"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "entry",
+                          "entry_target",
+                          "domain",
+                          "profile",
+                          "cname"
+                        ]
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "hostname": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "deployed": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                },
+                "expected_references": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$",
+                  "description": "Copy the expected_references value from the deletion preview after reviewing reference_details. Required for referenced DNS records. Re-preview on dns_references_changed."
+                },
+                "expected_rrset": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
                 }
               },
               "required": [
@@ -4497,6 +4581,16 @@
             "type": "integer",
             "minimum": 1,
             "description": "Optional guard for failed-record cleanup. A job change or a recovered active record returns 409."
+          },
+          "expected_rrset": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "DNS baseline fingerprint from the managed delete_records preview. The worker checks each record ID and payload before deleting."
+          },
+          "expected_references": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "Copy the expected_references value from the deletion preview after reviewing reference_details. Required for referenced DNS records. Re-preview on dns_references_changed."
           }
         },
         "required": [
@@ -4570,6 +4664,11 @@
                 "type": "string",
                 "pattern": "^[a-f0-9]{64}$",
                 "description": "Return the preview fingerprint when deleting managed records."
+              },
+              "expected_references": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$",
+                "description": "Copy the expected_references value from the deletion preview after reviewing reference_details. Required for referenced DNS records. Re-preview on dns_references_changed."
               }
             },
             "required": [
@@ -4595,6 +4694,11 @@
               },
               "changes": {
                 "$ref": "#/components/schemas/RecordChanges"
+              },
+              "expected_references": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$",
+                "description": "Copy the expected_references value from the deletion preview after reviewing reference_details. Required for referenced DNS records. Re-preview on dns_references_changed."
               }
             },
             "required": [

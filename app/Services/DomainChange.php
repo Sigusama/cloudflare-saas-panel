@@ -132,7 +132,7 @@ final class DomainChange
                 if (DnsMode::preferred($to)) {
                     $remote=$this->remote($domain,$to);
                     if (($remote['status']??'')!=='active'||($remote['ssl']['status']??'')!=='active') { throw new AppException('切换后主机名或证书尚未就绪',503); }
-                    $result=$this->diagnostics->check($domain['hostname'],Diagnostics::forConfig($to));
+                    $result=$this->diagnostics->checkForJob($this->db,$domain,$job,$to);
                     if (!empty($result['success'])) { $fresh=$this->db->one('SELECT * FROM domains WHERE id=?',[$domain['id']]);$this->dnsChanges->cleanup($fresh,$job,$dns); }
                 } else { $result=DnsMode::verify($domain,$to,$dns); }
                 $this->db->run('UPDATE domains SET diagnostic_json=? WHERE id=?',[Validator::json($result),$domain['id']]);
@@ -187,7 +187,7 @@ final class DomainChange
             if (($remote['status']??'')!=='active'||($remote['ssl']['status']??'')!=='active') { throw new AppException('恢复优选后主机名或证书尚未就绪，稍后重试',503); }
             if (($remote['custom_origin_server']??'')!==($from['origin']['mode']==='custom'?$from['origin']['hostname']:'')) { throw new AppException('恢复优选发现回源已被外部修改，停止覆盖',409); }
         }
-        $result=DnsMode::preferred($from)?$this->diagnostics->check($domain['hostname'],Diagnostics::forConfig($from)):DnsMode::verify($domain,$from,$this->cloud->dns((int)$domain['dns_account_id']));
+        $result=DnsMode::preferred($from)?$this->diagnostics->checkForJob($this->db,$domain,$job,$from):DnsMode::verify($domain,$from,$this->cloud->dns((int)$domain['dns_account_id']));
         if (empty($result['success'])) { throw new AppException('旧配置已写回，但访问检查未通过，将重试',503); }
         if(!empty($context['automatic'])){
             $canClean=true;

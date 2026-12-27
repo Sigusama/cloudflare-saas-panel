@@ -8,7 +8,7 @@ use Panel\Core\{Database,Validator,AppException};
 final class DnsOperations
 {
     public function __construct(private Database $db,private Cloud $cloud) {}
-    public function plan(int $zoneId,array $reference,string $action,array $input,string $actor,bool $preview):array
+    public function plan(int $zoneId,array $reference,string $action,array $input,string $actor,bool $preview,?DnsReferences $reviewer=null):array
     {
         $zone=(new ZoneRecords($this->db))->zone($zoneId,true);
         $id=substr($reference['id'],3);$records=(new ZoneDns($this->db))->snapshot($zoneId)['records'];$matches=array_values(array_filter($records,fn($r)=>$r['id']===$id));
@@ -34,10 +34,13 @@ final class DnsOperations
             }else{$options['changes']=['proxied'=>$mode==='proxied'];if($mode==='proxied'){$options['changes']['ttl']=1;}$after=[array_replace($before,$options['changes'])];}
         }else{throw new AppException('不支持的原 DNS 操作');}
         (new DnsProtection($this->db))->mutation($zone,$before,$after);
-        $references=$this->references($zone,$before['name']);$unchanged=$after!==null&&ObservedDns::fingerprint($beforeSet)===ObservedDns::fingerprint($after);
+        $review=$action==='delete'?($reviewer??new DnsReferences($this->db,$zone))->review($before['name'],$before['type']):[];
+        if($review&&!$preview){DnsReferences::confirm($review,$reference);}
+        $references=$review['references']??$this->references($zone,$before['name']);
+        $unchanged=$after!==null&&ObservedDns::fingerprint($beforeSet)===ObservedDns::fingerprint($after);
         // Preferred mode can still need SaaS adoption even when the DNS targets match.
         if($action==='preferred'){$unchanged=false;}
-        $result=['id'=>$reference['id'],'hostname'=>$before['name'],'expected_fingerprint'=>$reference['expected_fingerprint'],'expected_rrset'=>ObservedDns::fingerprint($beforeSet),'before'=>$beforeSet,'after'=>$after,'references'=>$references,'message'=>$message,'status'=>$unchanged?'unchanged':($preview?'ready':'queued')];
+        $result=$review+['id'=>$reference['id'],'hostname'=>$before['name'],'expected_fingerprint'=>$reference['expected_fingerprint'],'expected_rrset'=>ObservedDns::fingerprint($beforeSet),'before'=>$beforeSet,'after'=>$after,'references'=>$references,'message'=>$message,'status'=>$unchanged?'unchanged':($preview?'ready':'queued')];
         if(isset($options['changes'])){$result['changes']=$options['changes'];}
         if(!$preview&&!$unchanged){
             if($action==='preferred'){$options['approved_dns']=$beforeSet;}

@@ -35,7 +35,7 @@ final class AdoptedDomain
             $this->revalidate($domain,$job,$profile,$remote,$normalized['ssl']['retry_reason']??null);
             return;
         }
-        $result=$this->diagnostics->check($domain['hostname'],Diagnostics::forConfig($config));$this->db->run('UPDATE domains SET diagnostic_json=? WHERE id=?',[Validator::json($result),$domain['id']]);
+        $result=$this->diagnostics->checkForJob($this->db,$domain,$job,$config);$this->db->run('UPDATE domains SET diagnostic_json=? WHERE id=?',[Validator::json($result),$domain['id']]);
         if(empty($result['success'])){throw new AppException($result['error']??'已有域名的 HTTPS 检查未通过',503);}
         if($retry){
             $domain['hostname_status']=$normalized['status'];$domain['ssl_status']=$normalized['ssl']['status'];

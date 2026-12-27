@@ -143,6 +143,10 @@ async function checkPanel(browser, mode, locale, width, url, password) {
     });
     await page.route('**/*', route => {
         const request = route.request(), target = new URL(request.url());
+        if(target.origin===url&&target.pathname==='/api/v1/zones/1/records/bulk'&&request.method()==='POST'){
+            const body=request.postDataJSON();
+            if(body.action==='delete'&&body.preview===true)return route.continue();
+        }
         if (target.origin === url && (request.method()==='GET' ||
             (request.method()==='POST' && ['/login','/logout','/api/admin/accounts/cleanup/preview'].includes(target.pathname)))) return route.continue();
         errors.push('Unexpected request '+request.method()+' '+target.pathname);
@@ -166,7 +170,7 @@ async function checkPanel(browser, mode, locale, width, url, password) {
         assert.equal(await one('#toast.error:visible').count(),0,await one('#toast').textContent());
         assert.equal(await one('body').getAttribute('data-version'),version);
         assert.equal(await one('html').getAttribute('lang'),locale);
-        assert.equal(await one('#stat-total').textContent(),['empty','zones'].includes(mode)?'0':'1');
+        assert.equal(await one('#stat-total').textContent(),{empty:'0',zones:'0',single:'1',multiple:'2'}[mode]);
         assert.equal(await one('#zone-list [data-zone]').count(),{empty:0,zones:2,single:2,multiple:3}[mode]);
         assert.equal(await one('#empty-zones').isVisible(),mode==='empty');
     };
@@ -209,10 +213,40 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             assert.equal(await one('#breadcrumb-title').textContent(),'first.test');
             await click('#domain-rows [data-raw-edit]');
             await close('raw-dns-dialog');
+            if(mode==='multiple'){
+                const confirm=one('#bulk-confirm'),ack=one('#delete-ack');
+                for(const action of ['raw','managed','batch']){
+                    const batch=action==='batch';
+                    if(batch){
+                        if(await one('#select-page').isVisible())await one('#select-page').check();
+                        else for(const box of await one('[data-record-select]').all())await box.check();
+                        await click('#bulk-delete');
+                    }
+                    else await click(action==='raw'?'#domain-rows [data-raw-delete]':'#domain-rows [data-record-delete]');
+                    await visible('#delete-warning');
+                    await visible('#delete-ack:enabled');
+                    assert.equal(await one('#bulk-result-rows tr').count(),batch?3:1);
+                    assert.match(await one('#delete-warning-title').textContent(),batch?/2/:/1/);
+                    assert.match(await one('.dns-reference').first().textContent(),locale==='en'?/Not deployed/:/未部署/);
+                    const reviewText=await one('#bulk-result-rows').textContent();
+                    assert.equal(reviewText.includes('Draft <b>edge</b>'),action!=='managed');
+                    assert.equal(reviewText.includes('Other draft'),action!=='raw');
+                    assert.ok(await confirm.isDisabled());assert.ok(!await ack.isChecked());
+                    await ack.check();assert.ok(await confirm.isEnabled());
+                    const reload=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/records/bulk'));
+                    await click('#bulk-preview');await reload;
+                    await visible('#delete-ack:enabled');
+                    assert.ok(!await ack.isChecked());assert.ok(await confirm.isDisabled());
+                    await close('bulk-dialog');
+                    if(batch)await click('#clear-selection');
+                }
+                console.log('PASS single and batch DNS warnings and recheck '+locale+' '+page.viewportSize().width);
+            }
             if (count) {
                 await click('#domain-rows [data-detail="1"]');
                 await visible('#detail-content .job-meta');
                 assert.match(await one('.job-meta').textContent(),locale==='en'?/Failures 1.*Automatic retries 0 \/ 8/:/失败次数 1.*自动重试 0 \/ 8/);
+                assert.match(await one('.https-failure').textContent(),locale==='en'?/TLS handshake timed out.*cURL 28/:/TLS 握手超时.*cURL 28/);
                 await close('detail-dialog');
                 await click('#new-domain');
                 await close('record-dialog');
@@ -275,7 +309,8 @@ async function checkPanel(browser, mode, locale, width, url, password) {
                 await ready();
             }
             await go('entries');
-            await visible('#entries-list .list-item');
+            await one('#entries-list .list-item').first().waitFor({state:'visible'});
+            assert.equal(await one('#entries-list .list-item').count(),3);
             await go('accounts');
             await click('#preview-account-cleanup');
             await visible('#confirm-account-cleanup:enabled');

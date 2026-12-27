@@ -184,7 +184,7 @@ final class Worker
                 break;
             case 'diagnose':
                 (new \Panel\Services\EntryAlias($this->db))->ensure($domain,$job,$applied,$this->cloud);
-                $result=$this->diagnostics->check($domain['hostname'],Diagnostics::forConfig($applied));
+                $result=$this->diagnostics->checkForJob($this->db,$domain,$job,$applied);
                 $this->db->run('UPDATE domains SET diagnostic_json=? WHERE id=?',[Validator::json($result),$domain['id']]);
                 if (empty($result['success'])) { throw new AppException($result['error']??'HTTPS 检查未通过',503,'diagnostic_failed'); }
                 if ($job['kind']==='diagnose') {

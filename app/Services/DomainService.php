@@ -383,9 +383,9 @@ final class DomainService
             return ['job_id'=>(int)$job['id']];
         });
     }
-    public function remove(int $id,array $input,string $actor):array
+    public function remove(int $id,array $input,string $actor,?DnsReferences $reviewer=null):array
     {
-        return $this->db->transaction(function()use($id,$input,$actor):array {
+        return $this->db->transaction(function()use($id,$input,$actor,$reviewer):array {
             $domain=$this->db->one('SELECT * FROM domains WHERE id=? AND deleted_at IS NULL FOR UPDATE',[$id]);
             if (!$domain) { throw new AppException('域名不存在或已移除管理',404); }
             if (isset($input['expected_version'])&&(int)$input['expected_version']!==(int)$domain['config_version']) { throw new AppException('记录版本已更新，请刷新后再删除',409,'version_conflict'); }
@@ -427,6 +427,12 @@ final class DomainService
             $context=['mode'=>$mode];
             $result=['domain_id'=>$id,'mode'=>$mode];
             if($mode==='delete_records'){
+                if(!$reviewer){
+                    $zone=$this->db->one('SELECT id,account_id,cf_id FROM zones WHERE account_id=? AND cf_id=?',[$domain['dns_account_id'],$domain['dns_zone_id']]);
+                    if(!$zone){throw new AppException('主域名不存在或已移除',404);}
+                    $reviewer=new DnsReferences($this->db,$zone);
+                }
+                DnsReferences::confirm($reviewer->review($domain['hostname']),$input);
                 $context['remove_dns']=(new RemovalDns($this->db))->baseline($domain);
                 $result['expected_rrset']=RemovalDns::signature($context['remove_dns']);
                 if(isset($input['expected_rrset'])&&(!is_string($input['expected_rrset'])||!hash_equals($result['expected_rrset'],$input['expected_rrset']))){

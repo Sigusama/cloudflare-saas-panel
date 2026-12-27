@@ -3,41 +3,136 @@
 declare(strict_types=1);
 namespace Panel\Services;
 
-use Panel\Core\{Validator, AppException};
+use Panel\Core\{Database,Validator,AppException};
 
 class Diagnostics
 {
-    public function check(string $hostname,array $options=[]): array
+    public function check(string $hostname,array $options=[]):array
     {
         $hostname=Validator::hostname($hostname);
-        $forcedIps=$options['_connect_ips']??null;$requireAll=!empty($options['_require_all']);
-        $connectHostname=Validator::hostname($options['_connect_hostname']??$hostname);
+        $forced=$options['_connect_ips']??null;
+        $all=!empty($options['_require_all']);
+        $target=Validator::hostname($options['_connect_hostname']??$hostname);
         $options=DomainConfig::checkOptions($options);
-        $ips=[];
-        if ($forcedIps!==null) { $ips=array_map(Validator::publicIp(...),$forcedIps); }
-        else {
-            foreach (dns_get_record($connectHostname,DNS_A|DNS_AAAA) ?: [] as $record) {
-                $ip=$record['ip']??$record['ipv6']??null;
-                if ($ip!==null) { $ips[]=Validator::publicIp($ip); }
+        $addresses=$forced??$this->resolve($target);
+        $ips=array_values(array_unique(array_map(Validator::publicIp(...),$addresses)));
+        if(!$ips){throw new AppException('业务域名尚未解析到可用公网地址',503,'dns_pending');}
+
+        $attempts=$failed=[];
+        foreach(array_slice($ips,0,$all?10:4) as $ip){
+            $row=$this->attempt($hostname,$ip,$options,false);
+            $attempts[]=$row;
+            if(!$row['success']){$failed[$ip]=$row;}
+            elseif(!$all){$failed=[];break;}
+        }
+        // Try other resolved addresses before spending one bounded retry.
+        // Never retry a received HTTP response, invalid certificate or content.
+        if($failed&&(!$all||count($failed)===1)){
+            foreach($failed as $ip=>$failure){
+                if(!$failure['retryable']){continue;}
+                $row=$this->attempt($hostname,$ip,$options,true);
+                $attempts[]=$row;
+                if($row['success']){$failed=[];}else{$failed[$ip]=$row;}
+                break;
             }
         }
-        if ($ips===[]) { throw new AppException('业务域名尚未解析到可用公网地址',503,'dns_pending'); }
-        $last=[];$results=[];
-        foreach (array_slice(array_unique($ips),0,$requireAll?10:4) as $ip) {
-            $curl=curl_init('https://'.$hostname.$options['path']);
-            $bytes=0;$body='';
-            curl_setopt_array($curl,[CURLOPT_RETURNTRANSFER=>false,CURLOPT_CONNECTTIMEOUT=>6,CURLOPT_TIMEOUT=>12,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_PROXY=>'',CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_RESOLVE=>[$hostname.':443:'.(str_contains($ip,':')?'['.$ip.']':$ip)],CURLOPT_WRITEFUNCTION=>static function($handle,string $data) use (&$bytes,&$body):int { $bytes+=strlen($data);if ($bytes>1048576) { return 0; }$body.=$data;return strlen($data); },CURLOPT_USERAGENT=>'Cloudflare-SaaS-Panel/0.1']);
-            $ok=curl_exec($curl);
-            $info=curl_getinfo($curl);
-            $error=curl_errno($curl);
-            curl_close($curl);
-            $last=['hostname'=>$hostname,'path'=>$options['path'],'ip'=>$info['primary_ip']??$ip,'http_status'=>$info['http_code']??0,'connect_ms'=>round(($info['connect_time']??0)*1000,1),'tls_ms'=>round(($info['appconnect_time']??0)*1000,1),'ttfb_ms'=>round(($info['starttransfer_time']??0)*1000,1),'checked_at'=>gmdate('c'),'source'=>'面板服务器','content_assertion'=>$options['keyword']!=='','keyword_matched'=>$options['keyword']===''?null:str_contains($body,$options['keyword'])];
-            $passed=$ok!==false&&!$error&&self::matchesResponse((int)$last['http_status'],$body,$options);
-            $results[]=$last+['success'=>$passed];
-            if ($passed&&!$requireAll) { return $last+['success'=>true,'results'=>$results,'connect_hostname'=>$connectHostname]; }
+        $summary=$failed?reset($failed):end($attempts);
+        return $summary+['results'=>$attempts,'connect_hostname'=>$target,'all_selected_ips_checked'=>$all];
+    }
+
+    protected function resolve(string $target):array
+    {
+        $records=@dns_get_record($target,DNS_A|DNS_AAAA);
+        if($records===false){throw new AppException('DNS 查询失败，请检查面板服务器的解析服务',503,'dns_pending');}
+        $ips=[];
+        foreach($records as $r){
+            $ip=$r['ip']??$r['ipv6']??null;
+            if($ip!==null){$ips[]=$ip;}
         }
-        if ($requireAll&&$results!==[]&&!array_filter($results,static fn($r):bool=>!$r['success'])) { return $last+['success'=>true,'results'=>$results,'all_selected_ips_checked'=>true]; }
-        return $last+['success'=>false,'results'=>$results,'error'=>'所选入口的 HTTPS 证书、连接、预期 HTTP 状态或响应关键字检查未通过'];
+        return $ips;
+    }
+
+    protected function transfer(string $hostname,string $ip,array $options,bool $retry):array
+    {
+        $curl=curl_init('https://'.$hostname.$options['path']);
+        $bytes=0;$body='';
+        curl_setopt_array($curl,[
+            CURLOPT_RETURNTRANSFER=>false,CURLOPT_CONNECTTIMEOUT=>$retry?3:6,CURLOPT_TIMEOUT=>$retry?6:12,
+            CURLOPT_FOLLOWLOCATION=>false,CURLOPT_PROXY=>'',CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,
+            CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,
+            CURLOPT_RESOLVE=>[$hostname.':443:'.(str_contains($ip,':')?'['.$ip.']':$ip)],
+            CURLOPT_WRITEFUNCTION=>static function($handle,string $data)use(&$bytes,&$body,$options):int{
+                $bytes+=strlen($data);
+                if($bytes>1048576){return 0;}
+                if($options['keyword']!==''){$body.=$data;}
+                return strlen($data);
+            },
+            CURLOPT_USERAGENT=>'Cloudflare-SaaS-Panel/0.1'
+        ]);
+        $ok=curl_exec($curl);
+        $info=curl_getinfo($curl);
+        $tls=curl_getinfo($curl,CURLINFO_APPCONNECT_TIME);
+        $errno=curl_errno($curl);
+        curl_close($curl);
+        return ['ok'=>$ok!==false,'curl_errno'=>$errno,'http_status'=>(int)$info['http_code'],
+            'connect_ms'=>round($info['connect_time']*1000,2),'tls_ms'=>round($tls*1000,2),
+            'ttfb_ms'=>round($info['starttransfer_time']*1000,2),'total_ms'=>round($info['total_time']*1000,2),
+            'too_large'=>$bytes>1048576,'keyword_matched'=>$options['keyword']===''?null:str_contains($body,$options['keyword'])];
+    }
+
+    private function attempt(string $hostname,string $ip,array $options,bool $retry):array
+    {
+        $result=$this->transfer($hostname,$ip,$options,$retry);
+        $status=$result['http_status'];$errno=$result['curl_errno'];
+        [$code,$message]=match(true){
+            $result['too_large']=>['response_too_large','HTTPS 响应正文超过 1 MiB 检查上限'],
+            $errno===28&&$result['tls_ms']>0=>['response_timeout','TLS 已连接，等待 HTTP 响应超时'],
+            $errno===28&&$result['connect_ms']>0=>['tls_timeout','TLS 握手超时'],
+            $errno===28=>['connect_timeout','连接入口超时'],
+            $errno===6=>['dns_failed','HTTPS 检查无法解析目标地址'],
+            $errno===7=>['connect_failed','无法连接入口的 443 端口'],
+            in_array($errno,[51,60,77,83,90,91],true)=>['certificate_failed','TLS 证书或信任链校验失败'],
+            $errno===35=>['tls_failed','TLS 握手失败'],
+            $errno===52=>['empty_response','对端未返回 HTTP 响应即关闭连接'],
+            $errno===55=>['send_failed','发送 HTTPS 请求失败'],
+            $errno===56=>['receive_failed','接收 HTTPS 数据失败，连接可能已中断'],
+            $errno!==0||!$result['ok']||!$status=>['transfer_failed','HTTPS 数据传输失败'],
+            !in_array($status,$options['statuses'],true)=>['http_status','HTTP 状态码不符合预期'],
+            $result['keyword_matched']===false=>['keyword_mismatch','响应正文未匹配预期关键字'],
+            default=>[null,null],
+        };
+        unset($result['ok'],$result['too_large']);
+        return $result+['hostname'=>$hostname,'ip'=>$ip,'path'=>explode('?',$options['path'],2)[0],
+            'checked_at'=>gmdate('c'),'source'=>'面板服务器','content_assertion'=>$options['keyword']!=='',
+            'success'=>$code===null,'failure_code'=>$code,'error'=>$message,'retry'=>$retry,
+            'retryable'=>!$status&&in_array($errno,[7,16,28,35,52,55,56,92],true)];
+    }
+
+    /** Keep the most recent failure even if a fallback address, retry or rollback succeeds. */
+    public function checkForJob(Database $db,array $domain,array $job,array $config):array
+    {
+        try{
+            $result=$this->check($domain['hostname'],self::forConfig($config));
+        }catch(AppException $e){
+            if($e->errorCode!=='dns_pending'){throw $e;}
+            $result=['success'=>false,'failure_code'=>'dns_pending','error'=>$e->getMessage(),'checked_at'=>gmdate('c')];
+            $db->run('UPDATE domains SET diagnostic_json=? WHERE id=?',[Validator::json($result),$domain['id']]);
+            $this->rememberFailure($db,$job,$result);
+            throw $e;
+        }
+        foreach(array_reverse($result['results']??[$result]) as $attempt){
+            if(!empty($attempt['failure_code'])){$this->rememberFailure($db,$job,$attempt);break;}
+        }
+        return $result;
+    }
+
+    private function rememberFailure(Database $db,array $job,array $attempt):void
+    {
+        $context=JobPolicy::context($db->one('SELECT context_json FROM jobs WHERE id=?',[$job['id']]));
+        $context['last_https_failure']=array_intersect_key($attempt,array_flip([
+            'failure_code','error','curl_errno','http_status','connect_ms','tls_ms','ttfb_ms','total_ms','checked_at','retry',
+        ]));
+        $db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
     }
     public static function forConfig(array $config):array
     {

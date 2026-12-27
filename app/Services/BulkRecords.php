@@ -31,26 +31,36 @@ final class BulkRecords
         }
         $zone=(new ZoneRecords($this->db))->zone($zoneId,!($action==='delete'&&$mode==='forget'));
         $batchId='batch-'.bin2hex(random_bytes(8));$items=[];$service=new DomainService($this->db);$preferredNames=[];
+        $reviewer=$action==='delete'&&$mode==='delete_records'?new DnsReferences($this->db,$zone):null;
         foreach ($records as $record) {
+            $review=[];$name=null;
             if(is_string($record['id'])){
                 try{
                     if(!$this->cloud){throw new AppException('原 DNS 操作需要云端连接',500);}
                     if($action==='delete'&&$mode!=='delete_records'){throw new AppException('原 DNS 请选择直接删除记录，不适用恢复或仅移除管理');}
-                    $cached=(new ZoneDns($this->db))->snapshot($zoneId)['records'];$name=null;foreach($cached as $r){if('cf:'.$r['id']===$record['id']){$name=$r['name'];break;}}
+                    $cached=(new ZoneDns($this->db))->snapshot($zoneId)['records'];foreach($cached as $r){
+                        if('cf:'.$r['id']===$record['id']){
+                            $name=$r['name'];
+                            if($reviewer){$review=$reviewer->review($name,$r['type']);}
+                            break;
+                        }
+                    }
                     if($action==='set_mode'&&$mode==='preferred'&&isset($preferredNames[$name??''])){$result=['id'=>$record['id'],'hostname'=>$name,'status'=>'unchanged','message'=>'同名地址已合并到本批次的优选任务'];}
-                    else{$result=(new DnsOperations($this->db,$this->cloud))->plan($zoneId,$record,$action,$input,$actor,$preview);if($action==='set_mode'&&$mode==='preferred'&&in_array($result['status'],['ready','queued'],true)){$preferredNames[$name]=true;}}
+                    else{$result=(new DnsOperations($this->db,$this->cloud))->plan($zoneId,$record,$action,$input,$actor,$preview,$reviewer);if($action==='set_mode'&&$mode==='preferred'&&in_array($result['status'],['ready','queued'],true)){$preferredNames[$name]=true;}}
                 }catch(AppException $error){$result=['id'=>$record['id'],'hostname'=>$name??null,'expected_fingerprint'=>$record['expected_fingerprint'],'status'=>'failed','error'=>['code'=>$error->errorCode,'message'=>$error->getMessage(),'status'=>$error->status]];}
-                $items[]=$result;continue;
+                $items[]=$review+$result;continue;
             }
             $hostname=null;
             try {
-                $result=$this->db->transaction(function()use($record,$zone,$action,$mode,$preview,$service,$actor,$batchId,$prefix,&$hostname):array {
+                $result=$this->db->transaction(function()use($record,$zone,$action,$mode,$preview,$service,$actor,$batchId,$prefix,&$hostname,$reviewer,&$review):array {
                     $domain=$this->db->one('SELECT * FROM domains WHERE id=? AND dns_account_id=? AND dns_zone_id=? AND deleted_at IS NULL FOR UPDATE',[$record['id'],$zone['account_id'],$zone['cf_id']]);
                     if (!$domain) { throw new AppException('记录不属于此主域名或已移除',404); }
                     $hostname=$domain['hostname'];
                     if($action==='update'){throw new AppException('已纳管地址请使用记录编辑接口修改回源或优选目标');}
                     if ((int)$domain['config_version']!==$record['expected_version']) { throw new AppException('记录版本已更新，请重新选择后预览',409,'version_conflict'); }
-                    $result=$action==='set_mode'?$service->configure($record['id'],['dns_mode'=>$mode,'expected_version'=>$record['expected_version'],'source_prefix'=>$prefix]+($mode==='preferred'&&isset($input['entry_id'])?['entry_id'=>(int)$input['entry_id']]:[]),$actor):$service->remove($record['id'],['mode'=>$mode,'expected_version'=>$record['expected_version'],'expected_rrset'=>$record['expected_rrset']??null],$actor);
+                    if($reviewer){$review=$reviewer->review($hostname);}
+                    $result=$action==='set_mode'?$service->configure($record['id'],['dns_mode'=>$mode,'expected_version'=>$record['expected_version'],'source_prefix'=>$prefix]+($mode==='preferred'&&isset($input['entry_id'])?['entry_id'=>(int)$input['entry_id']]:[]),$actor):$service->remove($record['id'],['mode'=>$mode,'expected_version'=>$record['expected_version'],'expected_rrset'=>$record['expected_rrset']??null,
+                        'expected_references'=>$preview?($review['expected_references']??null):($record['expected_references']??null)],$actor,$reviewer);
                     $status=$action==='set_mode'&&empty($result['changed'])?'unchanged':($preview?'ready':(!empty($result['removed'])?'removed':'queued'));
                     $item=['id'=>$record['id'],'hostname'=>$hostname,'expected_version'=>$record['expected_version'],'status'=>$status];
                     if(isset($result['expected_rrset'])){$item['expected_rrset']=$result['expected_rrset'];}
@@ -65,7 +75,7 @@ final class BulkRecords
                 });
             } catch (BulkRecordPreview $result) { $result=$result->item; }
             catch (AppException $error) { $result=['id'=>$record['id'],'hostname'=>$hostname,'expected_version'=>$record['expected_version'],'status'=>'failed','error'=>['code'=>$error->errorCode,'message'=>$error->getMessage(),'status'=>$error->status]]; }
-            $items[]=$result;
+            $items[]=$review+$result;
         }
         $summary=['total'=>count($items),'ready'=>0,'queued'=>0,'removed'=>0,'unchanged'=>0,'failed'=>0];
         foreach ($items as $item) { $summary[$item['status']]++; }

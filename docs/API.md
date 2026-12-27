@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.35`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.36`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -75,6 +75,12 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 `resources` 也会识别解除纳管后通过面板删除原生 DNS 遗留的自动回源，以及仅被归档的关云或开云记录选过、从未部署的已删除入口。仅解除纳管、删除凭据不符、仍有同名路由或快照待同步时不会释放回源。确认时会重新计算计划，数据变化返回 409。归档前，`history` 会保留这些回源的删除凭据。已部署入口的删除凭据也会保留至释放前缀。预览沿用 `kind=entries`，不会向客户端返回部署快照或原 DNS 内容。
 
 ## DNS 删除保护
+
+删除当前解析前，使用 `POST /api/v1/zones/{zone_id}/records/bulk` 预览。单条记录也使用这个接口，在 `records` 中只放一项。传入 `action=delete`、`mode=delete_records` 和 `preview=true`。原生记录需要 `id` 和 `expected_fingerprint`，纳管记录需要 `id` 和 `expected_version`。
+
+- 逐项检查 `status` 和 `reference_details`。每个引用带 `name` 和 `kind`。类型包括入口域名 `entry`、入口指向的 CNAME 目标 `entry_target`、业务域名 `domain`、SaaS 接入配置 `profile` 和同主域名下的 `cname`。入口额外带 `deployed` 和可空的 `hostname`。尚未部署、没有前缀的入口也会列出。检查依据是面板配置和本地 DNS 快照，无法覆盖其他系统的引用。
+- 确认影响后，将每个 `ready` 项返回的 `expected_references` 放回原记录，设置 `preview=false` 再提交。单条纳管删除也可将该字段放入 `DELETE /api/v1/domains/{id}` 请求体。有引用时必须提供。无引用也建议原样传回，以识别预览后新增的引用。
+- 有引用但未确认、或提交的指纹已经过期时，单条 DELETE 返回 409 和 `dns_references_changed`。批量提交返回 202，受影响的项标为 `failed`，其他有效项可独立排队。重新预览后再决定是否提交。确认引用不能绕过 `dns_in_use` 保护，引用方不会被连带删除。
 
 批量预览纳管记录的 `delete_records` 时，随 `id` 和 `expected_version` 一并保留返回的 `expected_rrset`。确认时原样传回，单条删除也可带上此字段。任务执行前再次核对记录 ID、TTL、备注、代理状态、标签及内容。记录在外部发生变化时停止删除并记录原因。未使用预览字段的旧客户端也受后台核对保护。
 
@@ -318,6 +324,7 @@ Idempotency-Key: switch-domain-12-001
 完整撤销后，`hostname_status` 与 `ssl_status` 返回 `not_required`。这是面板的接入状态。保留或复用的外部主机名可继续存在。再次接入会回到 `pending`。旧版已撤销记录在读取时也适用这一规则。
 
 - `GET /api/v1/jobs/{id}` 和域名详情的 `jobs[]` 返回 `progress`。`next_run` 为 UTC 时间，`validation_deadline`、`retry_available_at` 为带时区的时间。无排期或截止时间时为 null。`failure` 保留最近的失败阶段、尝试次数、错误码、时间和经过脱敏的消息，能够识别时附带 `provider_code`。
+- `progress.last_https_failure` 记录本任务最近一次 HTTPS 失败，任务恢复后仍可查看。包含 `failure_code`、`error`、`checked_at`。已尝试连接时还包含 `curl_errno`、`http_status`、`retry` 及从开始到连接、TLS 握手、首字节、结束的累计毫秒数 `connect_ms`、`tls_ms`、`ttfb_ms`、`total_ms`。未到达的阶段可为 0。DNS 尚未就绪时没有 cURL 数据。一次探测内的额外尝试不会增加任务重试计数。
 - 临时故障最多自动重试 8 次，验证最多等 30 分钟。显式重试失败任务会重置验证窗口和计数。10 秒内再次重试同一失败任务可返回 `429 retry_cooldown`。暂停后继续沿用原验证窗口。配置切换自动恢复后，重试会新建任务，请跟踪返回的 `job_id`。
 - `GET /api/v1/domains/{id}` 的 `recovery` 含原任务编号 `cleanup_job_id`、是否可重建 `can_rebuild`、变更统计 `writes` 和主机名归属 `owned_hostname`。用 `GET /api/v1/logs?job_id=123` 查任务日志，或按 `domain_id`、`hostname`、事件前缀 `job.error`、`dns.error` 查询。
 - 重试、撤销等动作可在请求体传入 `{"expected_job_id":123,"expected_job_status":"needs_attention"}`。任务已变化返回 409。对已取消的新建任务，请先处理原任务，直接发起诊断会返回 409。

@@ -206,6 +206,12 @@ dialog::backdrop { background: #27314066; }
 .bulk-summary { margin: 16px 0; padding: 11px 13px; border: 1px solid #dae4f5; border-radius: 4px; background: #f5f8fd; color: #486080; font-size: 12px; line-height: 1.8; }
 #bulk-dialog > .table-wrap { max-height: 340px; overflow: auto; border: 1px solid var(--line); border-radius: 4px; }
 #bulk-dialog td { vertical-align: top; }
+.delete-warning { margin: 0 0 14px; padding: 12px 14px; border: 1px solid #efcd96; border-radius: 5px; background: #fff8eb; color: #814408; font-size: 13px; }
+.delete-warning p { margin: 5px 0 8px; line-height: 1.6; }
+.delete-warning label { color: inherit; }
+#bulk-dialog .dns-reference { color: #914d05; white-space: normal; overflow-wrap: anywhere; max-width: 320px; line-height: 1.6; }
+#bulk-dialog .dns-reference b { font-weight: 600; }
+.job-progress .https-failure { margin: 9px 0; color: #904c06; font-size: 12px; overflow-wrap: anywhere; }
 #detail-content .stats { margin-top: 18px; }
 #detail-content .stat > .badge { margin-top: 8px; }
 .api-guide { margin-top: 18px; font-size: 12px; }

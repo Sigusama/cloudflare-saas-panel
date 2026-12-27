@@ -146,6 +146,11 @@ GET  /api/v1/logs</pre><p class="hint"><?= e(tr('完整参数与示例见仓库 
   </div>
   <p id="bulk-description" class="hint"></p><label id="bulk-delete-options" hidden><?= e(tr('删除处理方式')) ?><select id="bulk-delete-mode"><option value="delete_records"><?= e(tr('删除当前接入解析，并清理面板创建的 SaaS 资源')) ?></option><option value="restore"><?= e(tr('恢复原 DNS，保留云端主机名')) ?></option><option value="delete_remote"><?= e(tr('恢复原 DNS，并删除面板创建的主机名')) ?></option><option value="forget"><?= e(tr('仅移除面板管理，保留云端资源')) ?></option></select></label>
   <p id="bulk-mode-help" class="hint"></p><div id="bulk-summary" class="bulk-summary" role="status"></div>
+  <div id="delete-warning" class="delete-warning" hidden>
+    <strong id="delete-warning-title" role="alert"></strong>
+    <p><?= e(tr('删除解析可能导致相关入口或业务无法访问。请先核对下方每条记录的引用。')) ?></p>
+    <label class="checkbox"><input type="checkbox" id="delete-ack"> <?= e(tr('我已核对引用，仍要删除可执行的记录')) ?></label>
+  </div>
   <div class="table-wrap"><table><thead><tr><th><?= e(tr('选中记录')) ?></th><th><?= e(tr('版本')) ?></th><th><?= e(tr('检查 / 提交结果')) ?></th><th><?= e(tr('详情')) ?></th></tr></thead><tbody id="bulk-result-rows"></tbody></table></div>
   <div class="dialog-actions"><button type="button" class="secondary" data-close="bulk-dialog"><?= e(tr('关闭')) ?></button><button type="button" class="secondary" id="raw-back-edit" hidden><?= e(tr('返回编辑')) ?></button><button type="button" class="secondary" id="bulk-preview"><?= e(tr('重新检查')) ?></button><button type="button" class="primary" id="bulk-confirm" disabled><?= e(tr('确认执行')) ?></button></div>
 </dialog>

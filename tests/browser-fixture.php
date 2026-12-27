@@ -65,4 +65,16 @@ $db->run("INSERT INTO origins(id,name,profile_id,mode,hostname) VALUES(1,'Fallba
 (new Settings($db))->save(['profile_id'=>1,'dns_account_id'=>1,'entry_id'=>1,'origin_id'=>1],'browser-test');
 $db->run("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status,last_error)
     VALUES('app.first.test',1,1,'zone-1',1,1,'needs_attention','Fixture failure')");
-$db->run("INSERT INTO jobs(domain_id,status,attempts,last_error) VALUES(1,'needs_attention',1,'Fixture failure')");
+$db->run("INSERT INTO jobs(domain_id,status,attempts,last_error,context_json) VALUES(1,'needs_attention',1,'Fixture failure',?)",[
+    json_encode(['last_https_failure'=>['failure_code'=>'tls_timeout','error'=>'TLS 握手超时','curl_errno'=>28,'http_status'=>0,'total_ms'=>6000]])]);
+if($mode==='multiple'){
+    $db->run("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status)
+        VALUES('linked.first.test',1,1,'zone-1',1,1,'active')");
+    $db->run("INSERT INTO jobs(domain_id,status) VALUES(2,'completed')");
+    $cache->store(1,[...$cache->snapshot(1)['records'],['id'=>'linked','name'=>'linked.first.test','type'=>'CNAME',
+        'content'=>'edge.example.test','proxied'=>false,'ttl'=>120]]);
+    $db->run("INSERT INTO entries(name,kind,targets) VALUES('Other draft','cname',?)",[json_encode(['linked.first.test'])]);
+    $db->run("INSERT INTO entries(name,kind,targets) VALUES('Draft <b>edge</b>','cname',?)",[json_encode(['www.first.test'])]);
+    $db->run("INSERT INTO settings(name,value) VALUES('demo_inventory_json',?)",[json_encode([
+        '1'=>['dns'=>$cache->snapshot(1)['records']]])]);
+}

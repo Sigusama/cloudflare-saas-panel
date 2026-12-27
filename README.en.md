@@ -19,7 +19,7 @@
 A PHP panel for Cloudflare for SaaS. Manage custom hostnames, DNS records, TXT validation, entry hostnames, and origin settings in one place. New installations can use MySQL or SQLite.
 
 > [!IMPORTANT]
-> **[0.1.0-beta.35](CHANGELOG.md)** You can reuse a deployed entry name after deleting its configuration and all matching DNS records through the panel. Preview older leftovers in **Cloudflare accounts → Clean up local history**. Upgrading never runs cleanup automatically.
+> **[0.1.0-beta.36](CHANGELOG.md)** Single and bulk DNS deletion previews now show references, including undeployed entries. Job details retain the most recent HTTPS failure.
 
 <a id="preview"></a>
 
@@ -102,11 +102,11 @@ Cloudflare is the only implemented DNS provider. DNSPod and other providers are 
 
 The pull commands below require a published tag. Check [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases) or [build from source](docs/DEPLOYMENT.md#local-build) if the tag is pending.
 
-Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.35/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
+Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.36/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
 
 ```sh
 mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.35/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.36/compose.yaml
 ```
 
 ### SQLite (default)
@@ -141,7 +141,7 @@ Back up `.env`, the Compose file and your data. Keep the original directory, pro
 - **SQLite** Stop Web and worker before backing up the entire `./data` directory or your custom `PANEL_DATA_DIR`. The previous `PANEL_SQLITE_IMAGE` setting still works if `PANEL_IMAGE` is unset.
 - **MySQL** Back up the database and private configuration. For the previous default volumes, keep your original passwords and add both `COMPOSE_PROFILES=mysql` and `PANEL_DATA_DIR=panel_storage` to the existing `.env` before the first start. Avoid `docker compose down -v`, which deletes volumes.
 
-Set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.35` in the existing `.env` and run the following commands.
+Set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.36` in the existing `.env` and run the following commands.
 
 ```sh
 docker compose pull
@@ -231,7 +231,11 @@ For example, business DNS may be `aaa.aaa.com CNAME cn.aaa.com`, with the entry 
 
 Exports contain configuration and onboarding plans, excluding Cloudflare tokens, passwords, API keys, application keys, and live cloud resource IDs. Before importing on another server, add accounts, synchronize their zones, and bind the file's account references. A single-zone export includes only its dependencies and excludes global defaults. Full disaster recovery requires database and private storage backups.
 
+Before deleting A, AAAA or CNAME records, review the references shown for each row. An undeployed entry targeting `edge.example.com` will appear when you delete the A record for that name. Update the reference first or acknowledge the impact. Protected records remain blocked. Refresh DNS before previewing. The check covers panel configuration and the current zone's cached records.
+
 Default batch deletion removes the currently matching A / AAAA / CNAME onboarding records without restoring old DNS, and cleans up panel-owned SaaS hostnames and validation records. Unrelated TXT / MX, reused cloud hostnames, and historical resources are retained. The confirmation dialog also offers restoring original DNS or removing local management only. “Queued” means accepted for background work; check record details for the cloud result.
+
+Job details retain the latest HTTPS failure, including the cURL code and elapsed time when available. Each check can make one extra attempt after a transient transport failure with no HTTP response. Certificate verification errors and unexpected status codes or keywords do not trigger that extra attempt.
 
 Each domain has its own applied snapshot. After editing an entry or origin preset, submit a configuration switch from record details to apply the new values. Failure recovery and manual rollback affect only that change. If external modifications occur during execution, the panel stops overwriting and records the conflict.
 
@@ -277,7 +281,7 @@ The detailed documents below are currently maintained in Simplified Chinese.
 
 ## Testing and development
 
-Run `node tests/browser-init.js` for full dashboard initialization checks and `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.35`.
+Run `node tests/browser-init.js` for full dashboard initialization checks and `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.36`.
 
 Run `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` to verify SQLite installation and persistence. Version-specific results are recorded in the [verification status](docs/IMPLEMENTATION_STATUS.md). CI results for published commits are available in [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml).
 
