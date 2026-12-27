@@ -361,10 +361,10 @@ if (document.body.hasAttribute('data-panel')) {
     const cleanupRetry=$('#retry-account-cleanup'),cleanupCancel=$('#cancel-account-cleanup'),cleanupWarning=$('#account-cleanup-warning');
     let cleanupToken=null,cleanupSaving=false,cleanupRevision=0;
     const cleanupScope=$('#cleanup-scope'),cleanupDays=$('#cleanup-days');
-    const cleanupNames={origins:L('闲置自动回源'),entries:L('闲置入口前缀'),zones:L('不可用主域名'),dns_records:L('DNS 记录'),
+    const cleanupNames={invalid_entries:L('失效优选入口'),origins:L('闲置自动回源'),entries:L('闲置入口前缀'),zones:L('不可用主域名'),dns_records:L('DNS 记录'),
         runs:L('旧扫描批次'),operations:L('已完成任务详情'),responses:L('请求缓存')};
     const cleanupNotes={accounts:L('只清理已删除账号的本地数据。保留正常账号、停用账号和审计日志，不修改 Cloudflare 解析。'),
-        resources:L('释放已删除的闲置入口前缀，归档闲置自动回源并清理失效缓存。已部署入口需核实全部解析的删除凭据。清理不会删除云端 DNS。'),
+        resources:L('只归档有解析删除凭据且未使用的失效入口，同时处理闲置回源、入口前缀和失效快照。不会删除云端 DNS。'),
         zones:L('只隐藏无引用的不可用主域名并移除其 DNS 快照。恢复授权后可重新同步。'),
         history:L('保留各主域名最新扫描、失败任务和防重复执行凭据。只移除过期详情。')};
     function resetCleanupPreview(message){
@@ -390,7 +390,7 @@ if (document.body.hasAttribute('data-panel')) {
             number.textContent=value;name.textContent=label;stat.append(number,name);cleanupSummary.append(stat);
         }
         cleanupList.replaceChildren();
-        const reasons={active:L('账号状态异常'),in_use:L('仍被配置、域名或未结束的任务引用'),ambiguous:L('数据归属不明确')};
+        const reasons={deployed:L('已部署入口的解析缺失或变化，请手动核实'),no_receipt:L('缺少解析删除凭据，保留配置'),active:L('账号状态异常'),in_use:L('仍被配置、域名或未结束的任务引用'),ambiguous:L('数据归属不明确')};
         for(const item of [...(plan.items??[]),...plan.skipped]){
             const row=document.createElement('div'),title=document.createElement('strong'),info=document.createElement('small');
             row.className='cleanup-account';
@@ -438,6 +438,7 @@ if (document.body.hasAttribute('data-panel')) {
         finally{if(revision===cleanupRevision)cleanupScope.disabled=cleanupDays.disabled=false;}
     }
     $('#preview-account-cleanup').addEventListener('click',()=>{cleanupScope.value='accounts';cleanupDays.value='30';previewCleanup();});
+    $('#preview-entry-cleanup').addEventListener('click',()=>{cleanupScope.value='resources';cleanupDays.value='30';previewCleanup();});
     cleanupScope.addEventListener('change',previewCleanup);
     cleanupDays.addEventListener('change',previewCleanup);
     cleanupRetry.addEventListener('click',previewCleanup);
@@ -477,6 +478,12 @@ if (document.body.hasAttribute('data-panel')) {
     function configActions(resource, row) {
         return L.tpl`<div class="actions config-actions"><span class="badge">${Number(row.active)?L('启用'):L('停用')} · ${row.references} 处引用</span><button class="secondary small" data-config-edit="${resource}" data-config-id="${row.id}">编辑</button><button class="secondary small" data-config-toggle="${resource}" data-config-id="${row.id}">${Number(row.active)?L('停用'):L('启用')}</button><button class="secondary small" data-config-delete="${resource}" data-config-id="${row.id}" ${Number(row.references)?L('disabled title="先处理引用关系"'):''}>删除</button></div>`;
     }
+    function entryHealth(item){
+        const labels={present:L('目标有解析'),missing:L('目标缺少解析'),unknown:L('目标待核实')};
+        const routes={missing:L('入口解析缺失'),changed:L('入口解析已变化'),unknown:L('入口待核实')};
+        const badgeFor=(texts,status)=>Object.hasOwn(texts,status)?'<span class="badge entry-health '+status+'">'+escapeHtml(texts[status])+'</span>':'';
+        return badgeFor(routes,item.route_status)+badgeFor(labels,item.target_status);
+    }
     async function loadConfig() {
         config = await api('/api/v1/config');
         options($('#entry-zone'),config.zones.filter(zone=>zone.status==='active'&&config.accounts.some(account=>Number(account.id)===Number(zone.account_id)&&Number(account.active))).map(zone=>({...zone,name:zone.name+' · '+(config.accounts.find(account=>Number(account.id)===Number(zone.account_id))?.name??'')})));
@@ -489,7 +496,7 @@ if (document.body.hasAttribute('data-panel')) {
         $('#worker-state').textContent = heartbeat && Date.now() - heartbeat < 120000 ? L('后台执行器运行中') : L('后台尚未运行或已离线');
         $('#accounts-list').innerHTML = config.accounts.map(item => L.tpl`<div class="list-item"><strong>${escapeHtml(item.name)}</strong> <span class="badge">${item.auth_type==='global_key'?'Global API Key':'API Token'}</span><p>${config.zones.filter(z => z.account_id === item.id).map(z => escapeHtml(z.name)).join(' · ') || L('尚未同步 Zone')}</p><button class="secondary small" data-sync="${item.id}" ${Number(item.active)?'':'disabled'}>同步 Zone</button></div>`).join('') || empty;
         $('#profiles-list').innerHTML = config.profiles.map(item => L.tpl`<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml(item.zone_name)}<br>标准入口：${escapeHtml(item.cname_target||L('未配置，验证时使用默认回源'))}<br>默认回源：${escapeHtml(item.fallback_origin)}</p><div class="actions"><button class="secondary small" data-profile-check="${item.id}">检查状态</button><button class="secondary small" data-profile-setup="${item.id}" ${item.cname_target?'':'hidden'}>设置入口与默认回源</button></div></div>`).join('') || empty;
-        $('#entries-list').innerHTML = config.entries.map(item => `<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml((item.hostname?item.hostname+' → ':'')+(item.kind === 'standard' ? L('使用所属 SaaS 标准 CNAME') : item.targets.join(' · ')))}</p><span class="badge">${escapeHtml(item.hostname?(item.route_state==="applied"?L("入口已配置"):L("待首次接入创建")):item.kind)}</span></div>`).join('') || empty;
+        $('#entries-list').innerHTML = config.entries.map(item => `<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml((item.hostname?item.hostname+' → ':'')+(item.kind === 'standard' ? L('使用所属 SaaS 标准 CNAME') : item.targets.join(' · ')))}</p><span class="badge">${escapeHtml(item.hostname?(item.route_state==="applied"?L("入口已配置"):L("待首次接入创建")):item.kind)}</span>${entryHealth(item)}</div>`).join('') || empty;
         $('#origins-list').innerHTML = config.origins.map(item => `<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml(item.hostname)}<br>${escapeHtml(config.profiles.find(p => p.id === item.profile_id)?.name ?? '')} · ${item.mode === 'custom' ? L('独立回源') : L('SaaS 默认回源')}</p></div>`).join('') || empty;
         ['accounts','profiles','entries','origins'].forEach(resource=>$$(`#${resource}-list .list-item`).forEach((node,index)=>node.insertAdjacentHTML('beforeend',configActions(resource,config[resource][index]))));
         loadDefaultsForm();
@@ -641,7 +648,33 @@ if (document.body.hasAttribute('data-panel')) {
             return '<small class="dns-reference"><b>'+escapeHtml((labels[ref.kind]??L('引用'))+status)+'</b> · '+escapeHtml(ref.name+alias)+'</small>';
         }).join('');
     }
+    function entryChoices(items){
+        const choices=new Map();
+        for(const item of items)for(const ref of item.reference_details){
+            if(ref.removable)choices.set(ref.entry_id,{...ref,target:item.hostname});
+        }
+        const container=$('#entry-cleanup-choices');
+        for(const ref of choices.values()){
+            const label=document.createElement('label'),input=document.createElement('input');
+            label.className='checkbox';input.type='checkbox';input.dataset.removeEntry=String(ref.entry_id);
+            label.append(input,document.createTextNode(ref.name+' · '+(ref.hostname?ref.hostname+' → ':'')+ref.target));
+            container.append(label);
+        }
+        $('#entry-cleanup-options').hidden=choices.size===0;
+    }
+    function confirmedRows(context){
+        const originals=new Map(context.records.map(row=>[row.id,row]));
+        const selected=new Set($$('[data-remove-entry]:checked').map(box=>Number(box.dataset.removeEntry)));
+        return context.ready.map(row=>{
+            const record=requestReference({...originals.get(row.id),...row});
+            const ids=(row.reference_details??[]).filter(ref=>ref.removable&&selected.has(ref.entry_id)).map(ref=>ref.entry_id);
+            if(ids.length)record.remove_entry_ids=ids;
+            return record;
+        });
+    }
     function resetDeleteWarning(){
+        $('#entry-cleanup-choices').replaceChildren();
+        $('#entry-cleanup-options').hidden=true;
         $('#delete-ack').checked=false;
         $('#delete-warning').hidden=true;
     }
@@ -651,7 +684,7 @@ if (document.body.hasAttribute('data-panel')) {
     $('#delete-ack').addEventListener('change',()=>setBulkBusy(bulkBusy));
     function setBulkBusy(value){
         bulkBusy=value;$$('#bulk-dialog button,#bulk-delete-mode').forEach(element=>element.disabled=value);
-        $('#delete-ack').disabled=value||Boolean(bulkContext?.submitted);
+        $$('#delete-ack,[data-remove-entry]').forEach(input=>input.disabled=value||Boolean(bulkContext?.submitted));
         if(!value){$('#bulk-confirm').disabled=!bulkContext?.ready?.length||bulkContext.submitted||needsAcknowledgement();$('#bulk-preview').disabled=Boolean(bulkContext?.submitted);$('#bulk-delete-mode').disabled=Boolean(bulkContext?.submitted);}
         for(const input of $$('#bulk-preferred-options input,#bulk-preferred-options select'))input.disabled=value||Boolean(bulkContext?.submitted)||Boolean(input.closest('[hidden]'));
         $('#raw-back-edit').disabled=value||Boolean(bulkContext?.submitted);
@@ -664,6 +697,7 @@ if (document.body.hasAttribute('data-panel')) {
             const affected=items.filter(item=>item.status==='ready'&&item.reference_details?.length);
             if(affected.length){
                 $('#delete-warning-title').textContent=L.tpl`有 ${affected.length} 条待删除的 DNS 记录被引用`;
+                entryChoices(affected);
                 $('#delete-warning').hidden=false;
             }
         }
@@ -929,7 +963,7 @@ if (document.body.hasAttribute('data-panel')) {
         $$('[data-page]').forEach(button => button.classList.toggle('selected', button.dataset.page === name||(['profiles','origins'].includes(name)&&button.dataset.page==='accounts')));
         $('#page-title').textContent = titles[name][0]; renderBreadcrumb(name); $('#page-description').textContent = titles[name][1];
         $('#new-domain').hidden = name !== 'domains';
-        busy(null, async () => { if (name === 'domains') await loadDomains(); if (name === 'logs') await loadLogs(); if (name === 'tokens') await loadTokens(); if(name==='inventory')await loadInventory(); if(name==='settings')await loadPanelSettings(); });
+        busy(null, async () => { if (name === 'domains') await loadDomains(); if (name === 'entries') await loadConfig(); if (name === 'logs') await loadLogs(); if (name === 'tokens') await loadTokens(); if(name==='inventory')await loadInventory(); if(name==='settings')await loadPanelSettings(); });
     }
     function panelUrlLink(){
         const link=$('#panel-url-open');link.hidden=true;link.removeAttribute('href');
@@ -1075,7 +1109,7 @@ if (document.body.hasAttribute('data-panel')) {
     $('#bulk-confirm').addEventListener('click',async()=>{
         const context=bulkContext;if(bulkBusy||!context?.ready.length||context.submitted||needsAcknowledgement())return;setBulkBusy(true);
         try{
-            const originals=new Map(context.records.map(row=>[row.id,row]));const payload={...context.payload,records:context.ready.map(row=>requestReference({...originals.get(row.id),...row})),preview:false};
+            const payload={...context.payload,records:confirmedRows(context),preview:false};
             const result=await api(`/api/v1/zones/${context.zoneId}/records/bulk`,'POST',payload,{'Idempotency-Key':context.key});
             const submitted=new Map(result.items.map(item=>[item.id,item]));const items=context.previewItems.map(item=>submitted.get(item.id)??item);context.submitted=true;renderBulk(items,true);
             for(const item of items)if(item.status!=='failed')selectedRecords.delete(String(item.id));

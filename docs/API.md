@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.36`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.37`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -66,13 +66,22 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 | scope | 内容 |
 | --- | --- |
 | `accounts` | 原有已删除账号清理 |
-| `resources` | 已解除引用的自动回源、未部署或已核实全部解析删除凭据的旧入口名称、有删除凭据的过期 DNS 缓存 |
+| `resources` | 经核实的失效优选入口、已解除引用的自动回源、未部署或已核实全部解析删除凭据的旧入口名称、有删除凭据的过期 DNS 缓存 |
 | `zones` | 无业务引用的不可用主域名，移除快照并隐藏，保留同步标识 |
 | `history` | 提交 `{"scope":"history","days":30}`，可选 7、30 或 90 天。保留每个主域名的最新有效扫描和未完成任务。旧写请求的幂等键继续防止重复提交，已清理详情返回 409 `history_expired` |
 
 在后三个范围，`items` 返回 `kind`、`id`、`name`、`count`，`totals` 按类型计数。计划与时间截止点绑定，不能提交任意行号。
 
 `resources` 也会识别解除纳管后通过面板删除原生 DNS 遗留的自动回源，以及仅被归档的关云或开云记录选过、从未部署的已删除入口。仅解除纳管、删除凭据不符、仍有同名路由或快照待同步时不会释放回源。确认时会重新计算计划，数据变化返回 409。归档前，`history` 会保留这些回源的删除凭据。已部署入口的删除凭据也会保留至释放前缀。预览沿用 `kind=entries`，不会向客户端返回部署快照或原 DNS 内容。
+
+## 优选入口检查与清理
+
+`GET /api/v1/config` 的 `entries[]` 新增两个可空字段。判断依据是本地快照，不发起外部网络请求。
+
+- `target_status` 对 CNAME 的直接目标返回 `present`（存在 A、AAAA 或 CNAME）、`missing`（没有对应地址）或 `unknown`（无法可靠判断）。标准入口与 IP 组返回 null。
+- `route_status` 将已部署的入口与其部署回执比对，返回 `matched`、`missing`、`changed` 或 `unknown`。未部署时为 null。解析匹配不保证业务 HTTPS 正常。
+- 用管理员会话预览 `scope=resources`。可归档的入口以 `kind=invalid_entries` 列出。每项都有入口名称和目标，`totals.invalid_entries` 是可归档数量。缺少删除凭据的目标标记 `no_receipt`，被引用或受保护的配置标记 `in_use`，已部署入口的解析缺失或变化标记 `deployed`，均列入 `skipped`。确认会处理同一预览内的全部资源，请核对完整清单。
+- 预览只查询本地数据。清理前请同步相关主域名。已标记待同步、快照超过 24 小时、无权限或目标归属不明确时，不会自动归档。历史清理不修改云端记录，保留已存在的审计日志。
 
 ## DNS 删除保护
 
@@ -81,6 +90,14 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 - 逐项检查 `status` 和 `reference_details`。每个引用带 `name` 和 `kind`。类型包括入口域名 `entry`、入口指向的 CNAME 目标 `entry_target`、业务域名 `domain`、SaaS 接入配置 `profile` 和同主域名下的 `cname`。入口额外带 `deployed` 和可空的 `hostname`。尚未部署、没有前缀的入口也会列出。检查依据是面板配置和本地 DNS 快照，无法覆盖其他系统的引用。
 - 确认影响后，将每个 `ready` 项返回的 `expected_references` 放回原记录，设置 `preview=false` 再提交。单条纳管删除也可将该字段放入 `DELETE /api/v1/domains/{id}` 请求体。有引用时必须提供。无引用也建议原样传回，以识别预览后新增的引用。
 - 有引用但未确认、或提交的指纹已经过期时，单条 DELETE 返回 409 和 `dns_references_changed`。批量提交返回 202，受影响的项标为 `failed`，其他有效项可独立排队。重新预览后再决定是否提交。确认引用不能绕过 `dns_in_use` 保护，引用方不会被连带删除。
+
+### 同时移除入口（管理员可选）
+
+`reference_details` 的 `entry_target` 项还会返回 `entry_id`、`zone_ref`（未绑定时为 0）及 `removable`。仅管理员会话在确认 `delete_records` 时可按记录提交 `remove_entry_ids`，值为该记录预览中选中的、`removable=true` 的入口编号数组。默认空数组，保留入口。单条纳管 DELETE 将数组放在请求体中，批量接口放在对应的 `records[]` 内。预览或其他操作不要提交此选项。
+
+同时原样传回该记录的 `expected_references`、版本号或指纹，纳管记录还须传回 `expected_rrset`。跨记录、无效或重复编号将被拒绝。Bearer 密钥不能移除入口配置，尝试提交该选项会收到 `admin_required`，批量操作在对应项内报告错误。
+
+后台先核对解析删除结果，再检查入口和依赖。只有全部同名地址已删除且配置仍满足条件才归档。可查 `entry.invalid_archived` 和 `entry.cleanup_skipped` 审计事件。任务排队成功不能作为入口已移除的依据。
 
 批量预览纳管记录的 `delete_records` 时，随 `id` 和 `expected_version` 一并保留返回的 `expected_rrset`。确认时原样传回，单条删除也可带上此字段。任务执行前再次核对记录 ID、TTL、备注、代理状态、标签及内容。记录在外部发生变化时停止删除并记录原因。未使用预览字段的旧客户端也受后台核对保护。
 

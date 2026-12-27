@@ -46,11 +46,12 @@ final class ZoneDns
     }
     /** Run only after a successful worker transition. A failed cache GET must
      * never turn an already committed remote operation into a retry. */
-    public function afterJob(array $domain,array $job,Cloud $cloud):void
+    public function afterJob(array $domain,array $job,Cloud $cloud):?array
     {
-        if(!in_array($job['kind'],['onboard','change','change_rollback','remove','rollback','revalidate'],true)){return;}
+        if(!in_array($job['kind'],['onboard','change','change_rollback','remove','rollback','revalidate'],true)){return null;}
         $done=$this->db->one("SELECT context_json FROM jobs WHERE id=? AND status='completed'",[$job['id']]);
-        if(!$done){return;}
+        if(!$done){return null;}
+        $businessRecords=null;
         $id=(int)$domain['id'];
         $current=$this->db->one('SELECT * FROM domains WHERE id=?',[$id]);
         $config=json_decode($current['applied_config']??'{}',true);
@@ -88,6 +89,7 @@ final class ZoneDns
                             if(strtolower(rtrim($row['name'],'.'))!==$name){throw new AppException('Cloudflare DNS 列表响应不正确',503);}
                             $fresh[]=$row;
                         }
+                        if($business&&$name===$domain['hostname']){$businessRecords=$records;}
                         if($verify&&$name===$domain['hostname']){
                             $context=JobPolicy::context($done);
                             $context['verified_routing']=RemovalDns::fingerprints($records,$name);
@@ -112,6 +114,7 @@ final class ZoneDns
                 }
             }
         }
+        return $businessRecords;
     }
 
     public function sync(int $zoneId,Cloud $cloud,string $actor):array

@@ -141,11 +141,18 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             if (toast) window.recordPanelError(toast.textContent);
         }).observe(document, {subtree:true,childList:true,attributes:true,attributeFilter:['class','hidden']});
     });
+    let captureSelection=false;
     await page.route('**/*', route => {
         const request = route.request(), target = new URL(request.url());
         if(target.origin===url&&target.pathname==='/api/v1/zones/1/records/bulk'&&request.method()==='POST'){
             const body=request.postDataJSON();
             if(body.action==='delete'&&body.preview===true)return route.continue();
+            if(body.action==='delete'&&body.preview===false&&captureSelection){
+                // Capture the final UI payload without mutating the shared browser fixture.
+                captureSelection=false;
+                return route.fulfill({status:202,json:{success:true,data:{batch_id:'fixture',summary:{queued:body.records.length},
+                    items:body.records.map(row=>({...row,status:'queued'}))}}});
+            }
         }
         if (target.origin === url && (request.method()==='GET' ||
             (request.method()==='POST' && ['/login','/logout','/api/admin/accounts/cleanup/preview'].includes(target.pathname)))) return route.continue();
@@ -232,13 +239,32 @@ async function checkPanel(browser, mode, locale, width, url, password) {
                     assert.equal(reviewText.includes('Draft <b>edge</b>'),action!=='managed');
                     assert.equal(reviewText.includes('Other draft'),action!=='raw');
                     assert.ok(await confirm.isDisabled());assert.ok(!await ack.isChecked());
+                    const choices=one('[data-remove-entry]');
+                    assert.equal(await choices.count(),batch?2:1);
+                    assert.equal(await one('[data-remove-entry]:checked').count(),0);
+                    assert.equal(await one('#entry-cleanup-choices b').count(),0);
+                    await choices.first().check();assert.ok(await confirm.isDisabled());
                     await ack.check();assert.ok(await confirm.isEnabled());
                     const reload=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/records/bulk'));
                     await click('#bulk-preview');await reload;
                     await visible('#delete-ack:enabled');
                     assert.ok(!await ack.isChecked());assert.ok(await confirm.isDisabled());
+                    assert.equal(await one('[data-remove-entry]:checked').count(),0);
+                    const chosen=action==='managed'?2:3;
+                    await one('[data-remove-entry="'+chosen+'"]').check();
+                    await ack.check();
+                    captureSelection=true;
+                    const outgoing=page.waitForRequest(r=>r.url().endsWith('/records/bulk')&&r.postDataJSON().preview===false);
+                    await click('#bulk-confirm');
+                    const payload=(await outgoing).postDataJSON();
+                    const selected=payload.records.filter(row=>row.remove_entry_ids);
+                    assert.equal(selected.length,1);
+                    assert.deepEqual(selected[0].remove_entry_ids,[chosen]);
+                    assert.equal(selected[0].id,chosen===2?2:'cf:record-1');
+                    assert.match(selected[0].expected_references,/^[a-f0-9]{64}$/);
+                    await one('#bulk-dialog [data-close]:enabled').first().waitFor({state:'visible'});
                     await close('bulk-dialog');
-                    if(batch)await click('#clear-selection');
+                    if(batch&&await one('#clear-selection').isEnabled())await click('#clear-selection');
                 }
                 console.log('PASS single and batch DNS warnings and recheck '+locale+' '+page.viewportSize().width);
             }
@@ -310,7 +336,17 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             }
             await go('entries');
             await one('#entries-list .list-item').first().waitFor({state:'visible'});
-            assert.equal(await one('#entries-list .list-item').count(),3);
+            assert.equal(await one('#entries-list .list-item').count(),4);
+            assert.equal(await one('.entry-health.present').count(),2);
+            assert.equal(await one('.entry-health.unknown').count(),1);
+            assert.match(await one('.entry-health.missing').textContent(),locale==='en'?/Target record missing/:/目标缺少解析/);
+            await click('#preview-entry-cleanup');
+            await visible('#confirm-account-cleanup:enabled');
+            assert.equal(await one('#cleanup-scope').inputValue(),'resources');
+            assert.match(await one('#account-cleanup-list').textContent(),/Removed <i>draft<\/i>.*removed\.first\.test/);
+            assert.equal(await one('#account-cleanup-list i').count(),0);
+            await click('#cancel-account-cleanup');
+            console.log('PASS entry health, cleanup preview and scoped consent '+locale+' '+page.viewportSize().width);
             await go('accounts');
             await click('#preview-account-cleanup');
             await visible('#confirm-account-cleanup:enabled');

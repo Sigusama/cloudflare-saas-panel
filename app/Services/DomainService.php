@@ -396,6 +396,9 @@ final class DomainService
                 throw new AppException('当前记录处于撤销流程，请在详情中核对任务状态',409,'cleanup_required');
             }
             $source=$last?$this->failedSource($domain,$last):null;
+            if(($input['remove_entry_ids']??[])!==[]&&($mode!=='delete_records'||$source!==null||$domain['status']==='rolled_back')){
+                throw new AppException('仅确认删除当前解析时可同时移除入口');
+            }
             if(isset($input['expected_job_id'])&&(!$last||(int)$input['expected_job_id']!==(int)$last['id']||(!$source&&$domain['status']!=='rolled_back'))){
                 throw new AppException('关联任务已变化，请在域名详情中核对',409);
             }
@@ -428,13 +431,17 @@ final class DomainService
             $result=['domain_id'=>$id,'mode'=>$mode];
             if($mode==='delete_records'){
                 if(!$reviewer){
-                    $zone=$this->db->one('SELECT id,account_id,cf_id FROM zones WHERE account_id=? AND cf_id=?',[$domain['dns_account_id'],$domain['dns_zone_id']]);
+                    $zone=$this->db->one('SELECT id,account_id,cf_id,name FROM zones WHERE account_id=? AND cf_id=?',[$domain['dns_account_id'],$domain['dns_zone_id']]);
                     if(!$zone){throw new AppException('主域名不存在或已移除',404);}
                     $reviewer=new DnsReferences($this->db,$zone);
                 }
-                DnsReferences::confirm($reviewer->review($domain['hostname']),$input);
+                $selected=DnsReferences::confirm($reviewer->review($domain['hostname']),$input,$actor);
                 $context['remove_dns']=(new RemovalDns($this->db))->baseline($domain);
                 $result['expected_rrset']=RemovalDns::signature($context['remove_dns']);
+                if($selected){
+                    if(!$context['remove_dns']||!isset($input['expected_rrset'])){throw new AppException('请重新预览并确认 DNS 引用后再删除',409,'dns_references_changed');}
+                    $context['entry_cleanup']=$selected;
+                }
                 if(isset($input['expected_rrset'])&&(!is_string($input['expected_rrset'])||!hash_equals($result['expected_rrset'],$input['expected_rrset']))){
                     throw new AppException('DNS 快照已更新，请重新选择后预览',409,'dns_version_conflict');
                 }

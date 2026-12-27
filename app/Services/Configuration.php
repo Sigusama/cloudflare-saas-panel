@@ -89,7 +89,16 @@ final class Configuration
     }
     private function withUsage(string $resource,array $rows):array
     {
-        foreach ($rows as &$row) { $row['references']=$this->references($resource,(int)$row['id']);if($resource==='entries'){$row['route_state']=$this->db->value('SELECT state FROM entry_routes WHERE entry_id=?',[$row['id']])?:null;} }
+        $health=$resource==='entries'?new EntryHealth($this->db):null;
+        foreach($rows as &$row){
+            $row['references']=$this->references($resource,(int)$row['id']);
+            if($health){
+                $route=$this->db->one('SELECT * FROM entry_routes WHERE entry_id=?',[$row['id']]);
+                $row['route_state']=$route['state']??null;
+                $row['route_status']=$health->routeStatus($row,$route);
+                $row['target_status']=$health->status($row);
+            }
+        }
         return $rows;
     }
     public function references(string $resource,int $id):int

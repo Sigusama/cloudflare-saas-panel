@@ -67,7 +67,9 @@
 <label><?= e(tr('指向的优选域名或 IP')) ?><textarea name="targets" rows="3" placeholder="<?= e(tr('例如 edge.example.com，或每行一个 IP')) ?>"></textarea></label><p class="hint"><?= e(tr('业务域名统一 CNAME 到自定义入口；入口再指向这个 CNAME 或 IP 组。IP 每行一个，最多 10 个。')) ?></p><p class="hint" id="entry-shared-help" hidden><?= e(tr('已引用或部署的共享入口解析受保护。需要改前缀、主域名或目标时，新建入口后切换业务记录。')) ?></p>
 <label class="checkbox"><input type="checkbox" name="make_default" checked><?= e(tr('设为新记录的默认优选目标')) ?></label>
 <details><summary><?= e(tr('高级选项')) ?></summary><label><?= e(tr('备注名称（可选）')) ?><input name="name" placeholder="<?= e(tr('留空使用自定义入口域名')) ?>"></label><label><?= e(tr('入口类型')) ?><select name="kind" id="entry-kind"><option value="auto"><?= e(tr('自动识别')) ?></option><option value="cname"><?= e(tr('CNAME 域名')) ?></option><option value="ip">IPv4 / IPv6</option><option value="standard"><?= e(tr('使用 CF 标准接入')) ?></option></select></label></details>
-<button class="primary"><?= e(tr('保存优选目标')) ?></button></form><div class="card"><h2><?= e(tr('可选优选目标')) ?></h2><div id="entries-list"></div></div></div></section>
+<button class="primary"><?= e(tr('保存优选目标')) ?></button></form><div class="card"><div class="actions"><h2><?= e(tr('可选优选目标')) ?></h2><button type="button" class="secondary small" id="preview-entry-cleanup"><?= e(tr('预览闲置资源')) ?></button></div>
+    <p class="hint"><?= e(tr('根据已同步的 DNS 判断 CNAME 目标是否有解析。外部域名或数据过期时请手动核实。')) ?></p>
+    <div id="entries-list"></div></div></div></section>
 <section id="page-origins" class="page-section" hidden><div class="split"><form class="card" data-resource="origins"><h2><?= e(tr('添加回源预设')) ?></h2><label><?= e(tr('名称')) ?><input name="name" required placeholder="<?= e(tr('例如：国内源站')) ?>"></label><label><?= e(tr('所属 CF SaaS服务设置')) ?><select name="profile_id" class="profile-select" required></select></label><label><?= e(tr('回源模式')) ?><select name="mode"><option value="fallback"><?= e(tr('使用 SaaS 默认回源')) ?></option><option value="custom"><?= e(tr('为域名指定独立回源')) ?></option></select></label><label><?= e(tr('独立回源域名')) ?><input name="hostname" placeholder="<?= e(tr('dns.xxx.com 或 cn.xxx.com')) ?>"></label><p class="hint"><?= e(tr('可把 dns.xxx.com、cn.xxx.com 保存为共享回源。记录填写源站 IP 时会自动生成独立回源。手动独立回源需为 SaaS 账号中有效的代理主机名。')) ?></p><button class="primary"><?= e(tr('保存回源')) ?></button></form><div class="card"><h2><?= e(tr('可选回源')) ?></h2><div id="origins-list"></div></div></div></section>
 <section id="page-inventory" class="page-section" hidden>
   <div class="card inventory-intro"><div><h2><?= e(tr('读取已有 SaaS 与解析')) ?></h2><p class="hint"><?= e(tr('从已授权账号读取 SaaS 域名、入口链路和回源。已确定的信息自动填好，优选用途或多个匹配项需要确认。')) ?></p></div><div class="actions"><button class="primary" id="inventory-start"><?= e(tr('重新读取全部')) ?></button><button class="secondary" data-goto="profiles"><?= e(tr('配置 SaaS 服务')) ?></button><button class="secondary" id="inventory-resume" hidden><?= e(tr('继续读取')) ?></button><button class="secondary" id="inventory-pause" hidden><?= e(tr('暂停读取')) ?></button></div></div>
@@ -101,7 +103,7 @@ GET  /api/v1/logs</pre><p class="hint"><?= e(tr('完整参数与示例见仓库 
     <label><?= e(tr('清理范围')) ?>
       <select id="cleanup-scope">
         <option value="accounts"><?= e(tr('已删除账号')) ?></option>
-        <option value="resources"><?= e(tr('闲置回源、入口前缀和失效快照')) ?></option>
+        <option value="resources"><?= e(tr('失效优选入口、闲置回源、入口前缀和失效快照')) ?></option>
         <option value="zones"><?= e(tr('不可用主域名的缓存')) ?></option>
         <option value="history"><?= e(tr('旧扫描和已完成任务详情')) ?></option>
       </select>
@@ -149,6 +151,11 @@ GET  /api/v1/logs</pre><p class="hint"><?= e(tr('完整参数与示例见仓库 
   <div id="delete-warning" class="delete-warning" hidden>
     <strong id="delete-warning-title" role="alert"></strong>
     <p><?= e(tr('删除解析可能导致相关入口或业务无法访问。请先核对下方每条记录的引用。')) ?></p>
+    <div id="entry-cleanup-options" hidden>
+      <strong><?= e(tr('同时移除未使用的优选入口（可选）')) ?></strong>
+      <p><?= e(tr('仅在同名解析全部删除、入口仍未部署且无人使用时移除本地配置。不勾选则保留。')) ?></p>
+      <div id="entry-cleanup-choices"></div>
+    </div>
     <label class="checkbox"><input type="checkbox" id="delete-ack"> <?= e(tr('我已核对引用，仍要删除可执行的记录')) ?></label>
   </div>
   <div class="table-wrap"><table><thead><tr><th><?= e(tr('选中记录')) ?></th><th><?= e(tr('版本')) ?></th><th><?= e(tr('检查 / 提交结果')) ?></th><th><?= e(tr('详情')) ?></th></tr></thead><tbody id="bulk-result-rows"></tbody></table></div>

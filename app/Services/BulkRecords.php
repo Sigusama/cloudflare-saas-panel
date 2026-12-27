@@ -27,6 +27,9 @@ final class BulkRecords
             $managed=is_array($record)&&is_int($record['id']??null)&&$record['id']>0&&is_int($record['expected_version']??null)&&$record['expected_version']>0;
             $raw=is_array($record)&&is_string($record['id']??null)&&preg_match('/^cf:[A-Za-z0-9_-]{1,64}$/D',$record['id'])&&is_string($record['expected_fingerprint']??null)&&preg_match('/^[a-f0-9]{64}$/D',$record['expected_fingerprint']);
             if(!$managed&&!$raw){throw new AppException('纳管记录需正整数 id / expected_version；原 DNS 需 cf: 标识和 expected_fingerprint');}
+            if(($record['remove_entry_ids']??[])!==[]&&($action!=='delete'||$mode!=='delete_records'||$preview)){
+                throw new AppException('仅确认删除当前解析时可同时移除入口');
+            }
             if (isset($seen[$record['id']])) { throw new AppException('同一批次不能重复提交记录'); }$seen[$record['id']]=true;
         }
         $zone=(new ZoneRecords($this->db))->zone($zoneId,!($action==='delete'&&$mode==='forget'));
@@ -60,6 +63,7 @@ final class BulkRecords
                     if ((int)$domain['config_version']!==$record['expected_version']) { throw new AppException('记录版本已更新，请重新选择后预览',409,'version_conflict'); }
                     if($reviewer){$review=$reviewer->review($hostname);}
                     $result=$action==='set_mode'?$service->configure($record['id'],['dns_mode'=>$mode,'expected_version'=>$record['expected_version'],'source_prefix'=>$prefix]+($mode==='preferred'&&isset($input['entry_id'])?['entry_id'=>(int)$input['entry_id']]:[]),$actor):$service->remove($record['id'],['mode'=>$mode,'expected_version'=>$record['expected_version'],'expected_rrset'=>$record['expected_rrset']??null,
+                        'remove_entry_ids'=>$record['remove_entry_ids']??[],
                         'expected_references'=>$preview?($review['expected_references']??null):($record['expected_references']??null)],$actor,$reviewer);
                     $status=$action==='set_mode'&&empty($result['changed'])?'unchanged':($preview?'ready':(!empty($result['removed'])?'removed':'queued'));
                     $item=['id'=>$record['id'],'hostname'=>$hostname,'expected_version'=>$record['expected_version'],'status'=>$status];

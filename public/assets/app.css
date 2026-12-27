@@ -209,6 +209,12 @@ dialog::backdrop { background: #27314066; }
 .delete-warning { margin: 0 0 14px; padding: 12px 14px; border: 1px solid #efcd96; border-radius: 5px; background: #fff8eb; color: #814408; font-size: 13px; }
 .delete-warning p { margin: 5px 0 8px; line-height: 1.6; }
 .delete-warning label { color: inherit; }
+#entry-cleanup-options { margin: 10px 0; padding: 10px 0; border-block: 1px solid #efcd96; }
+#entry-cleanup-choices { max-height: 150px; overflow-y: auto; }
+#entry-cleanup-choices label { padding: 3px 0; overflow-wrap: anywhere; cursor: pointer; }
+.entry-health { margin-inline-start: 6px; }
+.entry-health.missing, .entry-health.changed { background: #fff0db; color: #834100; }
+.entry-health.present { background: #e7f6ef; color: #166243; }
 #bulk-dialog .dns-reference { color: #914d05; white-space: normal; overflow-wrap: anywhere; max-width: 320px; line-height: 1.6; }
 #bulk-dialog .dns-reference b { font-weight: 600; }
 .job-progress .https-failure { margin: 9px 0; color: #904c06; font-size: 12px; overflow-wrap: anywhere; }

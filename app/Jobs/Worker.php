@@ -35,7 +35,14 @@ final class Worker
                     if(in_array($job['kind'],['remove','rollback'],true)){
                         $this->db->transaction(fn()=>(new \Panel\Services\UnusedResources($this->db))->afterWithdrawal((int)$domain['id']));
                     }
-                    (new \Panel\Services\ZoneDns($this->db))->afterJob($domain,$job,$this->cloud);
+                    $remaining=(new \Panel\Services\ZoneDns($this->db))->afterJob($domain,$job,$this->cloud);
+                    if($job['kind']==='remove'&&$job['stage']==='remove'){
+                        $selected=JobPolicy::context($job)['entry_cleanup']??[];
+                        if($selected){
+                            $zone=['account_id'=>$domain['dns_account_id'],'cf_id'=>$domain['dns_zone_id']];
+                            \Panel\Services\EntryHealth::finish($this->db,$this->cloud,$zone,$domain['hostname'],$selected,'任务 #'.$job['id'],$remaining);
+                        }
+                    }
                 }catch(\Throwable $error){
                     error_log('Post-job DNS refresh failed for job #'.$job['id'].' '.get_class($error));
                 }

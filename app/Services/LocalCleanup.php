@@ -52,6 +52,24 @@ final class LocalCleanup
             $plan=$unused->entryPlan($entry,$this->lock!=='');
             if($plan!==null){$this->add('entries',(int)$entry['id'],$entry['hostname'],$entry,1,$plan);}
         }
+        $health=new EntryHealth($this->db);
+        foreach($this->db->all("SELECT * FROM entries WHERE deleted_at IS NULL AND (kind='cname' OR hostname IS NOT NULL) ORDER BY id".$this->lock) as $entry){
+            if($entry['hostname']){
+                $route=$this->db->one('SELECT * FROM entry_routes WHERE entry_id=?',[$entry['id']]);
+                if(in_array($health->routeStatus($entry,$route),['missing','changed'],true)){
+                    $this->skipped[]=['name'=>$entry['name'].' · '.$entry['hostname'],'id'=>(int)$entry['id'],'reason'=>'deployed'];
+                    continue;
+                }
+            }
+            $proof=$health->missing($entry);
+            if(!$proof){continue;}
+            $name=$entry['name'].' · '.($entry['hostname']?$entry['hostname'].' → ':'').EntryHealth::target($entry);
+            if(isset($proof['reason'])){
+                $this->skipped[]=['name'=>$name,'id'=>(int)$entry['id'],'reason'=>$proof['reason']];
+                continue;
+            }
+            $this->add('invalid_entries',(int)$entry['id'],$name,$entry,1,$proof);
+        }
         // Old successful deletes could leave the exact former record in the
         // current snapshot. Never match by hostname alone or remove a different ID.
         $targets=[];
@@ -149,6 +167,10 @@ final class LocalCleanup
         foreach($this->db->run("SELECT o.*,z.name AS zone_name FROM dns_operations o JOIN zones z ON o.zone_ref=z.id JOIN accounts a ON z.account_id=a.id
             WHERE o.status='completed' AND o.updated_at<? AND o.before_json<>'[]' AND a.active=1 AND a.deleted_at IS NULL
             AND NOT EXISTS (
+                SELECT 1 FROM entries e WHERE e.deleted_at IS NULL AND e.kind='cname'
+                    AND o.action='delete' AND o.write_planned=1 AND JSON_UNQUOTE(JSON_EXTRACT(e.targets,'$[0]'))=o.hostname
+            )
+            AND NOT EXISTS (
                 SELECT 1 FROM entries e JOIN entry_routes r ON r.entry_id=e.id
                 WHERE o.action='delete' AND o.domain_id IS NULL AND o.write_planned=1
                 AND e.zone_ref=o.zone_ref AND e.hostname=o.hostname AND e.deleted_at<=o.created_at
@@ -184,10 +206,17 @@ final class LocalCleanup
     public function apply(string $actor,array $plan):void
     {
         $unused=new UnusedResources($this->db);
+        $health=null;
         foreach($this->actions as [$kind,$id,$args]){
             switch($kind){
                 case 'origins':$unused->archiveOrigin($id,$args);break;
                 case 'entries':$unused->releaseEntry($id,$args,$actor);break;
+                case 'invalid_entries':
+                    $row=$this->db->one('SELECT * FROM entries WHERE id=? AND deleted_at IS NULL FOR UPDATE',[$id]);
+                    $health??=new EntryHealth($this->db);
+                    if(!$row||$health->missing($row)!==$args){throw new AppException('待清理的数据已变化，请重新预览',409,'cleanup_preview_changed');}
+                    $health->archive($row,$actor,'历史清理');
+                    break;
                 case 'dns_records':
                     $rows=json_decode($this->db->value('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=? FOR UPDATE',[$id]),true,512,JSON_THROW_ON_ERROR);
                     $keep=array_values(array_filter($rows,fn($r)=>!in_array($r['id'],$args,true)));

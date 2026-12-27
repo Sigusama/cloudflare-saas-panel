@@ -24,15 +24,22 @@ final class DnsReferences
     {
         $this->index=[];
         $zone=$this->zone;
+        $health=new EntryHealth($this->db);
         // A target may be configured before it has a zone, route or business.
-        foreach($this->db->run("SELECT e.id,e.name,e.hostname,e.zone_ref,e.kind,e.targets,r.state
+        foreach($this->db->run("SELECT e.id,e.name,e.hostname,e.zone_ref,e.kind,e.targets,e.active,e.deleted_at,r.state
             FROM entries e LEFT JOIN entry_routes r ON r.entry_id=e.id WHERE e.deleted_at IS NULL") as $e){
             $info=['hostname'=>$e['hostname'],'deployed'=>$e['state']==='applied'];
             if((int)$e['zone_ref']===(int)$zone['id']){
                 $this->add($e['hostname'],'entry',(string)$e['id'],$e['name'],$info);
             }
             if($e['kind']==='cname'){
-                $this->add(json_decode($e['targets'],true)[0]??null,'entry_target',(string)$e['id'],$e['name'],$info);
+                $target=EntryHealth::target($e);
+                if($target&&Validator::zoneMatches($target,$zone['name'])){
+                    $this->add($target,'entry_target',(string)$e['id'],$e['name'],$info+[
+                        'entry_id'=>(int)$e['id'],'zone_ref'=>(int)$e['zone_ref'],
+                        'removable'=>$health->selectable($e,(int)$zone['id']),
+                    ]);
+                }
             }
         }
         foreach($this->db->run('SELECT id,name,cname_target,fallback_origin FROM profiles WHERE account_id=? AND zone_id=? AND deleted_at IS NULL',
@@ -70,12 +77,26 @@ final class DnsReferences
             'expected_references'=>hash('sha256',Validator::json([(int)$this->zone['id'],$hostname,$refs]))];
     }
 
-    public static function confirm(array $review,array $input):void
+    public static function confirm(array $review,array $input,string $actor):array
     {
         $expected=$input['expected_references']??null;
-        if($expected===null&&!$review['reference_details']){return;}
+        $selected=$input['remove_entry_ids']??[];
+        if($expected===null&&!$review['reference_details']&&$selected===[]){return [];}
         if(!is_string($expected)||!hash_equals($review['expected_references'],$expected)){
             throw new AppException('请重新预览并确认 DNS 引用后再删除',409,'dns_references_changed');
         }
+        if($selected===[]){return [];}
+        if(!str_starts_with($actor,'user:')){throw new AppException('此操作仅限管理员会话',403,'admin_required');}
+        if(!is_array($selected)||!array_is_list($selected)){throw new AppException('请选择预览中可移除的优选入口');}
+        $allowed=[];
+        foreach($review['reference_details'] as $ref){
+            if(!empty($ref['removable'])){$allowed[$ref['entry_id']]=$ref;}
+        }
+        $plan=[];
+        foreach($selected as $id){
+            if(!is_int($id)||!isset($allowed[$id])){throw new AppException('请选择预览中可移除的优选入口',409,'invalid_entry_selection');}
+            $plan[]=$allowed[$id];unset($allowed[$id]);
+        }
+        return $plan;
     }
 }

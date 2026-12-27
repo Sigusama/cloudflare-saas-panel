@@ -32,7 +32,10 @@ final class DirectWithdrawal
         $event=$this->db->one("SELECT id,created_at FROM audit_logs WHERE domain_id=? AND event='domain.unmanaged' ORDER BY id DESC LIMIT 1",[$domain['id']]);
         if(!$event||$event['created_at']<$domain['deleted_at']){return false;}
         if($op['created_at']>$event['created_at']){return true;}
-        return (bool)$this->db->value("SELECT 1 FROM audit_logs WHERE id>? AND event='dns.submitted' AND created_at=? AND message LIKE ? LIMIT 1",
+        if($op['created_at']<$event['created_at']){return false;}
+        // The operation INSERT and its audit INSERT can straddle a second.
+        // Require this operation's number and an audit after the forget event.
+        return (bool)$this->db->value("SELECT 1 FROM audit_logs WHERE id>? AND event='dns.submitted' AND created_at>=? AND message LIKE ? LIMIT 1",
             [$event['id'],$op['created_at'],'%任务 #'.$op['id'].'；%']);
     }
 

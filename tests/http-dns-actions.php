@@ -44,4 +44,5 @@ expectHttp($preferredQueued['json']['data']['summary']['queued']===1,'HTTP prefe
 expectHttp($database->value("SELECT value FROM settings WHERE name='demo_inventory_json'")===$fixtureBefore&&(int)$database->value('SELECT COUNT(*) FROM domains WHERE hostname=?',[$actionHost])===0,'HTTP submissions preserve DNS until the executor runs, including preferred preparation');
 $pendingList=requestHttp($rawListPath.'&search='.$actionHost)['json']['data']['items'];
 expectHttp((bool)array_filter($pendingList,fn($r)=>!empty($r['operation'])&&$r['operation']['status']==='queued'),'original DNS rows expose their queued modification status');
+require __DIR__.'/http-entry-health.php';
 requestHttp('/api/admin/accounts/'.$rawAccount,'PATCH',['active'=>false],$headers);

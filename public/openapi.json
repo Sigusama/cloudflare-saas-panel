@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.36",
+    "version": "0.1.0-beta.37",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -4326,6 +4326,18 @@
                       },
                       "deployed": {
                         "type": "boolean"
+                      },
+                      "entry_id": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "zone_ref": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "removable": {
+                        "type": "boolean",
+                        "description": "Eligible to select for local archival after a verified DNS deletion. Eligibility is rechecked by the worker."
                       }
                     }
                   }
@@ -4591,6 +4603,15 @@
             "type": "string",
             "pattern": "^[a-f0-9]{64}$",
             "description": "Copy the expected_references value from the deletion preview after reviewing reference_details. Required for referenced DNS records. Re-preview on dns_references_changed."
+          },
+          "remove_entry_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "uniqueItems": true,
+            "description": "Optional per-record administrator session field for delete_records confirmation only. Select entry_id values marked removable in the acknowledged preview. Bearer API keys cannot archive local entry configuration."
           }
         },
         "required": [
@@ -4669,6 +4690,15 @@
                 "type": "string",
                 "pattern": "^[a-f0-9]{64}$",
                 "description": "Copy the expected_references value from the deletion preview after reviewing reference_details. Required for referenced DNS records. Re-preview on dns_references_changed."
+              },
+              "remove_entry_ids": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "uniqueItems": true,
+                "description": "Optional per-record administrator session field for delete_records confirmation only. Select entry_id values marked removable in the acknowledged preview. Bearer API keys cannot archive local entry configuration."
               }
             },
             "required": [
@@ -4699,6 +4729,15 @@
                 "type": "string",
                 "pattern": "^[a-f0-9]{64}$",
                 "description": "Copy the expected_references value from the deletion preview after reviewing reference_details. Required for referenced DNS records. Re-preview on dns_references_changed."
+              },
+              "remove_entry_ids": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "uniqueItems": true,
+                "description": "Optional per-record administrator session field for delete_records confirmation only. Select entry_id values marked removable in the acknowledged preview. Bearer API keys cannot archive local entry configuration."
               }
             },
             "required": [
@@ -4948,7 +4987,26 @@
             "type": "array",
             "items": {
               "type": "object",
-              "properties": {},
+              "properties": {
+                "route_status": {
+                  "type": ["string", "null"],
+                  "enum": ["matched", "missing", "changed", "unknown", null],
+                  "description": "Comparison of a deployed entry DNS snapshot with its recorded deployment. Null for undeployed entries."
+                },
+                "target_status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "present",
+                    "missing",
+                    "unknown",
+                    null
+                  ],
+                  "description": "Direct CNAME target in local DNS snapshots. Unknown includes external targets or stale or ambiguous zone data. Null applies to IP groups and standard entries."
+                }
+              },
               "additionalProperties": true
             }
           },

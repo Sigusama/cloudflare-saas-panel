@@ -35,7 +35,10 @@ final class DnsOperations
         }else{throw new AppException('不支持的原 DNS 操作');}
         (new DnsProtection($this->db))->mutation($zone,$before,$after);
         $review=$action==='delete'?($reviewer??new DnsReferences($this->db,$zone))->review($before['name'],$before['type']):[];
-        if($review&&!$preview){DnsReferences::confirm($review,$reference);}
+        if($review&&!$preview){
+            $selected=DnsReferences::confirm($review,$reference,$actor);
+            if($selected){$options['entry_cleanup']=$selected;}
+        }
         $references=$review['references']??$this->references($zone,$before['name']);
         $unchanged=$after!==null&&ObservedDns::fingerprint($beforeSet)===ObservedDns::fingerprint($after);
         // Preferred mode can still need SaaS adoption even when the DNS targets match.
@@ -140,7 +143,8 @@ final class DnsOperations
     }
     private function complete(array $op,?array $record,array $zone):void
     {
-        $archived=null;$entry=null;$fresh=null;
+        $archived=null;$entry=null;$fresh=null;$refresh=false;
+        $selected=json_decode($op['options_json'],true)['entry_cleanup']??[];
         if($op['action']==='delete'&&$record===null
             &&in_array(json_decode($op['before_json'],true)[0]['type']??null,['A','AAAA','CNAME'],true)){
             $archived=$this->db->value("SELECT id FROM domains WHERE dns_account_id=? AND dns_zone_id=? AND hostname=?
@@ -150,7 +154,9 @@ final class DnsOperations
                 WHERE e.zone_ref=? AND e.hostname=? AND e.deleted_at IS NOT NULL AND e.active=0
                 AND r.hostname=e.hostname AND r.account_id=? AND r.zone_id=? AND r.state='applied'",
                 [$op['zone_ref'],$op['hostname'],$zone['account_id'],$zone['cf_id']]);
-            if($archived||$entry){
+            $refresh=$archived||$entry||$selected||$this->db->value("SELECT 1 FROM entries
+                WHERE kind='cname' AND deleted_at IS NULL AND JSON_UNQUOTE(JSON_EXTRACT(targets,'$[0]'))=? LIMIT 1",[$op['hostname']]);
+            if($refresh){
                 // A 404 on the deleted ID says nothing about its siblings or a replacement.
                 try{
                     $fresh=ObservedDns::records($this->currentSet($zone,$op['hostname']));
@@ -160,16 +166,16 @@ final class DnsOperations
                 }catch(\Throwable){$fresh=null;}
             }
         }
-        $this->db->transaction(function()use($op,$record,$archived,$entry,$fresh):void{
+        $this->db->transaction(function()use($op,$record,$archived,$refresh,$fresh):void{
             $cache=$this->db->one('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=? FOR UPDATE',[$op['zone_ref']]);
             if($cache){
                 $rows=array_values(array_filter(json_decode($cache['records_json'],true),fn($r)=>$r['id']!==$op['record_id']
                     &&($fresh===null||$r['name']!==$op['hostname'])));
                 if($record){$rows[]=$record;}
-                $stale=($archived||$entry)&&$fresh===null;
+                $stale=$refresh&&$fresh===null;
                 try{(new ZoneDns($this->db))->store((int)$op['zone_ref'],array_merge($rows,$fresh??[]));}
                 catch(AppException $e){
-                    if(!$archived&&!$entry){throw $e;}
+                    if(!$refresh){throw $e;}
                     $stale=true;
                 }
                 if($stale){
@@ -180,8 +186,11 @@ final class DnsOperations
             $this->db->run("UPDATE dns_operations SET status='completed',last_error=NULL WHERE id=?",[$op['id']]);
             (new Audit($this->db))->write('worker','dns.completed','原 DNS '.$op['action'].' 已读回确认：'.$op['hostname'].'，任务 #'.$op['id']);
         });
+        if($op['action']==='delete'&&$record===null){
+            EntryHealth::finish($this->db,$this->cloud,$zone,$op['hostname'],$selected,'DNS #'.$op['id'],$fresh);
+        }
         // A housekeeping failure must never retry a confirmed provider deletion.
-        if($fresh!==null){
+        if($fresh!==null&&($archived||$entry)){
             try{
                 $this->db->transaction(function()use($archived,$entry):void{
                     $unused=new UnusedResources($this->db);

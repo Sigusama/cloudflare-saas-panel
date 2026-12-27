@@ -95,6 +95,25 @@ use Panel\Jobs\Worker;
     $contains=fn($plan,$kind,$id)=>count(array_filter($plan['items'],fn($row)=>$row['kind']===$kind&&$row['id']===$id))===1;
     $db->run("UPDATE dns_operations SET updated_at='2020-01-01 00:00:00' WHERE id=?",[$legacyOp]);
     check(!$contains($preview('history'),'operations',$legacyOp),'history cleanup preserves unresolved deletion receipts');
+    // Force the operation and its audit into consecutive seconds in a disposable transaction.
+    $db->transaction(function()use($db,$legacy,$legacyOp){
+        $db->pdo->exec('SAVEPOINT test_audit_boundary');
+        try{
+            $domain=$db->one('SELECT * FROM domains WHERE id=?',[$legacy]);
+            $time=$db->value('SELECT created_at FROM dns_operations WHERE id=?',[$legacyOp]);
+            $later=gmdate('Y-m-d H:i:s',strtotime($time.' UTC')+1);
+            $withdrawal=new \Panel\Services\DirectWithdrawal($db);
+            $db->run("INSERT INTO audit_logs(actor,event,message,domain_id,created_at) VALUES('test','domain.unmanaged','Boundary',?,?)",[$legacy,$time]);
+            check(!$withdrawal->proof($domain),'earlier DNS audit cannot authorize a later forget');
+            $db->run("INSERT INTO audit_logs(actor,event,message,created_at) VALUES('test','dns.submitted',?,?)",['任务 #'.$legacyOp.'0；',$later]);
+            check(!$withdrawal->proof($domain),'a different task number cannot validate this receipt');
+            $db->run("INSERT INTO audit_logs(actor,event,message,created_at) VALUES('test','dns.submitted',?,?)",['任务 #'.$legacyOp.'；',$later]);
+            check((bool)$withdrawal->proof($domain),'same-second forget and delete permit a next-second submission audit');
+        }finally{
+            $db->pdo->exec('ROLLBACK TO SAVEPOINT test_audit_boundary');
+            $db->pdo->exec('RELEASE SAVEPOINT test_audit_boundary');
+        }
+    });
     $first=$preview();
     check($contains($first,'origins',$oid)&&$contains($first,'entries',$shared)&&$stillActive($oid)&&$entryName($shared),'legacy resource preview covers both blockers and makes no changes');
     $original=$cache->snapshot($zone)['records'];
