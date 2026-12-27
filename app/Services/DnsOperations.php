@@ -222,7 +222,11 @@ final class DnsOperations
         $changed=$this->db->transaction(fn()=>$preference->configure((int)$domain['id'],$options,$op['actor']));
         if(!empty($changed['job_id'])){$this->db->run("UPDATE dns_operations SET job_id=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 3 SECOND) WHERE id=?",[$changed['job_id'],$op['id']]);return true;}
         // Refresh after the delegated domain task, while already holding this zone's DNS lock.
-        $rows=$this->cloud->client((int)$zone['account_id'])->pages('/zones/'.$zone['cf_id'].'/dns_records');(new ZoneDns($this->db))->store((int)$zone['id'],$rows);
+        try{(new ZoneDns($this->db))->refreshLocked($zone,$this->cloud,'worker');}
+        catch(AppException $e){
+            // The switch has already succeeded. A read failure must not requeue a cloud mutation.
+            (new Audit($this->db))->write('worker','dns.refresh_pending','优选已切换，完整同步未完成，请重新同步全部 DNS',(int)$domain['id'],$op['job_id']?(int)$op['job_id']:null);
+        }
         $this->db->run("UPDATE dns_operations SET status='completed',last_error=NULL WHERE id=?",[$op['id']]);
         (new Audit($this->db))->write('worker','dns.preferred_completed','原有 DNS 已切换优选并验证：'.$op['hostname'],(int)$domain['id'],$op['job_id']?(int)$op['job_id']:null);return true;
     }

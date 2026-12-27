@@ -280,5 +280,6 @@ try {
     require __DIR__.'/https-diagnostics.php';
     require __DIR__.'/entry-health.php';
     require __DIR__.'/maintenance.php';
+    require __DIR__.'/dns-pagination.php';
     echo "\n$passed checks passed with $driver and simulated Cloudflare.\n";
 } catch (\Throwable $e) { fwrite(STDERR,$e->getMessage()."\n".$e->getTraceAsString()."\n");exit(1); }

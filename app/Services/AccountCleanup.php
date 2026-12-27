@@ -115,7 +115,7 @@ final class AccountCleanup
         $totals=['zones'=>0,'dns_snapshots'=>0,'dns_records'=>0,'dns_operations'=>0,'inventory_zones'=>0,'inventory_items'=>0,'inventory_runs'=>0,'relinked'=>0];
         $totals['dns_records']=(int)$this->db->value("SELECT SUM(JSON_LENGTH(records_json)) FROM zone_dns_snapshots WHERE zone_ref IN ($zoneSql)",[$account]);
         foreach($this->db->all('SELECT id FROM zones WHERE account_id=?',[$account]) as $zone){
-            $this->db->run('DELETE FROM settings WHERE name=?',['dns_stale_'.$zone['id']]);
+            $this->db->run('DELETE FROM settings WHERE name IN (?,?)',['dns_stale_'.$zone['id'],ZoneDns::holdKey((int)$zone['id'])]);
         }
         $this->clearResponses($account);
         $this->clearInventory($account,$totals);

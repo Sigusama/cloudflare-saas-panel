@@ -25,6 +25,7 @@ final class FakeCloudflare extends CloudflareClient
     public ?array $fallbackOrigin=null;
     public bool $failFallbackRead=false;
     public array $readFailures=[];
+    public ?Closure $dnsPage=null;
     public bool $preserveHostStatus=false;
     public array $validationRefreshes=[];
     private int $sequence=0;
@@ -41,6 +42,7 @@ final class FakeCloudflare extends CloudflareClient
                 if (!isset($this->records[$id])) { throw new AppException('not found',404); }
                 return ['success'=>true,'result'=>$this->records[$id]];
             }
+            if($method==='GET'&&$this->dnsPage&&!isset($query['name'])){return ($this->dnsPage)($query);}
             if ($method==='GET') { return $this->page(array_values(array_filter($this->records,static fn($r):bool=>(!isset($query['name'])||$r['name']===$query['name'])&&(!isset($query['type'])||$r['type']===$query['type'])&&(!isset($query['proxied'])||!empty($r['proxied'])===($query['proxied']==='true')))),$query); }
             if ($method==='POST') {
                 $id='record-'.++$this->sequence;$record=$body+['id'=>$id,'ttl'=>1,'proxied'=>false];$this->records[$id]=$record;

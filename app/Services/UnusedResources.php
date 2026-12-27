@@ -77,7 +77,7 @@ final class UnusedResources
     }
 
     /** Only fully withdrawn installations. Forget alone never relinquishes the origin. */
-    public function origins(?int $domainId=null,bool $lock=false):array
+    public function origins(?int $domainId=null,bool $lock=false,array $paused=[]):array
     {
         $candidates=$proofs=$blocked=[];
         $withdrawals=new DirectWithdrawal($this->db);
@@ -88,6 +88,13 @@ final class UnusedResources
             $where ORDER BY d.id".($lock?' FOR UPDATE':''),$domainId===null?[]:[$domainId]);
         foreach($history as $d){
             $origin=(int)$d['origin_id'];
+            if(isset($paused[$d['dns_account_id']][$d['dns_zone_id']])){
+                $blocked[$origin]=true;
+                foreach($this->db->all('SELECT from_config,to_config FROM domain_changes WHERE domain_id=?',[$d['id']]) as $pair){
+                    foreach($pair as $json){$blocked[(int)(json_decode($json,true)['origin']['id']??0)]=true;}
+                }
+                continue;
+            }
             if($d['last_status']!=='completed'||!in_array($d['last_kind'],['remove','rollback'],true)){
                 $proof=$withdrawals->proof($d,$lock);
                 if(!$proof){$blocked[$origin]=true;continue;}
@@ -109,6 +116,10 @@ final class UnusedResources
             // A second forgotten installation needs its own evidence. Only a
             // full preview evaluates all installations together.
             if($domainId!==null&&$this->db->value('SELECT 1 FROM domains WHERE origin_id=? AND id<>? LIMIT 1',[$id,$domainId])){continue;}
+            if($paused){
+                $profile=$this->db->one('SELECT p.account_id,p.zone_id FROM origins o JOIN profiles p ON p.id=o.profile_id WHERE o.id=?',[$id]);
+                if($profile&&isset($paused[$profile['account_id']][$profile['zone_id']])){continue;}
+            }
             $o=$this->db->one("SELECT o.* FROM origins o JOIN profiles p ON p.id=o.profile_id JOIN accounts a ON a.id=p.account_id
                 WHERE o.id=? AND o.active=1 AND o.deleted_at IS NULL AND o.external_dns_json IS NULL
                 AND (o.source_ip IS NOT NULL OR o.source_hostname IS NOT NULL)

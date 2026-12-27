@@ -14,6 +14,7 @@ final class LocalCleanup
     private array $totals=[];
     private \HashContext $digest;
     private string $lock;
+    private array $paused=[];
 
     public function __construct(private Database $db) {}
 
@@ -31,6 +32,16 @@ final class LocalCleanup
         $this->digest=hash_init('sha256');
         $this->items=$this->skipped=$this->actions=$this->totals=[];
         hash_update($this->digest,serialize([$scope,$cutoff]));
+        // Lock the hold range during confirmation, including when the original
+        // preview preceded a failed refresh. Other zones remain independently eligible.
+        $this->paused=[];
+        foreach($this->db->all("SELECT name FROM settings WHERE name LIKE 'dns_cleanup_hold_%' ORDER BY name".$this->lock) as $row){
+            if(!preg_match('/^dns_cleanup_hold_([0-9]+)$/D',$row['name'],$m)){continue;}
+            $zone=$this->db->one('SELECT id,name,account_id,cf_id FROM zones WHERE id=?',[(int)$m[1]]);
+            if(!$zone){continue;}
+            $this->paused[(int)$zone['id']]=$zone;
+            $this->skipped[]=['id'=>(int)$zone['id'],'name'=>$zone['name'],'reason'=>'dns_sync_pending'];
+        }
         switch($scope){
             case 'resources':$this->resources();break;
             case 'zones':$this->zones();break;
@@ -44,16 +55,20 @@ final class LocalCleanup
     private function resources():void
     {
         $unused=new UnusedResources($this->db);
-        foreach($unused->origins(null,$this->lock!=='') as $row){
+        $blocked=[];
+        foreach($this->paused as $z){$blocked[$z['account_id']][$z['cf_id']]=true;}
+        foreach($unused->origins(null,$this->lock!=='',$blocked) as $row){
             $this->add('origins',(int)$row['id'],$row['hostname'],$row,1,$row['withdrawals']);
         }
         foreach($this->db->all("SELECT e.* FROM entries e LEFT JOIN zones z ON z.id=e.zone_ref LEFT JOIN accounts a ON a.id=z.account_id
             WHERE e.deleted_at IS NOT NULL AND e.hostname IS NOT NULL AND (e.zone_ref IS NULL OR (a.active=1 AND a.deleted_at IS NULL)) ORDER BY e.id".$this->lock) as $entry){
+            if(isset($this->paused[$entry['zone_ref']])){continue;}
             $plan=$unused->entryPlan($entry,$this->lock!=='');
             if($plan!==null){$this->add('entries',(int)$entry['id'],$entry['hostname'],$entry,1,$plan);}
         }
         $health=new EntryHealth($this->db);
         foreach($this->db->all("SELECT * FROM entries WHERE deleted_at IS NULL AND (kind='cname' OR hostname IS NOT NULL) ORDER BY id".$this->lock) as $entry){
+            if(isset($this->paused[$entry['zone_ref']])){continue;}
             if($entry['hostname']){
                 $route=$this->db->one('SELECT * FROM entry_routes WHERE entry_id=?',[$entry['id']]);
                 if(in_array($health->routeStatus($entry,$route),['missing','changed'],true)){
@@ -90,7 +105,7 @@ final class LocalCleanup
                     JOIN zone_dns_snapshots s ON s.zone_ref=z.id
                     WHERE a.id=? AND z.cf_id=? AND z.status='active' AND a.active=1 AND a.deleted_at IS NULL
                     AND NOT EXISTS (SELECT 1 FROM dns_operations o WHERE o.zone_ref=z.id AND o.status<>'completed')".$this->lock,[$account,$zone]);
-                if(!$row){continue;}
+                if(!$row||isset($this->paused[$row['id']])){continue;}
                 $remove=[];
                 foreach(json_decode($row['records_json'],true,512,JSON_THROW_ON_ERROR) as $r){
                     if(!isset($ids[$r['id']])||$ids[$r['id']]!==ObservedDns::fingerprint([$r])){continue;}
@@ -120,6 +135,7 @@ final class LocalCleanup
             LEFT JOIN zone_dns_snapshots s ON s.zone_ref=z.id
             WHERE z.status='unavailable' AND a.active=1 AND a.deleted_at IS NULL ORDER BY z.id".$this->lock) as $row){
             $id=(int)$row['id'];$account=(int)$row['account_id'];$cf=$row['cf_id'];
+            if(isset($this->paused[$id])){continue;}
             if(isset($protected[$account][$cf])
                 ||$this->db->value('SELECT id FROM domains WHERE dns_account_id=? AND dns_zone_id=? AND deleted_at IS NULL LIMIT 1',[$account,$cf])
                 ||$this->db->value('SELECT id FROM profiles WHERE account_id=? AND zone_id=? AND deleted_at IS NULL LIMIT 1',[$account,$cf])
@@ -141,6 +157,11 @@ final class LocalCleanup
         $protected=[];
         foreach($this->db->run("SELECT context_json FROM jobs WHERE status NOT IN ('completed','cancelled')") as $job){
             $protected[(int)(JobPolicy::context($job)['inventory_run_id']??0)]=true;
+        }
+        if($this->paused){
+            foreach($this->db->run('SELECT run_id,zone_ref FROM discovery_zones') as $z){
+                if(isset($this->paused[$z['zone_ref']])){$protected[(int)$z['run_id']]=true;}
+            }
         }
         $runs=[];
         $sql="SELECT r.* FROM discovery_runs r WHERE r.state='completed' AND r.updated_at<?
@@ -184,12 +205,14 @@ final class LocalCleanup
                 AND r.active=1 AND r.deleted_at IS NULL AND r.external_dns_json IS NULL
                 AND (r.source_ip IS NOT NULL OR r.source_hostname IS NOT NULL)
             ) ORDER BY o.id".$this->lock,[$cutoff]) as $op){
+            if(isset($this->paused[$op['zone_ref']])){continue;}
             $id=(int)$op['id'];$eligible[$id]=true;
             $this->add('operations',$id,$op['zone_name'].' · '.$op['updated_at'].' UTC',$op);
         }
         foreach($this->db->run('SELECT * FROM idempotency_requests WHERE created_at<? AND response_json IS NOT NULL ORDER BY owner,request_key'.$this->lock,[$cutoff]) as $row){
             $response=json_decode($row['response_json'],true,512,JSON_THROW_ON_ERROR);
             $run=(int)($response['run']['id']??0);
+            if(isset($this->paused[$response['zone_id']??0])){continue;}
             $operations=array_column($response['items']??[],'operation_id');
             if($run&&isset($runs[$run])&&isset($response['zones'])){
                 $read=true;

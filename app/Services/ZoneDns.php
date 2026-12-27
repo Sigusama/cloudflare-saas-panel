@@ -9,16 +9,56 @@ use Panel\Core\{Database, Validator, AppException};
 final class ZoneDns
 {
     public function __construct(private Database $db) {}
+    public static function holdKey(int $zone):string{return 'dns_cleanup_hold_'.$zone;}
+
+    public function paused(int $zone):bool
+    {
+        return (bool)$this->db->value('SELECT value FROM settings WHERE name=?',[self::holdKey($zone)]);
+    }
+
     public function snapshot(int $zone):array
     {
         $row=$this->db->one('SELECT * FROM zone_dns_snapshots WHERE zone_ref=?',[$zone]);
         $stale=$row&&$this->db->value("SELECT value FROM settings WHERE name=?",['dns_stale_'.$zone]);
-        return ['loaded'=>$row!==null&&!$stale,'synced_at'=>$row['synced_at']??null,'records'=>$row&&!$stale?json_decode($row['records_json'],true,512,JSON_THROW_ON_ERROR):[]];
+        return ['loaded'=>$row!==null&&!$stale,'cleanup_paused'=>$this->paused($zone),'synced_at'=>$row['synced_at']??null,'records'=>$row&&!$stale?json_decode($row['records_json'],true,512,JSON_THROW_ON_ERROR):[]];
     }
     public function revision(int $zone):string
     {
         $row=$this->db->one('SELECT records_json,synced_at FROM zone_dns_snapshots WHERE zone_ref=?',[$zone]);
-        return hash('sha256',serialize($row));
+        $hold=$this->db->value('SELECT value FROM settings WHERE name=?',[self::holdKey($zone)]);
+        return hash('sha256',serialize([$row,$hold]));
+    }
+
+    /** Commit the hold before any backoff. Never publish a failed read or let
+     * an older inventory pass override a newer synchronization. */
+    public function pause(int $zone,string $actor,?string $revision,?int $delay,array $seen=[],bool $mismatch=true):void
+    {
+        $this->db->transaction(function()use($zone,$actor,$revision,$delay,$seen,$mismatch){
+            $status=$this->db->value('SELECT status FROM zones WHERE id=? FOR UPDATE',[$zone]);
+            if($status!=='active'||($revision!==null&&!hash_equals($revision,$this->revision($zone)))){return;}
+            $this->db->run('INSERT INTO settings(name,value) VALUES(?,?) ON DUPLICATE KEY UPDATE value=VALUES(value)',
+                [self::holdKey($zone),bin2hex(random_bytes(16))]);
+            // Even a partial response can contradict a deletion. It must never
+            // prove absence or authorize cleanup if the name disappears again.
+            if($seen){
+                $present=array_filter($seen,static fn($r)=>is_array($r)&&is_string($r['id']??null)&&$r['id']!==''
+                    &&is_string($r['name']??null)&&is_string($r['type']??null));
+                EntryHealth::observed($this->db,$zone,$present);
+            }
+            $detail=$mismatch?'DNS 分页数据不一致':'DNS 同步未完成';
+            $detail.='，相关历史清理已暂停';
+            if($delay!==null){$detail.='，'.$delay.' 秒后从第一页重读';}
+            (new Audit($this->db))->write($actor,$delay===null?'dns.sync_paused':'dns.sync_retry','主域名 #'.$zone.' '.$detail);
+        });
+    }
+
+    private function publish(int $zone,array $records,string $actor):void
+    {
+        $this->store($zone,$records);
+        $this->db->run('DELETE FROM settings WHERE name=?',['dns_stale_'.$zone]);
+        if($this->db->run('DELETE FROM settings WHERE name=?',[self::holdKey($zone)])->rowCount()){
+            (new Audit($this->db))->write($actor,'dns.sync_resumed','主域名 #'.$zone.' 已完整同步，恢复相关历史清理');
+        }
     }
 
     /** A scan may span several pages and overlap a removal or manual refresh. */
@@ -30,8 +70,7 @@ final class ZoneDns
             $this->db->transaction(function()use($zone,$rows,$revision){
                 $state=$this->db->value('SELECT status FROM zones WHERE id=? FOR UPDATE',[$zone]);
                 if($state!=='active'||!hash_equals($revision,$this->revision($zone))){return;}
-                $this->store($zone,$rows);
-                $this->db->run('DELETE FROM settings WHERE name=?',['dns_stale_'.$zone]);
+                $this->publish($zone,$rows,'inventory');
             });
         }finally{$this->db->releaseLock($lock);}
     }
@@ -124,25 +163,42 @@ final class ZoneDns
     {
         $zone=(new ZoneRecords($this->db))->zone($zoneId,true);$lock='cf_panel_dns_'.$zoneId;
         if(!$this->db->acquireLock($lock)){throw new AppException('该主域名正在同步，请稍后刷新',409);}
-        try{
-            $reader=new SaasInventory($this->db,$cloud);$records=[];$complete=false;
-            for($page=1;$page<=1000;$page++){
-                $response=$reader->readPage(['zone_ref'=>$zoneId,'zone_id'=>$zone['cf_id'],'account_id'=>$zone['account_id']],'dns',$page);
-                $rows=$response['result']??null;
-                if(!is_array($rows)||!array_is_list($rows)||array_filter($rows,fn($r)=>!is_array($r))){throw new AppException('Cloudflare DNS 列表响应不正确',503);}
-                $records=array_merge($records,$rows);
-                if(count($records)>50000||strlen(Validator::json($records))>8000000){throw new AppException('DNS 列表超过读取上限，保留上次完整结果');}
-                $pages=$response['result_info']['total_pages']??null;
-                if($pages!==null?$page>=max(1,(int)$pages):count($rows)<100){$complete=true;break;}
+        try{return $this->refreshLocked($zone,$cloud,$actor);}
+        finally{$this->db->releaseLock($lock);}
+    }
+
+    /** Caller holds cf_panel_dns_<zone>. Do not hold a DB transaction across HTTP or backoff. */
+    public function refreshLocked(array $zone,Cloud $cloud,string $actor):array
+    {
+        $zoneId=(int)$zone['id'];
+        $reader=new SaasInventory($this->db,$cloud);
+        $source=['zone_ref'=>$zoneId,'zone_id'=>$zone['cf_id'],'account_id'=>$zone['account_id']];
+        for($retry=0;;$retry++){
+            $records=$metadata=[];$response=null;
+            try{
+                for($page=1;;$page++){
+                    $response=$reader->readPage($source,'dns',$page);
+                    [$records,$done]=DnsPages::append($records,$response,$page,$metadata);
+                    if($done){break;}
+                }
+                break;
+            }catch(AppException $e){
+                $mismatch=$e->errorCode===DnsPages::INCONSISTENT;
+                $delay=$mismatch?(DnsPages::RETRY_DELAYS[$retry]??null):null;
+                $pageRows=$response['result']??null;
+                $this->pause($zoneId,$actor,null,$delay,array_merge($records,is_array($pageRows)?$pageRows:[]),$mismatch);
+                if(!$mismatch){throw $e;}
+                if($delay===null){
+                    throw new AppException('DNS 分页数据多次不一致，已暂停该主域名的相关清理，请重新同步全部 DNS',503,DnsPages::INCONSISTENT);
+                }
+                sleep($delay);
             }
-            if(!$complete||isset($response['result_info']['total_count'])&&(int)$response['result_info']['total_count']!==count($records)){throw new AppException('Cloudflare DNS 分页结果不完整，保留上次完整列表',503);}
-            return $this->db->transaction(function()use($zoneId,$zone,$records,$actor):array{
-                if(!$this->db->value("SELECT id FROM zones WHERE id=? AND account_id=? AND status<>'archived' FOR UPDATE",[$zoneId,$zone['account_id']])){throw new AppException('主域名不存在，请先同步账号 Zone',404);}
-                $this->store($zoneId,$records);
-                $this->db->run('DELETE FROM settings WHERE name=?',['dns_stale_'.$zoneId]);
-                (new Audit($this->db))->write($actor,'dns.synchronized','只读同步 '.$zone['name'].'：'.count($records).' 条 DNS，云端解析未修改');
-                return ['count'=>count($records),'message'=>'已载入全部 DNS 记录，原解析保持不变','synced_at'=>$this->snapshot($zoneId)['synced_at']];
-            });
-        }finally{$this->db->releaseLock($lock);}
+        }
+        return $this->db->transaction(function()use($zoneId,$zone,$records,$actor,$retry):array{
+            if(!$this->db->value("SELECT id FROM zones WHERE id=? AND account_id=? AND cf_id=? AND status='active' FOR UPDATE",[$zoneId,$zone['account_id'],$zone['cf_id']])){throw new AppException('主域名不存在，请先同步账号 Zone',404);}
+            $this->publish($zoneId,$records,$actor);
+            (new Audit($this->db))->write($actor,'dns.synchronized','只读同步 '.$zone['name'].'：'.count($records).' 条 DNS，云端解析未修改');
+            return ['count'=>count($records),'retries'=>$retry,'message'=>'已载入全部 DNS 记录，原解析保持不变','synced_at'=>$this->snapshot($zoneId)['synced_at']];
+        });
     }
 }

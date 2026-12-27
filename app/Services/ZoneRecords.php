@@ -61,7 +61,7 @@ final class ZoneRecords
             if($includeExisting&&$snapshot['loaded']){$item['observed_dns_records']=$observed[$item['hostname']]??[];}
         }unset($item);
         if($keys!==null){$byId=array_column($items,null,'id');$items=array_values(array_filter(array_map(static fn($row)=>$row['managed']?($byId[$row['id']]??null):$row,$keys)));}
-        return ['zone'=>$zone,'items'=>$items,'page'=>$page,'per_page'=>$per,'total'=>$total,'dns_snapshot'=>['loaded'=>$snapshot['loaded'],'synced_at'=>$snapshot['synced_at'],'record_count'=>count($snapshot['records'])]];
+        return ['zone'=>$zone,'items'=>$items,'page'=>$page,'per_page'=>$per,'total'=>$total,'dns_snapshot'=>['loaded'=>$snapshot['loaded'],'cleanup_paused'=>$snapshot['cleanup_paused'],'synced_at'=>$snapshot['synced_at'],'record_count'=>count($snapshot['records'])]];
     }
 
     public function create(int $zoneId,array $input,string $actor):array

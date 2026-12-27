@@ -268,6 +268,33 @@ async function checkPanel(browser, mode, locale, width, url, password) {
                 }
                 console.log('PASS single and batch DNS warnings and recheck '+locale+' '+page.viewportSize().width);
             }
+            if(mode==='multiple'){
+                // Retain the last snapshot while the zone is paused. Only a manual sync should restart it.
+                const list='**/api/v1/zones/1/records?*',sync=url+'/api/admin/zones/1/dns-sync';
+                let paused=true,syncCalls=0;
+                await page.route(list,async route=>{
+                    const response=await route.fetch(),payload=await response.json();
+                    payload.data.dns_snapshot.cleanup_paused=paused;
+                    await route.fulfill({response,json:payload});
+                });
+                await page.route(sync,route=>{
+                    syncCalls++;paused=false;
+                    return route.fulfill({json:{success:true,data:{count:2,retries:2,message:'已载入全部 DNS 记录，原解析保持不变'}}});
+                });
+                await page.reload();
+                await visible('#domain-rows [data-raw-edit]');
+                const status=one('#zone-dns-sync-state');
+                assert.match(await status.textContent(),locale==='en'?/cleanup is paused.*last complete list/i:/清理已暂停.*上次完整列表/);
+                assert.equal(syncCalls,0);
+                await click('#sync-zone-dns');
+                await visible('#sync-zone-dns:enabled');
+                assert.equal(syncCalls,1);
+                assert.doesNotMatch(await status.textContent(),/cleanup is paused|清理已暂停/i);
+                assert.match(await one('#toast').textContent(),locale==='en'?/Automatic retries: 2/:/自动重试 2 次/);
+                await page.unroute(sync);
+                await page.unroute(list);
+                console.log('PASS paused DNS and explicit recovery '+locale+' '+page.viewportSize().width);
+            }
             if (count) {
                 await click('#domain-rows [data-detail="1"]');
                 await visible('#detail-content .job-meta');

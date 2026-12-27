@@ -52,7 +52,7 @@ final class EntryHealth
                 $types[$name][$row['type']]=true;
                 if(isset($deployed[$name])){$routes[$name][]=$row;}
             }
-            $this->snapshots[$zone]=['loaded'=>$state['loaded'],'time'=>$state['synced_at'],'types'=>$types,'routes'=>$routes];
+            $this->snapshots[$zone]=['loaded'=>$state['loaded']&&!$state['cleanup_paused'],'time'=>$state['synced_at'],'types'=>$types,'routes'=>$routes];
         }
         return $this->snapshots[$zone];
     }
