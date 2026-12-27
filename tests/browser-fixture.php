@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 use Panel\Core\{Config, Crypto, Database};
-use Panel\Services\{Installer, Settings, ZoneDns};
+use Panel\Services\{DomainConfig, Installer, Settings, ZoneDns};
 
 if (PHP_SAPI !== 'cli') { exit(1); }
 require dirname(__DIR__).'/app/bootstrap.php';
@@ -71,6 +71,9 @@ if($mode==='multiple'){
     $db->run("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status)
         VALUES('linked.first.test',1,1,'zone-1',1,1,'active')");
     $db->run("INSERT INTO jobs(domain_id,status) VALUES(2,'completed')");
+    // Capture the active configuration before syncing DNS. Lazy capture on the first
+    // page load could otherwise bump updated_at past synced_at on slower runners.
+    (new DomainConfig($db))->applied($db->one('SELECT * FROM domains WHERE id=2'));
     $cache->store(1,[...$cache->snapshot(1)['records'],['id'=>'linked','name'=>'linked.first.test','type'=>'CNAME',
         'content'=>'edge.example.test','proxied'=>false,'ttl'=>120]]);
     $db->run("INSERT INTO entries(name,kind,targets) VALUES('Other draft','cname',?)",[json_encode(['linked.first.test'])]);
