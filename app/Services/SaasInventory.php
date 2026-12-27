@@ -10,7 +10,30 @@ final class SaasInventory
 {
     public const BLOCKED_HOST_STATUSES=['deleted','pending_deletion','moved','blocked','pending_blocked','test_failed','test_blocked'];
     private const PAGE_SIZE=DnsPages::SIZE;
-    public function __construct(private Database $db,private Cloud $cloud) {}
+    public function __construct(private Database $db,private Cloud $cloud,private ?\Closure $clockMs=null) {}
+
+    // Persist wall time so another PHP process can resume the scan.
+    private function nowMs():float
+    {
+        return $this->clockMs ? ($this->clockMs)() : microtime(true)*1000;
+    }
+    private function scheduleRetry(array &$cursor,int $seconds):void
+    {
+        // Round the deadline up and the polling clock down: never lose a partial millisecond.
+        $cursor['retry_at_ms']=(int)ceil($this->nowMs())+$seconds*1000;
+        $cursor['retry_at']=intdiv($cursor['retry_at_ms']+999,1000);
+    }
+    private function remainingMs(array $cursor):int
+    {
+        // A pre-beta.41 scan only has a whole-second deadline.
+        $deadline=$cursor['retry_at_ms']??(($cursor['retry_at']??0)*1000);
+        return max(0,(int)$deadline-(int)$this->nowMs());
+    }
+    private static function clearRetry(array &$cursor):void
+    {
+        unset($cursor['retry_at_ms'],$cursor['retry_at']);
+    }
+
     public function demo():bool{return $this->db->value("SELECT value FROM settings WHERE name='preview_mode'")==='1';}
     public function begin(array $input,string $actor):array
     {
@@ -34,7 +57,8 @@ final class SaasInventory
         $zones=$this->db->all('SELECT position,zone_ref,account_name,zone_name,read_saas,dns_status,fallback_status,hostnames_status,errors_json,JSON_LENGTH(dns_json) AS dns_count,JSON_LENGTH(hostnames_json) AS hostname_count FROM discovery_zones WHERE run_id=? ORDER BY position',[$run['id']]);
         foreach($zones as &$zone){$zone['errors']=json_decode($zone['errors_json'],true);unset($zone['errors_json']);}unset($zone);
         $cursor=json_decode($run['cursor_json'],true);
-        return ['run'=>['id'=>(int)$run['id'],'state'=>$run['state'],'source'=>$run['demo']?'demo':'cloudflare','created_at'=>$run['created_at'],'updated_at'=>$run['updated_at'],'steps'=>(int)$run['steps'],'cursor'=>$cursor,'retry_after'=>max(0,($cursor['retry_at']??0)-time()),'total'=>(int)$this->db->value('SELECT COUNT(*) FROM discovery_items WHERE run_id=?',[$run['id']])],'zones'=>$zones];
+        $remaining=$this->remainingMs($cursor);
+        return ['run'=>['id'=>(int)$run['id'],'state'=>$run['state'],'source'=>$run['demo']?'demo':'cloudflare','created_at'=>$run['created_at'],'updated_at'=>$run['updated_at'],'steps'=>(int)$run['steps'],'cursor'=>$cursor,'retry_after_ms'=>$remaining,'retry_after'=>intdiv($remaining+999,1000),'total'=>(int)$this->db->value('SELECT COUNT(*) FROM discovery_items WHERE run_id=?',[$run['id']])],'zones'=>$zones];
     }
     public function assertMode(array $run):void
     {
@@ -46,7 +70,7 @@ final class SaasInventory
         try{
             $run=$this->db->one('SELECT * FROM discovery_runs WHERE id=?',[$id]);if(!$run){throw new AppException('读取批次不存在',404);}$this->assertMode($run);
             if($run['state']==='completed'){return $this->status($id);}$cursor=json_decode($run['cursor_json'],true);
-            if(($cursor['retry_at']??0)>time()){return $this->status($id);}
+            if($this->remainingMs($cursor)>0){return $this->status($id);}
             $zone=$this->db->one('SELECT * FROM discovery_zones WHERE run_id=? AND position=?',[$id,$cursor['zone']]);
             if(!$zone){
                 $links=new InventoryLinks($this->db,$id);$items=$links->subjects();$slice=array_slice($items,$cursor['link'],100);
@@ -85,7 +109,7 @@ final class SaasInventory
                     }
                     $this->db->run('UPDATE discovery_zones SET '.$field.'_json=?,'.$field.'_status=? WHERE run_id=? AND position=?',[Validator::json($merged),$done?'completed':'reading',$id,$cursor['zone']]);
                 }
-                $errors=json_decode($zone['errors_json'],true);unset($errors[$phase]);$this->db->run('UPDATE discovery_zones SET errors_json=? WHERE run_id=? AND position=?',[Validator::json($errors),$id,$cursor['zone']]);$cursor['retries']=$cursor['dns_restarts']??0;$cursor['retry_at']=0;
+                $errors=json_decode($zone['errors_json'],true);unset($errors[$phase]);$this->db->run('UPDATE discovery_zones SET errors_json=? WHERE run_id=? AND position=?',[Validator::json($errors),$id,$cursor['zone']]);$cursor['retries']=$cursor['dns_restarts']??0;self::clearRetry($cursor);
                 if(!$done){$cursor['page']++;}else{$cursor=$this->next($cursor);}
             }catch(AppException $e){
                 if($phase==='fallback'&&$e->status===404){
@@ -102,12 +126,12 @@ final class SaasInventory
                         if(is_array($response['result']??null)){$seen=array_merge($seen,$response['result']);}
                         (new ZoneDns($this->db))->pause((int)$zone['zone_ref'],$actor,$cursor['dns_revision']??null,$delay,$seen,$mismatch);
                         $cursor['dns_restarts']=$cursor['retries']=$attempt+1;$cursor['page']=1;
-                        if($retry){$cursor['retry_at']=time()+$delay;}
+                        if($retry){$this->scheduleRetry($cursor,$delay);}
                         $this->db->run("UPDATE discovery_zones SET dns_json='[]',dns_status=?,errors_json=? WHERE run_id=? AND position=?",
                             [$retry?'retry':'failed',Validator::json($errors),$id,$zone['position']]);
                     }else{
                         $retry=$e->status>=500&&$cursor['retries']<2;$cursor['retries']++;
-                        if($retry){$cursor['retry_at']=time()+max(2,(int)($e->retryAfter??0));}
+                        if($retry){$this->scheduleRetry($cursor,max(2,(int)$e->retryAfter));}
                         $this->db->run('UPDATE discovery_zones SET '.$field.'_status=?,errors_json=? WHERE run_id=? AND position=?',[$retry?'retry':'failed',Validator::json($errors),$id,$zone['position']]);
                     }
                     if(!$retry){$cursor=$this->next($cursor);}
@@ -119,7 +143,7 @@ final class SaasInventory
     private function next(array $cursor):array
     {
         unset($cursor['dns_revision'],$cursor['dns_meta'],$cursor['dns_restarts']);
-        $cursor['page']=1;$cursor['retries']=0;$cursor['retry_at']=0;
+        $cursor['page']=1;$cursor['retries']=0;self::clearRetry($cursor);
         if($cursor['phase']==='dns'){$cursor['phase']='fallback';}elseif($cursor['phase']==='fallback'){$cursor['phase']='hosts';}else{$cursor['phase']='dns';$cursor['zone']++;}return $cursor;
     }
     public static function hostname(array $row):array

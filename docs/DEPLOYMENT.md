@@ -9,11 +9,13 @@
 先在解压后的源码目录构建本地镜像。以下命令适用于全新 SQLite 测试安装，使用源码包中的 `compose.yaml` 和独立空数据目录。
 
 ```sh
-docker build -t cloudflare-saas-panel:0.1.0-beta.40 .
-PANEL_IMAGE=cloudflare-saas-panel:0.1.0-beta.40 docker compose up -d --wait --pull never
+docker build -t cloudflare-saas-panel:0.1.0-beta.41 .
+PANEL_IMAGE=cloudflare-saas-panel:0.1.0-beta.41 docker compose up -d --wait --pull never
 ```
 
 验证升级时先备份，在原部署目录保留 `.env`、数据挂载和 Compose 项目名。将 `PANEL_IMAGE` 更新为上面构建的本地标签，再执行 `docker compose up -d --wait --pull never`。原 MySQL 容器镜像也须在本机。以下下载和拉取命令仅用于 [已发布版本](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+从 beta.40 升级到 beta.41 无需新增数据库迁移。保留 `.env`、数据卷、应用密钥和安装锁，同时更新 Web 与 Worker。重新打开「已有 SaaS」，可继续未完成的批次。旧批次沿用已保存的秒级截止时间，下次发生重试时自动切换为毫秒计时。审计记录会保留。
 
 从 beta.39 升级到 beta.40 无需新增数据库迁移。请同时更新 Web 和 Worker，保留原数据卷、应用密钥、安装锁与 `.env`。如升级前有同步失败的主域名，请先完成一次「同步全部 DNS」，再重新预览历史清理。
 
@@ -32,7 +34,7 @@ PANEL_IMAGE=cloudflare-saas-panel:0.1.0-beta.40 docker compose up -d --wait --pu
 在空目录中下载一次配置文件，再根据数据库类型选择一组启动命令。
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.40/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.41/compose.yaml
 ```
 
 ### 默认使用 SQLite
@@ -42,7 +44,7 @@ docker compose up -d --wait
 docker compose logs web
 ```
 
-第一次启动会拉取 `ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.40`，在 `compose.yaml` 旁生成 `.env`，并创建 `./data`。Web 和 Worker 共用该目录，无需数据库容器。两者应在同一主机上使用本地文件系统。
+第一次启动会拉取 `ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.41`，在 `compose.yaml` 旁生成 `.env`，并创建 `./data`。Web 和 Worker 共用该目录，无需数据库容器。两者应在同一主机上使用本地文件系统。
 
 如需在首次启动前更改端口或目录，可先执行 `docker compose run --rm init sqlite`，编辑生成的 `.env`，再执行上面的启动命令。请使用面板专用数据目录，Web 启动时会调整其中的文件属主。
 
@@ -92,7 +94,7 @@ COMPOSE_PROFILES=mysql
 PANEL_DATA_DIR=panel_storage
 ```
 
-将原 `.env` 中的镜像设置更新为 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.40`。核对后执行 `docker compose pull` 和 `docker compose up -d --wait`，用原账号登录。若出现安装页，请先检查项目名和数据挂载，避免重新安装。旧 MySQL 配置有密码却缺少服务或存储设置时，初始化会停止并给出提示，可用 `docker compose logs init` 查看。
+将原 `.env` 中的镜像设置更新为 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.41`。核对后执行 `docker compose pull` 和 `docker compose up -d --wait`，用原账号登录。若出现安装页，请先检查项目名和数据挂载，避免重新安装。旧 MySQL 配置有密码却缺少服务或存储设置时，初始化会停止并给出提示，可用 `docker compose logs init` 查看。
 
 <a id="sqlite-backup"></a>
 
@@ -120,7 +122,7 @@ tar -C "$data_dir" -czf "$backup/storage.tar.gz" .
 tar -tzf "$backup/storage.tar.gz" >/dev/null
 ```
 
-在原目录的 `.env` 中新增或更新 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.40`。以后升级时改为目标标签，保留原挂载路径和端口。使用本地构建版的 SQLite 安装也可通过设置这个变量切到发布镜像。
+在原目录的 `.env` 中新增或更新 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.41`。以后升级时改为目标标签，保留原挂载路径和端口。使用本地构建版的 SQLite 安装也可通过设置这个变量切到发布镜像。
 
 ```sh
 docker compose pull
@@ -195,7 +197,7 @@ php bin/console.php worker
 
 同时备份数据库及 storage 中的应用配置和密钥，不上传公开仓库。丢失加密密钥会导致云端凭据无法解密。升级前备份，使用迁移命令更新数据库，保留安装锁和管理员。
 
-MySQL Docker 升级：先备份数据库和 storage，将 `.env` 的 `PANEL_IMAGE` 更新为 `ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.40`，检查对应版本 Compose 变更后执行：
+MySQL Docker 升级：先备份数据库和 storage，将 `.env` 的 `PANEL_IMAGE` 更新为 `ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.41`，检查对应版本 Compose 变更后执行：
 
 ```sh
 docker compose pull
@@ -217,7 +219,7 @@ PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh
 
 需要 Linux Docker 主机及 curl。脚本在隔离 Compose 项目中使用随机 Web 端口，验证构建、首次生成并保留 `.env`、安装、公开 API、Worker 健康、重启和容器重建，并执行所选数据库的集成测试。GitHub Actions 对两种数据库运行相同检查。版本标签 `v<VERSION>` 或手动触发的发布任务还会用发布的 GHCR 镜像重复验收。
 
-测试实际镜像可使用 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.40 sh tests/docker-smoke.sh`，该模式直接测试已发布镜像。
+测试实际镜像可使用 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.41 sh tests/docker-smoke.sh`，该模式直接测试已发布镜像。
 
 HTTP 测试显式启用 `TEST_HTTP_ISOLATED=1` 并在生成模拟任务前写入私有 `preview_mode=1`，禁止测试 Worker 使用模拟 Token 调用真实 Cloudflare；Worker 仍更新心跳，演示心跳不获取域名操作锁。这只用于测试库，正常安装不设置该值。脚本完成重启与心跳检查后停止该测试 Worker，再运行自己驱动的模拟云端集成测试；使用同一 MySQL 的集成 / HTTP 套件应顺序执行，避免操作锁竞争。
 

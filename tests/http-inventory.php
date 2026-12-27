@@ -21,6 +21,20 @@ $scan=requestHttp('/api/admin/saas-inventory','POST',$scope,[...$headers,'Idempo
 expectHttp($scan['status']===201&&$scan['json']['data']['run']['source']==='demo','HTTP scan creates a resumable demo plan without invoking Cloudflare');
 expectHttp(requestHttp('/api/admin/saas-inventory','POST',$scope,[...$headers,'Idempotency-Key: '.$scanKey])['json']['data']===$scan['json']['data'],'HTTP scan start supports idempotency replay');
 $scanId=$scan['json']['data']['run']['id'];$scanState=$scan['json']['data'];
+// Exercise a waiting cursor across HTTP requests without sleeping in every smoke-test phase.
+$originalCursor=$scanState['run']['cursor'];
+$pendingCursor=$originalCursor+['retry_at_ms'=>(int)(microtime(true)*1000)+30000];
+$database->run('UPDATE discovery_runs SET cursor_json=? WHERE id=?',[Validator::json($pendingCursor),$scanId]);
+try{
+    $pollPath='/api/admin/saas-inventory/'.$scanId;
+    $pending=requestHttp($pollPath)['json']['data']['run'];
+    $early=requestHttp($pollPath.'/step','POST',[],$headers)['json']['data']['run'];
+    expectHttp($pending['retry_after_ms']>0&&$early['retry_after_ms']>0&&$early['retry_after_ms']<=$pending['retry_after_ms']
+        &&$early['retry_after']===intdiv($early['retry_after_ms']+999,1000)&&$early['steps']===0&&$early['cursor']==$pendingCursor,
+        'HTTP inventory status and early step honor the persisted millisecond deadline without advancing');
+}finally{
+    $database->run('UPDATE discovery_runs SET cursor_json=? WHERE id=?',[Validator::json($originalCursor),$scanId]);
+}
 for($inventoryStep=0;$inventoryStep<100&&$scanState['run']['state']!=='completed';$inventoryStep++){$step=requestHttp('/api/admin/saas-inventory/'.$scanId.'/step','POST',[],$headers);if($step['status']!==200){throw new RuntimeException('HTTP inventory step failed: '.$step['text']);}$scanState=$step['json']['data'];}
 expectHttp($scanState['run']['state']==='completed'&&$scanState['run']['total']===1,'HTTP inventory incrementally reads and links existing SaaS and DNS');
 expectHttp(requestHttp('/api/admin/saas-inventory')['json']['data']['run']['id']===$scanId,'latest scan is available after reopening the panel');

@@ -89,7 +89,7 @@ use Panel\Services\{AccountCleanup,BulkRecords,EntryHealth,ObservedDns,SaasInven
         return $run['id'];
     };
     $step=function($id,$advance=false)use($db,$cf,$cloud){
-        if($advance){$db->run("UPDATE discovery_runs SET cursor_json=JSON_SET(cursor_json,'$.retry_at',0) WHERE id=?",[$id]);}
+        if($advance){$db->run("UPDATE discovery_runs SET cursor_json=JSON_SET(cursor_json,'$.retry_at',0,'$.retry_at_ms',0) WHERE id=?",[$id]);}
         $calls=count($cf->requests);
         $s=(new SaasInventory($db,$cloud))->step($id,'test');
         check(count($cf->requests)-$calls<=1,'discovery uses at most one request per step');
@@ -106,9 +106,9 @@ use Panel\Services\{AccountCleanup,BulkRecords,EntryHealth,ObservedDns,SaasInven
         $row=$scan($id);
         check($row['dns_status']===($i===2?'failed':'retry')&&json_decode($row['dns_json'],true)===[],'bad page index clears partial discovery data');
         if($i===0){
-            $db->run("UPDATE discovery_runs SET cursor_json=JSON_SET(cursor_json,'$.retry_at',?) WHERE id=?",[time()+10,$id]);
+            $db->run("UPDATE discovery_runs SET cursor_json=JSON_SET(cursor_json,'$.retry_at_ms',?) WHERE id=?",[(time()+10)*1000,$id]);
             $step($id);
-            check($calls===[1,2],'polling before retry_at does not send another request');
+            check($calls===[1,2],'polling before retry_at_ms does not send another request');
         }
     }
     check($run['cursor']['phase']==='fallback'&&$calls===[1,2,1,2,1,2]&&$cache->snapshot($zone)['cleanup_paused']

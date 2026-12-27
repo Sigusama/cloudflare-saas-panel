@@ -176,7 +176,8 @@ final class AccountCleanup
                     $names[$zone['account_name']]=true;
                     if ($old<$current) { $cursor['zone']--; }
                     if ($old===$current) {
-                        $cursor=array_replace($cursor,['phase'=>'dns','page'=>1,'retries'=>0,'retry_at'=>0]);
+                        unset($cursor['retry_at_ms'],$cursor['retry_at'],$cursor['dns_restarts'],$cursor['dns_revision'],$cursor['dns_meta']);
+                        $cursor=array_replace($cursor,['phase'=>'dns','page'=>1,'retries'=>0]);
                     }
                     continue;
                 }

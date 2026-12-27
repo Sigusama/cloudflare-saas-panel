@@ -162,8 +162,14 @@ if (document.body.hasAttribute('data-panel')) {
         if(inventoryBusy||!inventoryState?.run||inventoryState.run.state==='completed')return;
         inventoryBusy=true;inventoryPause=false;renderInventoryState(inventoryState);updateInventorySelection();
         try{while(inventoryState.run.state!=='completed'&&!inventoryPause&&currentPage==='inventory'){
-            const retryUntil=Date.now()+(inventoryState.run.retry_after??0)*1000;
-            while(Date.now()<retryUntil&&!inventoryPause&&currentPage==='inventory'){$('#inventory-progress').textContent=L.tpl`Cloudflare 读取需等待 ${Math.ceil((retryUntil-Date.now())/1000)} 秒，随后自动重试。`;await new Promise(resolve=>setTimeout(resolve,Math.min(1000,retryUntil-Date.now())));}
+            const run=inventoryState.run;
+            const retryUntil=performance.now()+(run.retry_after_ms??(run.retry_after??0)*1000);
+            while(!inventoryPause&&currentPage==='inventory'){
+                const remaining=retryUntil-performance.now();
+                if(remaining<=0)break;
+                $('#inventory-progress').textContent=L.tpl`Cloudflare 读取需等待 ${Math.ceil(remaining/1000)} 秒，随后自动重试。`;
+                await new Promise(resolve=>setTimeout(resolve,Math.min(1000,Math.ceil(remaining))));
+            }
             if(inventoryPause||currentPage!=='inventory')break;
             renderInventoryState(await api(`/api/admin/saas-inventory/${inventoryState.run.id}/step`,'POST',{}));
         }if(inventoryState.run.state==='completed'){await loadInventoryItems();}}

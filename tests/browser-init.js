@@ -396,7 +396,35 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             await click('#page-accounts details summary');
             await click('#page-accounts [data-goto="origins"]');
             await visible('#origins-list .list-item');
-            for (const [name,endpoint] of Object.entries({inventory:'/api/admin/saas-inventory',tokens:'/api/admin/tokens',logs:'/api/v1/logs',settings:'/api/admin/panel-settings'})) {
+            // Use a controlled clock to verify the exact millisecond hint and the old seconds fallback.
+            const scan=url+'/api/admin/saas-inventory';
+            const run={id:4100,state:'reading',source:'demo',created_at:'2026-01-01',cursor:{zone:0,page:1,phase:'dns'},total:0};
+            const reply=(route,data)=>route.fulfill({json:{success:true,data}});
+            let steps=0;
+            await page.route(scan,route=>reply(route,{run:{...run,retry_after_ms:250,retry_after:1},zones:[]}));
+            await page.route(scan+'/4100/items?*',route=>reply(route,{total:0,items:[]}));
+            await page.route(scan+'/4100/step',route=>reply(route,{run:++steps===1?
+                {...run,retry_after:2}:{...run,state:'completed'},zones:[]}));
+            const start=new Date('2026-01-01T00:00:00Z');
+            await page.clock.install({time:start});
+            await page.clock.pauseAt(new Date(start.getTime()+3000));
+            await go('inventory');
+            await click('#inventory-resume');
+            const countdown=n=>page.waitForFunction(n=>new RegExp(' '+n+' (秒|seconds)').test(document.querySelector('#inventory-progress').textContent),n);
+            await countdown(1);
+            await page.clock.runFor(249);
+            assert.equal(steps,0);
+            await page.clock.runFor(1);
+            await countdown(2);
+            assert.equal(steps,1);
+            await page.clock.runFor(1999);
+            assert.equal(steps,1);
+            await page.clock.runFor(1);
+            await visible('#inventory-start:enabled');
+            assert.equal(steps,2);
+            await page.clock.resume();
+            console.log('PASS inventory milliseconds and legacy seconds',locale,width);
+            for (const [name,endpoint] of Object.entries({tokens:'/api/admin/tokens',logs:'/api/v1/logs',settings:'/api/admin/panel-settings'})) {
                 const loaded=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint);
                 await go(name);
                 await loaded;

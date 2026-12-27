@@ -40,6 +40,7 @@ use Panel\Services\{Cloud,Configuration,SaasInventory,Settings,ZoneDns};
     $settings->save(['dns_account_id'=>$remove],'test');
     $createRun=function(array $ids,int $at,string $phase='dns')use($db,$cache,$first,$business):int{
         $cursor=['zone'=>$at,'phase'=>$phase,'page'=>$phase==='dns'?1:3,'retries'=>0,'link'=>0,'sync_errors'=>['Temporary：timeout','Keep：ignored']];
+        if($phase==='hosts'){$cursor+=['retry_at'=>2_000_000_001,'retry_at_ms'=>2_000_000_000_789];}
         $run=$db->insert('INSERT INTO discovery_runs(cursor_json) VALUES(?)',[Validator::json($cursor)]);
         foreach($ids as $pos=>$id){
             $z=$db->one('SELECT z.*,a.name AS account_name FROM zones z JOIN accounts a ON a.id=z.account_id WHERE z.id=?',[$id]);
@@ -99,6 +100,8 @@ use Panel\Services\{Cloud,Configuration,SaasInventory,Settings,ZoneDns};
     $resumed=$inventory->status($paused);
     $mid=$inventory->status($inPage)['run']['cursor'];
     check((int)$resumed['zones'][1]['zone_ref']===$last&&(int)$resumed['zones'][1]['position']===1&&$resumed['run']['cursor']['zone']===1&&$resumed['run']['cursor']['phase']==='dns'&&$resumed['run']['cursor']['page']===1,'scan paused on deleted zone resumes at next remaining zone');
+    check($resumed['run']['retry_after_ms']===0&&!isset($resumed['run']['cursor']['retry_at_ms'])
+        &&$mid['retry_at_ms']===2_000_000_000_789,'only the removed zone loses its retry deadline');
     check($mid['zone']===1&&$mid['phase']==='hosts'&&$mid['page']===3,'scan paused on another account keeps its exact phase and page');
     check($unrelated===$inventory->status($other)&&$cache->snapshot($first)===$beforeSnapshot&&$before===$db->one('SELECT * FROM accounts WHERE id=?',[$keep])&&$settings->read()['dns_account_id']===null,'other account, credentials, DNS and unrelated inventory intact, deleted default cleared');
     check(!$db->value("SELECT response_json FROM idempotency_requests WHERE request_key='mixed-read'")&&$auth->idempotent('user:1','unrelated-read',[],fn()=>[])===$unrelated,'only affected inventory read responses cleared');
