@@ -173,6 +173,38 @@ final class EntryHealth
         return $a['status']==='present'&&!$a['wildcard']&&$this->unused($entry);
     }
 
+    /** Once an address has reappeared, a later absence cannot be attributed
+     * to a previous panel deletion. Keep the receipts and their audit trail. */
+    public static function observed(Database $db,int $zone,array $records):void
+    {
+        $present=[];
+        foreach($records as $r){
+            if(in_array($r['type'],['A','AAAA','CNAME'],true)){$present[self::name($r['name'])]=true;}
+        }
+        if(!$present){return;}
+        $targets=[];
+        foreach($db->run("SELECT kind,targets FROM entries WHERE kind='cname' AND deleted_at IS NULL") as $entry){
+            $name=self::target($entry);
+            if(isset($present[$name])){$targets[$name]=true;}
+        }
+        $count=0;
+        foreach(array_chunk(array_keys($targets),200) as $names){
+            $params=[$zone,...$names];$slots=implode(',',array_fill(0,count($names),'?'));
+            $count+=$db->run("UPDATE dns_operations SET options_json=JSON_SET(options_json,'$.entry_receipt_revoked',1)
+                WHERE zone_ref=? AND hostname IN ($slots) AND action='delete' AND status='completed'
+                AND domain_id IS NULL AND write_planned=1 AND after_json IS NULL
+                AND JSON_EXTRACT(options_json,'$.entry_versions') IS NOT NULL
+                AND JSON_EXTRACT(options_json,'$.entry_receipt_revoked') IS NULL",$params)->rowCount();
+            $count+=$db->run("UPDATE jobs SET context_json=JSON_SET(context_json,'$.entry_receipt_revoked',1)
+                WHERE kind='remove' AND status='completed' AND domain_id IN (
+                    SELECT d.id FROM domains d JOIN zones z ON z.account_id=d.dns_account_id AND z.cf_id=d.dns_zone_id
+                    WHERE z.id=? AND d.hostname IN ($slots))
+                AND JSON_EXTRACT(context_json,'$.entry_versions') IS NOT NULL
+                AND JSON_EXTRACT(context_json,'$.entry_receipt_revoked') IS NULL",$params)->rowCount();
+        }
+        if($count){(new Audit($db))->write('worker','entry.receipt_revoked','主域名 #'.$zone.' 再次发现同名解析，已作废 '.$count.' 份旧清理凭据');}
+    }
+
     /** Never infer entry ownership from a matching name. Older tasks have no binding. */
     private function receipt(string $name,array $zone,string $time,array $entry):?string
     {
@@ -181,7 +213,7 @@ final class EntryHealth
             AND action='delete' AND write_planned=1 AND status='completed' AND after_json IS NULL AND created_at<=?
             AND domain_id IS NULL ORDER BY id DESC",[$zone['id'],$name,$time]) as $op){
             $options=json_decode($op['options_json'],true);
-            if(($options['entry_versions'][$id]??null)!==$version){continue;}
+            if(!empty($options['entry_receipt_revoked'])||($options['entry_versions'][$id]??null)!==$version){continue;}
             $record=json_decode($op['before_json'],true)[0]??null;
             if(($record['name']??null)===$name&&($record['id']??null)===$op['record_id']
                 &&in_array($record['type']??null,['A','AAAA','CNAME'],true)){return 'dns:'.$op['id'];}
@@ -193,7 +225,7 @@ final class EntryHealth
             AND j.status='completed' AND j.created_at<=? ORDER BY c.id DESC",[$zone['account_id'],$zone['cf_id'],$name,$time]) as $change){
             $before=json_decode($change['before_json'],true);
             $ctx=JobPolicy::context($change);
-            if(($ctx['entry_versions'][$id]??null)!==$version){continue;}
+            if(!empty($ctx['entry_receipt_revoked'])||($ctx['entry_versions'][$id]??null)!==$version){continue;}
             if(($ctx['mode']??'')==='delete_records'&&($before['name']??null)===$name&&($before['id']??null)===$change['record_id']
                 &&($ctx['remove_dns'][$change['record_id']]??null)===ObservedDns::fingerprint([$before])){return 'change:'.$change['id'];}
         }

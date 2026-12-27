@@ -166,6 +166,7 @@ final class DnsOperations
             }
         }
         $this->db->transaction(function()use($op,$record,$archived,$refresh,$fresh):void{
+            $this->db->run("UPDATE dns_operations SET status='completed',last_error=NULL WHERE id=?",[$op['id']]);
             $cache=$this->db->one('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=? FOR UPDATE',[$op['zone_ref']]);
             if($cache){
                 $rows=array_values(array_filter(json_decode($cache['records_json'],true),fn($r)=>$r['id']!==$op['record_id']
@@ -182,7 +183,6 @@ final class DnsOperations
                     (new Audit($this->db))->write('worker','dns.refresh_pending','DNS 快照需要重新同步，主域名 #'.$op['zone_ref'],$archived?(int)$archived:null);
                 }
             }
-            $this->db->run("UPDATE dns_operations SET status='completed',last_error=NULL WHERE id=?",[$op['id']]);
             (new Audit($this->db))->write('worker','dns.completed','原 DNS '.$op['action'].' 已读回确认：'.$op['hostname'].'，任务 #'.$op['id']);
         });
         if($op['action']==='delete'&&$record===null){

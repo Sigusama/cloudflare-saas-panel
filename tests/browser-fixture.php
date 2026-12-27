@@ -66,7 +66,9 @@ $db->run("INSERT INTO origins(id,name,profile_id,mode,hostname) VALUES(1,'Fallba
 $db->run("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status,last_error)
     VALUES('app.first.test',1,1,'zone-1',1,1,'needs_attention','Fixture failure')");
 $db->run("INSERT INTO jobs(domain_id,status,attempts,last_error,context_json) VALUES(1,'needs_attention',1,'Fixture failure',?)",[
-    json_encode(['last_https_failure'=>['failure_code'=>'tls_timeout','error'=>'TLS 握手超时','curl_errno'=>28,'http_status'=>0,'total_ms'=>6000]])]);
+    json_encode(['https_attempts'=>[['stage'=>'diagnose','phase'=>'body','success'=>false,'failure_code'=>'body_timeout',
+        'error'=>'已收到 HTTP 响应，读取正文超时','cf_ray'=>'abcdefab12345678-TST','http_status'=>200,'ttfb_ms'=>40,'total_ms'=>12000,'timeout_seconds'=>12]],
+        'last_https_failure'=>['failure_code'=>'tls_timeout','error'=>'TLS 握手超时','curl_errno'=>28,'http_status'=>0,'total_ms'=>6000]])]);
 if($mode==='multiple'){
     $db->run("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status)
         VALUES('linked.first.test',1,1,'zone-1',1,1,'active')");

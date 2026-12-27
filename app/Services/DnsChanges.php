@@ -26,10 +26,22 @@ final class DnsChanges
 
     public function reconcile(array $domain, array $job, DnsProvider $dns, bool $execute=true,?int $onlyJob=null): void
     {
+        $maintenance=in_array($job['kind']??'',['renew','diagnose','inspect','revalidate'],true);
+        if($maintenance){$onlyJob=(int)$job['id'];}
         $pending = $this->db->all("SELECT * FROM dns_changes WHERE domain_id=? AND state='planned'".($onlyJob!==null?' AND job_id=?':'').' ORDER BY id', $onlyJob!==null?[$domain['id'],$onlyJob]:[$domain['id']]);
         foreach ($pending as $change) {
             $before = $change['before_json'] ? json_decode($change['before_json'], true) : null;
             $after = $change['after_json'] ? json_decode($change['after_json'], true) : null;
+            if($maintenance){
+                $create=$change['action']==='create'&&$change['purpose']==='verification';
+                $cleanup=$change['action']==='delete'&&$change['purpose']==='cleanup';
+                $txt=$create?$after:$before;
+                if((!$create&&!$cleanup)||($txt['type']??'')!=='TXT'
+                    ||!str_ends_with(strtolower(rtrim($txt['name']??'','.')),'.'.$domain['hostname'])
+                    ||!str_starts_with($txt['comment']??'','cf-saas-panel:domain:'.$domain['id'].':change:')){
+                    throw new AppException('定时复查发现未完成的路由写入，已停止，请核对 DNS',409,'dns_external_change');
+                }
+            }
             if ($change['action'] === 'create') {
                 $records = $dns->records($change['zone_id'], $after['name']);
                 $found = null;
@@ -69,6 +81,10 @@ final class DnsChanges
         foreach ($records as $record) {
             if ($record['type']==='CNAME') { throw new AppException('验证名称存在 CNAME 委托，无法自动写入 TXT：'.$name); }
             if (self::same($record,$desired)) { $found=$record; }
+        }
+        if(($job['kind']??null)==='renew'&&$saved&&$saved['status']!=='deleted'
+            &&(!$found||$found['id']!==$saved['record_id']||$saved['zone_id']!==$zone)){
+            throw new AppException('验证 TXT 缺失或已被外部修改，请核对 DNS',409,'dns_external_change');
         }
         $owned=false;
         if (!$found) {
@@ -138,6 +154,9 @@ final class DnsChanges
     }
     public function route(array $domain,array $job,DnsProvider $dns,array $desired,?array $baseline=null): void
     {
+        if(in_array($job['kind']??'',['renew','diagnose','inspect','revalidate'],true)){
+            throw new AppException('复查任务禁止写入业务 DNS',409,'dns_external_change');
+        }
         $existing=$dns->records($domain['dns_zone_id'],$domain['hostname']);
         if($baseline!==null){$this->assertRoutingBaseline($job,$baseline,$existing);}
         if(array_filter($existing,static fn($record)=>$record['type']==='NS')){throw new AppException('此名称已有 NS 委派，不能直接替换其他记录');}
@@ -171,6 +190,14 @@ final class DnsChanges
         $shared=$this->db->value("SELECT COUNT(*) FROM verification_records v JOIN domains d ON d.id=v.domain_id WHERE v.domain_id<>? AND v.zone_id=? AND v.record_id=? AND v.status='present' AND (d.hostname_status<>'active' OR d.ssl_status<>'active')",[$domainId,$zone,$recordId]);
         if ($shared) { throw new AppException('TXT 仍被其他待验证域名使用，将稍后重试',503); }
     }
+    private function matchesTxtReceipt(array $domain,array $row,array $record):bool
+    {
+        $saved=$this->db->value("SELECT after_json FROM dns_changes WHERE domain_id=? AND account_id=? AND zone_id=? AND record_id=?
+            AND action='create' AND purpose='verification' AND state='applied' ORDER BY id DESC LIMIT 1",
+            [$domain['id'],$domain['dns_account_id'],$row['zone_id'],$row['record_id']]);
+        $after=json_decode($saved?:'null',true);
+        return $after&&ObservedDns::fingerprint([$after])===ObservedDns::fingerprint([$record]);
+    }
     public function cleanup(array $domain,array $job,DnsProvider $dns,bool $removing=false): void
     {
         if (!$removing&&($domain['hostname_status']!=='active'||$domain['ssl_status']!=='active')) { throw new AppException('验证尚未完成，不能清理 TXT'); }
@@ -181,6 +208,7 @@ final class DnsChanges
                 $record=$dns->get($row['zone_id'],$row['record_id']);
                 if (!$record) { $status='deleted'; }
                 elseif ($record['type']!=='TXT'||$record['name']!==$row['name']||trim($record['content'],'"')!==trim($row['value'],'"')||!str_starts_with($record['comment']??'','cf-saas-panel:domain:'.$domain['id'].':')) { $status='external_change'; }
+                elseif(!$this->matchesTxtReceipt($domain,$row,$record)){$status='external_change';}
                 else {
                     $this->mutation($domain,$job,$dns,$row['zone_id'],'delete','cleanup',$record,null);
                     $this->db->run("UPDATE dns_changes SET state='cleaned' WHERE domain_id=? AND record_id=? AND purpose='verification' AND action='create'",[$domain['id'],$row['record_id']]);

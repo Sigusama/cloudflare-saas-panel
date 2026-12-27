@@ -20,8 +20,8 @@ function fields(form) {
     const data = Object.fromEntries(new FormData(form));
     if ($('[name="replace_existing"]', form)) data.replace_existing = $('[name="replace_existing"]', form).checked;
     if ($('[name="check_path"]', form)) {
-        data.check = {path: data.check_path, statuses: data.check_statuses, keyword: data.check_keyword};
-        delete data.check_path; delete data.check_statuses; delete data.check_keyword;
+        data.check = {path: data.check_path, statuses: data.check_statuses, keyword: data.check_keyword, timeout_seconds: Number(data.check_timeout ?? 12)};
+        delete data.check_path; delete data.check_statuses; delete data.check_keyword; delete data.check_timeout;
     }
     return data;
 }
@@ -326,7 +326,18 @@ if (document.body.hasAttribute('data-panel')) {
     function fillCheck(form, check) {
         $('[name="check_path"]', form).value = check?.path ?? '/';
         $('[name="check_statuses"]', form).value = (check?.statuses ?? [200,201,202,204,301,302,303,307,308]).join(',');
-        $('[name="check_keyword"]', form).value = check?.keyword ?? '';
+        const keyword = $('[name="check_keyword"]', form);
+        keyword.value = check?.keyword ?? '';
+        let timeout = $('[name="check_timeout"]',form);
+        if(!timeout){
+            const label = document.createElement('label');
+            label.textContent = L('HTTPS 超时（秒）');
+            timeout = document.createElement('input');
+            Object.assign(timeout,{name:'check_timeout',type:'number',min:'3',max:'30',required:true,defaultValue:'12'});
+            label.append(timeout);
+            keyword.closest('label').after(label);
+        }
+        timeout.value = check?.timeout_seconds ?? 12;
     }
     function loadDefaultsForm() {
         options($('#default-profile'),config.profiles.filter(r=>Number(r.active)));
@@ -874,6 +885,24 @@ if (document.body.hasAttribute('data-panel')) {
             if(lastHttps.checked_at)parts.push(new Date(lastHttps.checked_at).toLocaleString());
             add(panel,'p',parts.join(' · '),'https-failure');
         }
+        const attempts=progress.https_attempts??[];
+        if(attempts.length){
+            const history=add(panel,'details','');
+            add(history,'summary',L('HTTPS 检查明细')+' ('+attempts.length+')');
+            for(const row of attempts){
+                const parts=[stage(row.stage),row.retry?L('短重试'):L('检查'),row.phase];
+                if(row.checked_at)parts.unshift(new Date(row.checked_at).toLocaleString());
+                if(row.error)parts.push(L.message(row.error));
+                if(row.http_status)parts.push('HTTP '+row.http_status);
+                if(row.curl_errno)parts.push('cURL '+row.curl_errno);
+                for(const [label,key] of [['TCP','connect_ms'],['TLS','tls_ms'],['TTFB','ttfb_ms'],[L('总耗时'),'total_ms']]){
+                    if(row[key]!=null)parts.push(label+' '+row[key]+' ms');
+                }
+                if(row.timeout_seconds)parts.push(L('超时上限')+' '+row.timeout_seconds+' s');
+                if(row.cf_ray)parts.push('CF-Ray '+row.cf_ray);
+                add(history,'p',parts.filter(Boolean).join(' · '));
+            }
+        }
         if(recover||rolled){
             for(const el of Array.from(actions.children))el.hidden=true;
             if((failed||scope.can_rebuild)&&action('retry')){
@@ -931,7 +960,7 @@ if (document.body.hasAttribute('data-panel')) {
                 retry_pending:progress.retry_pending,next_run_utc:progress.next_run,
                 deadline:progress.validation_deadline,failed_stage:failure?.stage,error_code:failure?.code,
                 provider_code:failure?.provider_code,failed_at:failure?.at,attempt:failure?.attempt,
-                last_https_failure:lastHttps,
+                last_https_failure:lastHttps,https_attempts:attempts,
                 hostname_status:detail.hostname_status,ssl_status:detail.ssl_status,cleanup:detail.cleanup_status},null,2);
             try{await navigator.clipboard.writeText(diagnostic);copy.textContent=L('已复制');}
             catch{

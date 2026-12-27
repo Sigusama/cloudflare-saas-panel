@@ -138,7 +138,7 @@ try {
     expectHttp(requestHttp('/api/v1/domains/'.$domainId.'/resume','POST',[],$writeAuth,false)['status']===202,'public API can resume a paused job');
     expectHttp(requestHttp('/api/v1/domains/'.$domainId.'/cancel','POST',[],$writeAuth,false)['status']===202,'public API can cancel without deleting cloud data');
     $database->run("UPDATE domains SET status='active',cf_hostname_id='http-host-fixture',hostname_status='active',ssl_status='active' WHERE id=?",[$domainId]);
-    $changeInput=['check'=>['path'=>'/health','statuses'=>[200],'keyword'=>'healthy'],'expected_version'=>1];
+    $changeInput=['check'=>['path'=>'/health','statuses'=>[200],'keyword'=>'healthy','timeout_seconds'=>15],'expected_version'=>1];
     $changeKey='http-change-'.bin2hex(random_bytes(6));
     $changed=requestHttp('/api/v1/domains/'.$domainId,'PATCH',$changeInput,[...$writeAuth,'Idempotency-Key: '.$changeKey],false);
     expectHttp($changed['status']===202&&!empty($changed['json']['data']['change_id']),'public API queues active domain configuration change');

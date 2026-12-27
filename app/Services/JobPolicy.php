@@ -97,6 +97,7 @@ final class JobPolicy
             'next_run'=>$running?$job['run_at']:null,
             'validation_deadline'=>isset($context['validation_deadline'])&&in_array($job['stage'],self::VERIFY,true)?gmdate('c',$context['validation_deadline']):null,
             'failure'=>$context['last_failure']??null,
+            'https_attempts'=>$context['https_attempts']??[],
             'last_https_failure'=>$context['last_https_failure']??null,
             'delete_after_cleanup'=>!empty($context['delete_after_cleanup']),
         ];

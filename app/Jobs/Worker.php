@@ -57,6 +57,7 @@ final class Worker
                 if (!$exception instanceof AppException) { error_log('Panel worker job '.$job['id'].' '.get_class($exception).' '.Audit::redact($exception->getMessage())); }
                 $code=$exception instanceof AppException?$exception->errorCode:'internal_error';
                 $context=JobPolicy::context($this->db->one('SELECT context_json FROM jobs WHERE id=?',[$job['id']]));
+                if($code==='change_https_retry'&&$status==='waiting'){$context['https_recheck']=true;}
                 $context['retry_series']=JobPolicy::series($attempts);
                 $context['last_failure']=['stage'=>$job['stage'],'attempt'=>$attempts,'code'=>$code,'message'=>$message,'at'=>gmdate('c')];
                 if(preg_match('/Cloudflare[：:]\s*([0-9]{3,10})\b/u',$message,$match)){$context['last_failure']['provider_code']=$match[1];}
@@ -107,6 +108,22 @@ final class Worker
         $this->db->run("UPDATE jobs SET status='completed',last_error=NULL WHERE id=?",[$job['id']]);
         $this->audit->write('worker','dns.mode_applied','DNS 模式已保存：'.DnsMode::of($config).'；已核对云端记录和代理状态',(int)$domain['id'],(int)$job['id']);
     }
+    private function verifyBusiness(array $domain,array $config):void
+    {
+        $dns=$this->cloud->dns((int)$domain['dns_account_id']);
+        $current=$dns->records($domain['dns_zone_id'],$domain['hostname']);
+        $expected=(new \Panel\Services\RemovalDns($this->db))->baseline($domain);
+        $actual=\Panel\Services\RemovalDns::fingerprints($current,$domain['hostname']);
+        $desired=DnsMode::desired($domain,$config);
+        if(!$expected||$expected!==$actual||count($actual)!==count($desired)
+            ||array_filter($desired,fn($want)=>!array_filter($current,fn($r)=>DnsChanges::same($r,$want)))
+            ||array_filter($current,fn($r)=>$r['type']==='NS')){
+            throw new AppException('业务 DNS 缺失或已被外部修改，已保留现状，请同步 DNS 后核对',409,'dns_external_change');
+        }
+        (new \Panel\Services\EntryAlias($this->db))->verify($config,$this->cloud);
+        (new ManagedOrigin($this->db))->verify($domain,$config,$this->cloud);
+    }
+
     private function step(array $domain,array $job): void
     {
         if (in_array($job['kind'],['change','change_rollback'],true)) { (new DomainChange($this->db,$this->cloud,$this->diagnostics))->step($domain,$job);return; }
@@ -121,6 +138,13 @@ final class Worker
         $profile=$applied['profile'];$origin=$applied['origin'];
         $client=$this->cloud->client((int)$profile['account_id']);
         $dns=$this->cloud->dns((int)$domain['dns_account_id']);
+        $maintenance=in_array($job['kind'],['renew','diagnose'],true);
+        if($maintenance){
+            if(!in_array($job['stage'],['waiting','routing','diagnose','cleanup'],true)){
+                throw new AppException('复查任务禁止写入业务 DNS',409,'dns_external_change');
+            }
+            $this->verifyBusiness($domain,$applied);
+        }
         $this->changes->reconcile($domain,$job,$dns,!in_array($job['kind'],['rollback','remove'],true));
         switch ($job['stage']) {
             case 'remove':
@@ -175,8 +199,12 @@ final class Worker
                 break;
             case 'waiting':
                 $remote=$this->remote($domain,$profile);
+                if($maintenance&&(($remote['hostname']??null)!==$domain['hostname']
+                    ||($remote['custom_origin_server']??'')!==($origin['mode']==='custom'?$origin['hostname']:''))){
+                    throw new AppException('SaaS 主机名或回源已改变，已停止复查',409,'dns_external_change');
+                }
                 if (($remote['status']??'')==='active'&&($remote['ssl']['status']??'')==='active') {
-                    $this->advance($domain,$job,'routing','域名与证书均已就绪');
+                    $this->advance($domain,$job,$maintenance?'diagnose':'routing','域名与证书均已就绪');
                 } else {
                     $delay=JobPolicy::pollDelay($job,min(300,15+15*(int)$job['checks']));
                     (new SaasProvision($this->db,$this->cloud))->verification($domain,$job,$remote);
@@ -185,12 +213,14 @@ final class Worker
                 }
                 break;
             case 'routing':
+                // A queued pre-upgrade renewal may already be at routing.
+                if($maintenance){$this->advance($domain,$job,'diagnose','复查已核对业务 DNS，保留当前解析');break;}
                 (new \Panel\Services\EntryAlias($this->db))->ensure($domain,$job,$applied,$this->cloud);
                 $this->changes->route($domain,$job,$dns,DnsMode::desired($domain,$applied),json_decode($job['context_json']??'{}',true)['onboard_dns']??null);
                 $this->advance($domain,$job,'diagnose','已应用目标入口，检查实际 HTTPS');
                 break;
             case 'diagnose':
-                (new \Panel\Services\EntryAlias($this->db))->ensure($domain,$job,$applied,$this->cloud);
+                if(!$maintenance){(new \Panel\Services\EntryAlias($this->db))->verify($applied,$this->cloud);}
                 $result=$this->diagnostics->checkForJob($this->db,$domain,$job,$applied);
                 $this->db->run('UPDATE domains SET diagnostic_json=? WHERE id=?',[Validator::json($result),$domain['id']]);
                 if (empty($result['success'])) { throw new AppException($result['error']??'HTTPS 检查未通过',503,'diagnostic_failed'); }

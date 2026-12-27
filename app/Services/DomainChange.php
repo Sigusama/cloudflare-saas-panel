@@ -46,6 +46,11 @@ final class DomainChange
         $from=json_decode($change['from_config'],true);$to=json_decode($change['to_config'],true);
         $dns=$this->cloud->dns((int)$domain['dns_account_id']);
         if ($job['stage']==='change_restore') { $this->restore($domain,$job,$change,$from,$to,$context);return; }
+        if($job['stage']==='change_diagnose'&&(
+            (isset($context['source_config_version'])&&(int)$domain['config_version']!==$context['source_config_version'])
+            ||!DomainConfig::equivalent($from,(new DomainConfig($this->db))->applied($domain)))){
+            throw new AppException('检查期间生效配置已变化，请重新核对',409,'version_conflict');
+        }
         (new DomainConfig($this->db))->assertAvailable($to,(int)$domain['dns_account_id']);
         $this->dnsChanges->reconcile($domain,$job,$dns,true,(int)$job['id']);
         switch ($job['stage']) {
@@ -128,15 +133,31 @@ final class DomainChange
                 $this->dnsChanges->route($copy,$job,$dns,self::desired($domain,$to),json_decode($change['baseline_dns_json'],true));
                 $this->advance($domain,$job,'change_diagnose','入口已写入，验证新配置的业务访问');break;
             case 'change_diagnose':
-                (new EntryAlias($this->db))->ensure($domain,$job,$to,$this->cloud);
+                $this->assertDnsBaseline($domain,$job,$change);
                 if (DnsMode::preferred($to)) {
+                    (new EntryAlias($this->db))->verify($to,$this->cloud);
+                    (new ManagedOrigin($this->db))->verify($domain,$to,$this->cloud);
                     $remote=$this->remote($domain,$to);
+                    if(self::originFields($remote)!=json_decode($change['remote_after_json'],true)){
+                        throw new AppException('切换后云端回源已变化，请核对后再继续',409,'dns_external_change');
+                    }
                     if (($remote['status']??'')!=='active'||($remote['ssl']['status']??'')!=='active') { throw new AppException('切换后主机名或证书尚未就绪',503); }
-                    $result=$this->diagnostics->checkForJob($this->db,$domain,$job,$to);
+                    try{$result=$this->diagnostics->checkForJob($this->db,$domain,$job,$to);}
+                    catch(AppException $e){
+                        if($e->errorCode!=='dns_pending'){throw $e;}
+                        $result=['success'=>false,'transient'=>true,'failure_code'=>'dns_pending','error'=>$e->getMessage(),'phase'=>'dns'];
+                    }
+                    // A probe can take seconds. Re-read before committing or queuing recovery.
+                    $this->assertDnsBaseline($domain,$job,$change);
                     if (!empty($result['success'])) { $fresh=$this->db->one('SELECT * FROM domains WHERE id=?',[$domain['id']]);$this->dnsChanges->cleanup($fresh,$job,$dns); }
                 } else { $result=DnsMode::verify($domain,$to,$dns); }
                 $this->db->run('UPDATE domains SET diagnostic_json=? WHERE id=?',[Validator::json($result),$domain['id']]);
-                if (empty($result['success'])) { throw new AppException($result['error']??'新配置访问检查失败',422,'change_diagnostic_failed'); }
+                if(empty($result['success'])){
+                    if(!empty($result['transient'])&&empty($context['https_recheck'])){
+                        throw new AppException('暂未收到响应，稍后复查一次 HTTPS',503,'change_https_retry');
+                    }
+                    throw new AppException($result['error']??'新配置访问检查失败',422,'change_diagnostic_failed');
+                }
                 $this->db->transaction(function()use($domain,$job,$change,$to):void {
                     $this->db->run("UPDATE domains SET entry_id=?,origin_id=?,applied_config=?,config_version=config_version+1,adopted=0,status='active',last_error=NULL,next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 MINUTE) WHERE id=?",[$to['entry']['id'],$to['origin']['id'],Validator::json($to),$domain['id']]);
                     if (!DnsMode::preferred($to)) { $this->db->run("UPDATE domains SET hostname_status='not_required',ssl_status='not_required',cleanup_status='not_required',next_check_at=NULL WHERE id=?",[$domain['id']]); }
@@ -153,6 +174,11 @@ final class DomainChange
         $context=json_decode($job['context_json']??'{}',true);
         $change=$this->db->one('SELECT * FROM domain_changes WHERE id=?',[$context['change_id']??0]);
         if (!$change) { return false; }
+        if($job['stage']==='change_diagnose'&&in_array($context['last_failure']['code']??'',['dns_external_change','version_conflict'],true)){
+            // Keep the pending change resumable. An automatic restore would also be a write.
+            $this->db->run('UPDATE domain_changes SET last_error=? WHERE id=?',[$message,$change['id']]);
+            return false;
+        }
         $mutated=$change['remote_write_planned']||!empty($context['creation_pending'])
             ||(isset($context['new_alias'])&&$this->db->value("SELECT id FROM managed_sources WHERE domain_id=? AND hostname=? AND state<>'deleted'",[$domain['id'],$context['new_alias']]))
             ||$this->db->value("SELECT id FROM dns_changes WHERE job_id=? AND state IN ('planned','applied')",[$job['id']]);

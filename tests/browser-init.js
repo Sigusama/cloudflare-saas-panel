@@ -272,9 +272,15 @@ async function checkPanel(browser, mode, locale, width, url, password) {
                 await click('#domain-rows [data-detail="1"]');
                 await visible('#detail-content .job-meta');
                 assert.match(await one('.job-meta').textContent(),locale==='en'?/Failures 1.*Automatic retries 0 \/ 8/:/失败次数 1.*自动重试 0 \/ 8/);
+                assert.match(await one('#detail-content').textContent(),/TTFB 40 ms.*CF-Ray abcdefab12345678-TST/);
+                assert.match(await one('#detail-content').textContent(),locale==='en'?/Timed out reading the response body/:/读取正文超时/);
                 assert.match(await one('.https-failure').textContent(),locale==='en'?/TLS handshake timed out.*cURL 28/:/TLS 握手超时.*cURL 28/);
                 await close('detail-dialog');
                 await click('#new-domain');
+                const timeout=one('#record-dialog [name="check_timeout"]');
+                assert.equal(await timeout.inputValue(),'12');
+                assert.equal(await timeout.getAttribute('min'),'3');
+                assert.equal(await timeout.getAttribute('max'),'30');
                 await close('record-dialog');
             }
             if (mode==='zones') await page.clock.install();

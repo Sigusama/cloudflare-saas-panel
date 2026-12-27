@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.38`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.39`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -82,7 +82,7 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 - `target_status` 对 CNAME 的直接目标返回 `present`（存在 A、AAAA 或 CNAME）、`missing`（没有对应地址）或 `unknown`（无法可靠判断）。标准入口与 IP 组返回 null。
 - `route_status` 将已部署的入口与其部署回执比对，返回 `matched`、`missing`、`changed` 或 `unknown`。未部署时为 null。解析匹配不保证业务 HTTPS 正常。
 - 用管理员会话预览 `scope=resources`。可归档的入口以 `kind=invalid_entries` 列出。每项都有入口名称和目标，`totals.invalid_entries` 是可归档数量。确认会处理同一预览内的全部资源，请核对完整清单。
-- `skipped` 中的 `no_receipt` 表示没有匹配当前入口 ID 和版本的删除凭据，例如同名重建、编辑后改回原目标或仅有 beta.37 及更早的记录。`in_use` 表示配置被引用或受保护。`deployed` 表示已部署入口的解析缺失或变化。
+- `skipped` 中的 `no_receipt` 表示没有匹配当前入口 ID 和版本的删除凭据，例如同名重建、编辑后改回原目标或仅有 beta.37 及更早的记录。`in_use` 表示配置被引用或受保护。`deployed` 表示已部署入口的解析缺失或变化。 同步时观察到目标地址重新出现也会作废旧凭据，之后再次缺失不能沿用旧的删除记录。
 - 预览只查询本地数据。清理前请同步相关主域名。已标记待同步、快照超过 24 小时、无权限或目标归属不明确时，不会自动归档。历史清理不修改云端记录，保留已存在的审计日志。
 
 ## DNS 删除保护
@@ -312,7 +312,8 @@ Idempotency-Key: switch-domain-12-001
   "check": {
     "path": "/health",
     "statuses": [200],
-    "keyword": "healthy"
+    "keyword": "healthy",
+    "timeout_seconds": 15
   },
   "replace_existing": false
 }
@@ -320,7 +321,7 @@ Idempotency-Key: switch-domain-12-001
 
 仅支持同一 SaaS 配置内切换入口、回源和检查选项。`expected_version` 来自域名详情中的 `config_version`，版本不符返回 409。若所选预设 ID 未变但预设内容已经更新，仍会创建明确的变更任务；目标内容完全未变时返回 `changed: false`。
 
-接入详情中的 `applied_config` 是当前生效快照，`configuration_changes` 是独立的变更历史。变更通过检查后才更新快照和版本；验证失败会自动恢复本次 DNS 和回源。外部修改导致恢复无法安全继续时，保留差异并显示 rollback_failed，不覆盖外部值。
+接入详情中的 `applied_config` 是当前生效快照，`configuration_changes` 是独立的变更历史。变更通过检查后才更新快照和版本。切换入口时若遇到暂时性无响应，面板在首次退避后复查一次。复查发现 DNS、回源或生效配置已变化时，任务进入 `needs_attention`，保留现场供人工核对。确认访问检查失败后，面板会尝试恢复本次 DNS 和回源。恢复过程中发现外部变动而无法继续时，显示 `rollback_failed`，保留外部值。
 
 `replace_existing: true` 表示预检允许以当前 DNS 为基线接管偏离面板配置的记录，不表示允许覆盖任务执行期间发生的外部修改。
 
@@ -344,6 +345,9 @@ Idempotency-Key: switch-domain-12-001
 
 - `GET /api/v1/jobs/{id}` 和域名详情的 `jobs[]` 返回 `progress`。`next_run` 为 UTC 时间，`validation_deadline`、`retry_available_at` 为带时区的时间。无排期或截止时间时为 null。`failure` 保留最近的失败阶段、尝试次数、错误码、时间和经过脱敏的消息，能够识别时附带 `provider_code`。
 - `progress.last_https_failure` 记录本任务最近一次 HTTPS 失败，任务恢复后仍可查看。包含 `failure_code`、`error`、`checked_at`。已尝试连接时还包含 `curl_errno`、`http_status`、`retry` 及从开始到连接、TLS 握手、首字节、结束的累计毫秒数 `connect_ms`、`tls_ms`、`ttfb_ms`、`total_ms`。未到达的阶段可为 0。DNS 尚未就绪时没有 cURL 数据。一次探测内的额外尝试不会增加任务重试计数。
+- `check.timeout_seconds` 为每个地址的请求总时限，整数 3 至 30，默认 12。短重试最多 6 秒，且不超过该设置。`progress.https_attempts` 按时间顺序保留最近 32 次尝试，含 `stage`、本轮序号 `attempt`、`phase`、累计毫秒数、超时预算、是否为短重试和可用的 `cf_ray`。`response_timeout` 表示 TLS 连接后未收到首字节，`header_timeout` 和 `body_timeout` 分别表示响应头或正文未读完。
+- 日志中的 `ttfb_ms` 为 0 且 `tls_ms` 大于 0 时，说明已完成 TLS 握手，面板尚未收到首字节。收到状态码后正文超时仍会记录该状态码。只有收到格式有效的 CF-Ray 响应头才会提供 `cf_ray`。可结合检查时间和该值查阅 Cloudflare 或源站日志。单次超时无法独立定位是哪一段网络或服务出现延迟。
+- `change_https_retry` 表示切换碰到暂时性无响应，延迟复查一次。`dns_external_change` 表示发现外部改动，请同步并核对。重试复查任务不会恢复或覆盖业务解析。
 - 临时故障最多自动重试 8 次，验证最多等 30 分钟。显式重试失败任务会重置验证窗口和计数。10 秒内再次重试同一失败任务可返回 `429 retry_cooldown`。暂停后继续沿用原验证窗口。配置切换自动恢复后，重试会新建任务，请跟踪返回的 `job_id`。
 - `GET /api/v1/domains/{id}` 的 `recovery` 含原任务编号 `cleanup_job_id`、是否可重建 `can_rebuild`、变更统计 `writes` 和主机名归属 `owned_hostname`。用 `GET /api/v1/logs?job_id=123` 查任务日志，或按 `domain_id`、`hostname`、事件前缀 `job.error`、`dns.error` 查询。
 - 重试、撤销等动作可在请求体传入 `{"expected_job_id":123,"expected_job_status":"needs_attention"}`。任务已变化返回 409。对已取消的新建任务，请先处理原任务，直接发起诊断会返回 409。

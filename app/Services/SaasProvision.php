@@ -107,7 +107,7 @@ final class SaasProvision
         $zones=$this->db->all('SELECT * FROM zones WHERE account_id=? ORDER BY CHAR_LENGTH(name) DESC',[$domain['dns_account_id']]);
         foreach ($records as $r) {
             $zone=null;
-            if($job['kind']==='revalidate'&&!str_ends_with(strtolower(rtrim($r['name'],'.')),'.'.$domain['hostname'])){
+            if(in_array($job['kind'],['renew','revalidate'],true)&&!str_ends_with(strtolower(rtrim($r['name'],'.')),'.'.$domain['hostname'])){
                 throw new AppException('验证 TXT 不属于当前业务域名，已停止写入',409);
             }
             foreach ($zones as $candidate) { if (Validator::zoneMatches(strtolower(rtrim($r['name'],'.')),$candidate['name'])) { $zone=$candidate;break; } }

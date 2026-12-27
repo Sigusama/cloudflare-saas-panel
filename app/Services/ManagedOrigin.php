@@ -77,7 +77,17 @@ final class ManagedOrigin
         return [$alias,null];
     }
 
-    public function preflight(array $domain,array $config,Cloud $cloud):void
+    public function verify(array $domain,array $config,Cloud $cloud):void
+    {
+        try{
+            OriginCheck::fallback($cloud,$config['profile']);
+            $this->preflight($domain,$config,$cloud,true);
+        }catch(AppException $e){
+            if(!in_array($e->status,[409,422],true)){throw $e;}
+            throw new AppException($e->getMessage(),409,'dns_external_change');
+        }
+    }
+    public function preflight(array $domain,array $config,Cloud $cloud,bool $requireApplied=false):void
     {
         $origin=$config['origin'];$profile=$config['profile'];
         if(!empty($origin['external_dns'])){ObservedDns::verifySource($origin,$cloud);return;}
@@ -87,7 +97,11 @@ final class ManagedOrigin
         }
         $prior=$this->db->one("SELECT * FROM managed_sources WHERE domain_id=? AND hostname=? AND state<>'deleted'",[$domain['id'],$origin['hostname']]);
         $expected=$prior?json_decode($prior['after_json']??'null',true):null;
-        foreach($cloud->dns((int)$profile['account_id'])->records($profile['zone_id'],$origin['hostname']) as $record){
+        $records=$cloud->dns((int)$profile['account_id'])->records($profile['zone_id'],$origin['hostname']);
+        if($requireApplied&&(!$records||empty($prior['record_id'])||$prior['state']!=='applied')){
+            throw new AppException('自动回源记录缺失或无法核对，请同步 DNS 后检查',409);
+        }
+        foreach($records as $record){
             if(!$expected||!DnsChanges::same($record,$expected)||($record['comment']??'')!==($expected['comment']??'')||(!empty($prior['record_id'])&&$record['id']!==$prior['record_id'])){
                 throw new AppException('自动回源记录已存在或被外部修改，停止覆盖：'.$origin['hostname'],409);
             }

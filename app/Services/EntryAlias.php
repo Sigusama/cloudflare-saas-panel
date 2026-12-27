@@ -65,6 +65,20 @@ final class EntryAlias
         return array_map(static fn($target):array=>['name'=>$entry['hostname'],'type'=>$entry['kind']==='ip'?(str_contains($target,':')?'AAAA':'A'):'CNAME','content'=>$target,'proxied'=>false,'ttl'=>60],$targets);
     }
 
+    /** Verification must never implicitly deploy an absent or pending entry. */
+    public function verify(array $config,Cloud $cloud):void
+    {
+        $entry=$config['entry'];
+        if(!DnsMode::preferred($config)||empty($entry['hostname'])){return;}
+        $route=$this->db->one("SELECT records_json FROM entry_routes WHERE entry_id=? AND hostname=? AND zone_id=? AND account_id=? AND state='applied'",
+            [$entry['id'],$entry['hostname'],$entry['dns_zone_id'],$entry['dns_account_id']]);
+        $saved=json_decode($route['records_json']??'null',true);
+        if(!$saved||ObservedDns::fingerprint($saved)!==ObservedDns::fingerprint(
+            $cloud->dns((int)$entry['dns_account_id'])->records($entry['dns_zone_id'],$entry['hostname']))){
+            throw new AppException('共享入口解析缺失或已变化，已保留现状，请同步 DNS 后核对',409,'dns_external_change');
+        }
+    }
+
     public function ensure(array $domain,array $job,array $config,Cloud $cloud):void
     {
         $entry=$config['entry'];if(!DnsMode::preferred($config)||empty($entry['hostname'])){return;}

@@ -19,7 +19,9 @@ final class DomainConfig
         foreach ($statuses as $status) { if (!is_numeric($status)||(int)$status<100||(int)$status>599||(string)(int)$status!==(string)$status) { throw new AppException('HTTP 状态码不正确'); } }
         $keyword=(string)($input['keyword']??$previous['keyword']??'');
         if (mb_strlen($keyword)>512) { throw new AppException('响应关键字不超过 512 字'); }
-        return ['path'=>$path,'statuses'=>array_values(array_unique(array_map('intval',$statuses))),'keyword'=>$keyword];
+        $timeout=array_key_exists('timeout_seconds',$input)?$input['timeout_seconds']:($previous['timeout_seconds']??12);
+        if(!is_int($timeout)||$timeout<3||$timeout>30){throw new AppException('HTTPS 超时须为 3 至 30 秒的整数');}
+        return ['path'=>$path,'statuses'=>array_values(array_unique(array_map('intval',$statuses))),'keyword'=>$keyword,'timeout_seconds'=>$timeout];
     }
     public function capture(array $domain,?int $entryId=null,?int $originId=null,array $check=[]):array
     {
@@ -54,6 +56,7 @@ final class DomainConfig
     }
     public static function equivalent(array $a,array $b):bool
     {
+        $a['check']=self::checkOptions($a['check']??[]);$b['check']=self::checkOptions($b['check']??[]);
         $a['dns_mode']=DnsMode::of($a);$b['dns_mode']=DnsMode::of($b);
         unset($a['entry']['name'],$b['entry']['name'],$a['origin']['name'],$b['origin']['name']);
         unset($a['observed_dns'],$b['observed_dns']);

@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.38",
+    "version": "0.1.0-beta.39",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -3454,6 +3454,13 @@
               "maximum": 599
             }
           },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 3,
+            "maximum": 30,
+            "default": 12,
+            "description": "Per address. A single short retry is capped at the lower of this value and 6 seconds."
+          },
           "keyword": {
             "type": "string",
             "maxLength": 512
@@ -3823,6 +3830,32 @@
               },
               "delete_after_cleanup": {
                 "type": "boolean"
+              },
+              "https_attempts": {
+                "type": "array",
+                "maxItems": 32,
+                "description": "Most recent checks in chronological order, including address fallback, retries and recovery. Timings are cumulative milliseconds since the start of that attempt.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "stage": { "type": "string" },
+                    "attempt": { "type": "integer", "minimum": 1 },
+                    "phase": { "type": "string" },
+                    "success": { "type": "boolean" },
+                    "failure_code": { "type": ["string", "null"] },
+                    "error": { "type": ["string", "null"] },
+                    "checked_at": { "type": "string", "format": "date-time" },
+                    "timeout_seconds": { "type": "integer", "minimum": 3, "maximum": 30 },
+                    "retry": { "type": "boolean" },
+                    "http_status": { "type": "integer" },
+                    "curl_errno": { "type": "integer" },
+                    "cf_ray": { "type": ["string", "null"] },
+                    "connect_ms": { "type": "number" },
+                    "tls_ms": { "type": "number" },
+                    "ttfb_ms": { "type": "number" },
+                    "total_ms": { "type": "number" }
+                  }
+                }
               },
               "last_https_failure": {
                 "type": [

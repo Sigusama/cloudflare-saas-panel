@@ -36,6 +36,8 @@ use Panel\Services\{Diagnostics,ZoneRecords};
         check(!$result['success']&&$result['failure_code']===$code&&$result['retry']&&count($result['results'])===2,'HTTPS distinguishes and bounds '.$code);
     }
     foreach([
+        'body_timeout'=>['curl_errno'=>28,'http_status'=>200],
+        'header_timeout'=>['curl_errno'=>28,'http_status'=>200,'headers_complete'=>false],
         'certificate_failed'=>$transport(60),
         'http_status'=>['http_status'=>503],
         'keyword_mismatch'=>['keyword_matched'=>false],
@@ -46,6 +48,11 @@ use Panel\Services\{Diagnostics,ZoneRecords};
         $result=$test([$failure]);
         check(!$result['success']&&$result['failure_code']===$code&&!$result['retryable'],'no extra HTTPS retry for '.$code);
     }
+    foreach([2,31,null,'6',true,3.5] as $invalid){
+        rejects(fn()=>$test([],['timeout_seconds'=>$invalid]),422,'reject invalid HTTPS timeout');
+    }
+    $result=$test([$transport(28),[]],['timeout_seconds'=>3]);
+    check(array_column($result['results'],'timeout_seconds')===[3,3],'retry never exceeds a shorter custom timeout');
     $result=$test([$transport(52),['keyword_matched'=>true]]);
     check($result['success']&&$result['retry']&&$result['results'][0]['curl_errno']===52,'one transient disconnect recovers with error details');
     check(!preg_match('/hidden|private-value/',json_encode($result)),'probe never logs the query or expected keyword');

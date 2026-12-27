@@ -260,7 +260,7 @@ final class DomainService
             if (DomainConfig::equivalent($before,$target)) { return ['changed'=>false,'domain_id'=>$id,'config_version'=>(int)$domain['config_version']]; }
             $job=$this->queue($id,'change','change_precheck');
             $change=$this->db->insert('INSERT INTO domain_changes(domain_id,job_id,from_config,to_config) VALUES(?,?,?,?)',[$id,$job,Validator::json($before),Validator::json($target)]);
-            $context=['change_id'=>$change,'replace_existing'=>Validator::boolean($input['replace_existing']??false),'preserve_dns_until_ready'=>Validator::boolean($input['preserve_dns_until_ready']??false)];
+            $context=['change_id'=>$change,'source_config_version'=>(int)$domain['config_version'],'replace_existing'=>Validator::boolean($input['replace_existing']??false),'preserve_dns_until_ready'=>Validator::boolean($input['preserve_dns_until_ready']??false)];
             if(isset($input['approved_dns'])){if(!is_array($input['approved_dns'])){throw new AppException('DNS 确认基线格式不正确');}$context['approved_dns']=$input['approved_dns'];}
             $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job]);
             $this->db->run("UPDATE domains SET status='changing',last_error=NULL WHERE id=?",[$id]);

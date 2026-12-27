@@ -74,12 +74,13 @@ use Panel\Jobs\Worker;
     rejects(fn()=>$confirm($p),409,'same name recreated invalidates cleanup confirmation');
     check($alive($draft)&&$alive($other),'stale confirmation leaves every entry unchanged');
     $cache->store($zone,array_values($cf->records));$p=$preview();
+    check(!$includes($p,$draft)&&$includes($p,$other),'external recreation then disappearance revokes only the affected native receipt');
     $db->run("UPDATE entries SET name='Renamed' WHERE id=?",[$other]);
     rejects(fn()=>$confirm($p),409,'draft edit requires a new cleanup preview');
     $p=$preview();$confirm($p);
-    check(!$alive($other)&&!$alive($draft)&&$alive($planned)&&!$includes($preview(),$draft),'confirmed history cleanup removes only previewed invalid targets');
+    check(!$alive($other)&&$alive($draft)&&$alive($planned)&&!$includes($preview(),$draft),'confirmed history cleanup removes only previewed invalid targets');
     check(count($cf->requests)===$calls&&array_slice($audit(),0,count($before))===$before,'history cleanup retains old audit rows without provider calls');
-    check((int)$db->value("SELECT count(*) FROM audit_logs WHERE event='entry.invalid_archived'")>=3,'entry archiving appends individual audit events');
+    check((int)$db->value("SELECT count(*) FROM audit_logs WHERE event='entry.invalid_archived'")>=2,'entry archiving appends individual audit events');
     rejects(fn()=>$confirm($p),409,'cleanup token cannot be replayed');
 
     // A prior deletion is not authority over a new draft, even at the same prefix.
@@ -205,7 +206,11 @@ use Panel\Jobs\Worker;
     $db->run('UPDATE jobs SET context_json=? WHERE id=?',[json_encode($legacy),$removal['job_id']]);
     check(!$includes($preview(),$kept),'unbound legacy managed deletion stays in history without authorizing cleanup');
     $db->run('UPDATE jobs SET context_json=? WHERE id=?',[json_encode($ctx),$removal['job_id']]);
+    check($includes($preview(),$kept),'managed receipt is still valid until the target reappears');
+    $cache->store($zone,[...array_values($cf->records),['id'=>'restored','name'=>'managed.targets.test','type'=>'AAAA','content'=>'2001:db8::39']]);
+    $cache->store($zone,array_values($cf->records));
+    check(!$includes($preview(),$kept),'external recreation then disappearance revokes managed receipts too');
     $confirm($preview());
-    check(!$alive($kept)&&$alive($same)&&$alive($edited),'managed cleanup preserves new and edited drafts after confirmation');
+    check($alive($kept)&&$alive($same)&&$alive($edited),'managed cleanup preserves new and edited drafts after confirmation');
     check($cf->records['normal']===$original&&array_slice($audit(),0,count($prior))===$prior,'unrelated DNS and audit unchanged');
 })();
