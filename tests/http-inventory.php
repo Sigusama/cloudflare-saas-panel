@@ -23,6 +23,8 @@ expectHttp(requestHttp('/api/admin/saas-inventory','POST',$scope,[...$headers,'I
 $scanId=$scan['json']['data']['run']['id'];$scanState=$scan['json']['data'];
 // Exercise a waiting cursor across HTTP requests without sleeping in every smoke-test phase.
 $originalCursor=$scanState['run']['cursor'];
+$stepPath='/api/admin/saas-inventory/'.$scanId.'/step';
+expectHttp(requestHttp($stepPath,'POST',['expected_steps'=>-1],$headers)['status']===422,'HTTP inventory rejects invalid expected steps');
 $pendingCursor=$originalCursor+['retry_at_ms'=>(int)(microtime(true)*1000)+30000];
 $database->run('UPDATE discovery_runs SET cursor_json=? WHERE id=?',[Validator::json($pendingCursor),$scanId]);
 try{
@@ -35,6 +37,12 @@ try{
 }finally{
     $database->run('UPDATE discovery_runs SET cursor_json=? WHERE id=?',[Validator::json($originalCursor),$scanId]);
 }
+$firstStep=requestHttp($stepPath,'POST',['expected_steps'=>0],$headers)['json']['data'];
+$auditBeforeReplay=$database->all('SELECT * FROM audit_logs ORDER BY id');
+$replayedStep=requestHttp($stepPath,'POST',['expected_steps'=>0],$headers)['json']['data'];
+expectHttp($firstStep['run']['steps']===1&&$replayedStep===$firstStep&&$auditBeforeReplay===$database->all('SELECT * FROM audit_logs ORDER BY id'),
+    'HTTP inventory step replay returns current progress without advancing or duplicating audits');
+$scanState=$replayedStep;
 for($inventoryStep=0;$inventoryStep<100&&$scanState['run']['state']!=='completed';$inventoryStep++){$step=requestHttp('/api/admin/saas-inventory/'.$scanId.'/step','POST',[],$headers);if($step['status']!==200){throw new RuntimeException('HTTP inventory step failed: '.$step['text']);}$scanState=$step['json']['data'];}
 expectHttp($scanState['run']['state']==='completed'&&$scanState['run']['total']===1,'HTTP inventory incrementally reads and links existing SaaS and DNS');
 expectHttp(requestHttp('/api/admin/saas-inventory')['json']['data']['run']['id']===$scanId,'latest scan is available after reopening the panel');

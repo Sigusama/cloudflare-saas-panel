@@ -173,7 +173,12 @@ final class Kernel
                     $inventory=new \Panel\Services\SaasInventory($db,$cloud);$action=$m[2]??'';
                     if($method==='GET'&&$action===''){$this->json($inventory->status((int)$m[1]));return;}
                     if($method==='GET'&&$action==='items'){[$page,$per]=$this->pagination();$this->json($inventory->items((int)$m[1],$page,$per,(string)($_GET['search']??'')));return;}
-                    if($method==='POST'&&$action==='step'){$this->json($inventory->step((int)$m[1],$actor));return;}
+                    if($method==='POST'&&$action==='step'){
+                        if(array_key_exists('expected_steps',$input)&&(!is_int($input['expected_steps'])||$input['expected_steps']<0)){
+                            throw new AppException('扫描步数必须是非负整数');
+                        }
+                        $this->json($inventory->step((int)$m[1],$actor,$input['expected_steps']??null));return;
+                    }
                     if($method==='POST'&&$action==='adopt'){$this->json($db->operationalLock(fn()=>$auth->idempotent($actor,$_SERVER['HTTP_IDEMPOTENCY_KEY']??null,$input,fn()=>(new \Panel\Services\SaasAdoption($db,$cloud,$configuration))->adopt((int)$m[1],$input,$actor),$method.' '.$path)));return;}
                 }
                 if(preg_match('#^/api/admin/accounts/(\d+)/saas-discovery$#D',$path,$m)&&$method==='GET'){$this->json((new \Panel\Services\SaasDiscovery($db,$cloud))->read((int)$m[1],(string)($_GET['zone_id']??'')));return;}

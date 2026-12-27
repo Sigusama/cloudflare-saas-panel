@@ -401,10 +401,18 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             const run={id:4100,state:'reading',source:'demo',created_at:'2026-01-01',cursor:{zone:0,page:1,phase:'dns'},total:0};
             const reply=(route,data)=>route.fulfill({json:{success:true,data}});
             let steps=0;
-            await page.route(scan,route=>reply(route,{run:{...run,retry_after_ms:250,retry_after:1},zones:[]}));
+            let hint=250,reads=0;
+            await page.route(scan,route=>reply(route,{run:{...run,retry_after_ms:2000,retry_after:2},zones:[]}));
+            await page.route(scan+'/4100',route=>{
+                reads++;
+                return reply(route,{run:{...run,retry_after_ms:hint,retry_after:1},zones:[]});
+            });
             await page.route(scan+'/4100/items?*',route=>reply(route,{total:0,items:[]}));
-            await page.route(scan+'/4100/step',route=>reply(route,{run:++steps===1?
-                {...run,retry_after:2}:{...run,state:'completed'},zones:[]}));
+            await page.route(scan+'/4100/step',route=>{
+                steps++;
+                const next=steps===1?{...run,retry_after:2}:steps===2?{...run,retry_after_ms:3000}:{...run,state:'completed'};
+                return reply(route,{run:next,zones:[]});
+            });
             const start=new Date('2026-01-01T00:00:00Z');
             await page.clock.install({time:start});
             await page.clock.pauseAt(new Date(start.getTime()+3000));
@@ -416,12 +424,22 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             assert.equal(steps,0);
             await page.clock.runFor(1);
             await countdown(2);
-            assert.equal(steps,1);
             await page.clock.runFor(1999);
             assert.equal(steps,1);
             await page.clock.runFor(1);
-            await visible('#inventory-start:enabled');
+            await countdown(3);
             assert.equal(steps,2);
+            await page.clock.runFor(400);
+            await click('#inventory-pause');
+            await visible('#inventory-resume');
+            // Pausing must cancel the old timer even with the page clock frozen.
+            hint=0;
+            await page.clock.runFor(3200);
+            assert.equal(steps,2);
+            await click('#inventory-resume');
+            await visible('#inventory-start:enabled');
+            assert.equal(steps,3);
+            assert.equal(reads,2,'each resume fetches the remaining time by original batch ID');
             await page.clock.resume();
             console.log('PASS inventory milliseconds and legacy seconds',locale,width);
             for (const [name,endpoint] of Object.entries({tokens:'/api/admin/tokens',logs:'/api/v1/logs',settings:'/api/admin/panel-settings'})) {
@@ -631,8 +649,15 @@ async function fixture(browser,mode) {
     const options = {cwd:root,windowsHide:true,env:{...process.env,PANEL_STORAGE:dir}};
     const password = randomBytes(20).toString('hex');
     let server;
-    try {
-        execFileSync(php,[...flags,'tests/browser-fixture.php',mode,url],{...options,input:password});
+    async function stopServer(){
+        if (server && server.exitCode===null) {
+            const closed=once(server,'close');
+            server.kill();
+            await closed;
+        }
+        server=null;
+    }
+    async function startServer(){
         server = spawn(php,[...flags,'-d','disable_functions=curl_exec,curl_multi_exec','-d','session.save_path='+dir,'-S','127.0.0.1:'+port,'-t','public','public/router.php'],{...options,stdio:'ignore'});
         for (let i=0;i<80;i++) {
             assert.equal(server.exitCode,null,'PHP test server exited');
@@ -640,6 +665,15 @@ async function fixture(browser,mode) {
             if (response?.ok && (await response.json()).data.version===version) break;
             if(i===79) throw Error('Isolated server not ready');
             await delay(100);
+        }
+        return server.pid;
+    }
+    try {
+        execFileSync(php,[...flags,'tests/browser-fixture.php',mode,url],{...options,input:password});
+        await startServer();
+        if(mode==='inventory'){
+            await require('./browser-inventory.js')({browser,url,password,startServer,stopServer});
+            return;
         }
         await checkPanel(browser,mode,'zh-CN',1280,url,password);
         if (mode==='zones') await checkAccountMemory(dir,url,password);
@@ -649,11 +683,7 @@ async function fixture(browser,mode) {
             await checkPanel(browser,mode,'en',390,url,password);
         }
     } finally {
-        if (server && server.exitCode===null) {
-            const closed=once(server,'close');
-            server.kill();
-            await closed;
-        }
+        await stopServer();
         assert.equal(path.dirname(fs.realpathSync(dir)),temp);
         assert.equal(fs.realpathSync(dir),dir);
         assert.ok(path.basename(dir).startsWith('cf-panel-browser-'));
@@ -664,7 +694,7 @@ async function fixture(browser,mode) {
 (async()=>{
     const browser = await chromium.launch(launchOptions);
     try {
-        for (const mode of ['empty','zones','single','multiple']) await fixture(browser,mode);
+        for (const mode of ['inventory','empty','zones','single','multiple']) await fixture(browser,mode);
     } finally {
         await browser.close();
     }

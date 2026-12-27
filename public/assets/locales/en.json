@@ -1447,5 +1447,11 @@
   "请选择预览中可移除的优选入口": "Select eligible preferred entries from the preview",
   "仅确认删除当前解析时可同时移除入口": "Remove entries only when confirming deletion of the current DNS records",
   "仍存在同名解析": "Records still exist for this name",
-  "主域名归属已变化": "Zone ownership has changed"
+  "主域名归属已变化": "Zone ownership has changed",
+  "无法连接面板，请检查网络或稍后重试。": "Cannot reach the panel. Check your connection or try again later.",
+  "连接中断，{0} 秒后重连（{1} / {2}）。": "Connection lost. Reconnecting in {0} s ({1} / {2}).",
+  "自动重连已达上限。请检查连接后点击「继续读取」。": "Reconnect limit reached. Check the connection and resume discovery.",
+  "暂时无法获取进度，请稍后点击「继续读取」。": "Progress unavailable. Resume discovery later.",
+  "扫描批次不匹配，请重新读取。": "Discovery batch mismatch. Start a new scan.",
+  "扫描步数必须是非负整数": "The expected step count must be a non-negative integer"
 }

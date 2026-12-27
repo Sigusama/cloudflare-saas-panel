@@ -13,7 +13,7 @@ $dir=realpath((string)getenv('PANEL_STORAGE'));
 $mode=$argv[1]??'';
 $url=$argv[2]??'';
 if (!$dir || !str_starts_with(basename($dir),'cf-panel-browser-') || scandir($dir)!==['.','..']
-    || !in_array($mode,['empty','zones','single','multiple'],true)
+    || !in_array($mode,['empty','zones','single','multiple','inventory'],true)
     || !preg_match('#^http://127\.0\.0\.1:[0-9]+$#D',$url)) {
     throw new RuntimeException('A new isolated browser fixture is required.');
 }
@@ -26,6 +26,17 @@ $config=Config::read();
 $db=new Database($config['db']);
 $db->run("INSERT INTO settings(name,value) VALUES('preview_mode','1')");
 if ($mode==='empty') { exit; }
+if ($mode==='inventory') {
+    // Duplicate IDs exercise the real retry cursor, hold and audit path without a provider.
+    $db->run("INSERT INTO accounts(name,token_encrypted) VALUES('Isolated','unused')");
+    $db->run("INSERT INTO zones(account_id,cf_id,name,status) VALUES(1,'fixture','inventory.test','active')");
+    $record=['id'=>'dup','type'=>'A','name'=>'app.inventory.test','content'=>'192.0.2.42','ttl'=>60];
+    // Enter the zone through a loaded snapshot so its initial DNS sync does not
+    // consume the discovery fixture or produce its own, unrelated retry logs.
+    (new ZoneDns($db))->store(1,[$record]);
+    $db->run("INSERT INTO settings(name,value) VALUES('demo_inventory_json',?)",[json_encode([1=>['dns'=>[$record,$record]]])]);
+    exit;
+}
 
 $cache=new ZoneDns($db);
 $crypto=new Crypto($config['key']);

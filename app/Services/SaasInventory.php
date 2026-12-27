@@ -64,12 +64,16 @@ final class SaasInventory
     {
         if((bool)$run['demo']!==$this->demo()){throw new AppException('读取批次与当前演示 / 正式模式不同，请重新读取',409);}
     }
-    public function step(int $id,string $actor):array
+    public function step(int $id,string $actor,?int $expectedSteps=null):array
     {
-        $lock='cf_panel_inventory_'.$id;if(!$this->db->acquireLock($lock)){throw new AppException('该批次正在读取，请稍后继续',409);}
+        $lock='cf_panel_inventory_'.$id;if(!$this->db->acquireLock($lock)){throw new AppException('该批次正在读取，请稍后继续',409,'inventory_busy');}
         try{
             $run=$this->db->one('SELECT * FROM discovery_runs WHERE id=?',[$id]);if(!$run){throw new AppException('读取批次不存在',404);}$this->assertMode($run);
-            if($run['state']==='completed'){return $this->status($id);}$cursor=json_decode($run['cursor_json'],true);
+            // A previous request may have committed after the browser lost its response.
+            if($run['state']==='completed'||($expectedSteps!==null&&$expectedSteps!==(int)$run['steps'])){
+                return $this->status($id);
+            }
+            $cursor=json_decode($run['cursor_json'],true);
             if($this->remainingMs($cursor)>0){return $this->status($id);}
             $zone=$this->db->one('SELECT * FROM discovery_zones WHERE run_id=? AND position=?',[$id,$cursor['zone']]);
             if(!$zone){

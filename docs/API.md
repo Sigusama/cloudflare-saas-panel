@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.41`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.42`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -420,6 +420,8 @@ Web 菜单为「导入已有 SaaS」，用于接管历史配置；日常操作�
 开始前使用已有 POST /api/admin/accounts/{id}/sync 同步 Zone；Web 自动对所有启用账号执行此步骤。begin 请求 `{ "account_ids": [] }` 表示读取全部 SaaS；指定本地账号 ID 数组时仅在这些账号读取 SaaS，但 DNS 关联仍覆盖所有已同步的启用账号。begin 只保存本地计划，API 调用方负责持续调用 step 至 run.state=completed。
 
 `run.source` 为 `cloudflare` 或 `demo`，`state` 为 `reading`、`linking` 或 `completed`。状态和单步响应中的 `run.retry_after_ms` 表示剩余等待毫秒数，0 表示可以继续。`run.retry_after` 保留为向上取整的秒数。请优先使用毫秒值。提前调用 `step` 只返回当前状态，不请求 Cloudflare，不推进步数或消耗重试次数。
+
+管理端恢复扫描时，用原批次 ID 查询 `GET /api/admin/saas-inventory/{id}`，再按 `run.retry_after_ms` 等待。调用 `step` 可带 `{"expected_steps": 3}`，值取自上次响应的 `run.steps`。只接受非负整数。若锁内实际步数已改变，返回当前进度，不再推进或重复记审计。不传该字段时兼容旧版。批次正在执行另一步时返回 `409 inventory_busy`，可稍后重查。不要因响应丢失而新建批次。
 
 DNS 分页不一致时从第一页重读，依次至少等待 1 秒和 2 秒。默认回源和主机名的临时错误在当前页重试。若 Cloudflare 给出更长的 `Retry-After`，按更长时间等待。最多重试两次，持续失败标明不完整并继续后续阶段。同步 Zone 的失败信息保存在 cursor.sync_errors（Web 提供的最多 100 条、每条最多 512 字符文本）。批次模式变化或超过 24 小时不能纳管，需重新读取。
 

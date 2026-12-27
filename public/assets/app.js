@@ -9,11 +9,16 @@ function toast(message, error = false) {
     const element = $('#toast'); element.textContent = message; element.classList.toggle('error', error); element.hidden = false;
     clearTimeout(toastTimer); toastTimer = setTimeout(() => { element.hidden = true; }, error ? 15000 : 6000);
 }
-async function api(path, method = 'GET', data, extraHeaders = {}) {
-    const response = await fetch(path, {method, credentials: 'same-origin', headers: {'X-CSRF-Token': csrf, 'Accept': 'application/json', ...(data === undefined ? {} : {'Content-Type': 'application/json'}), ...extraHeaders}, ...(data === undefined ? {} : {body: JSON.stringify(data)})});
-    let body;
-    try { body = await response.json(); } catch { throw new Error(L('服务器未返回 JSON，请检查运行日志')); }
-    if (!response.ok || !body.success) throw new Error(body.error?.message ?? L('请求失败'));
+async function api(path, method = 'GET', data, extraHeaders = {}, signal) {
+    let response, body;
+    try {
+        response = await fetch(path, {method, signal, credentials: 'same-origin', headers: {'X-CSRF-Token': csrf, 'Accept': 'application/json', ...(data === undefined ? {} : {'Content-Type': 'application/json'}), ...extraHeaders}, ...(data === undefined ? {} : {body: JSON.stringify(data)})});
+        body = await response.json();
+    } catch (cause) {
+        const message=response ? L('服务器未返回 JSON，请检查运行日志') : L('无法连接面板，请检查网络或稍后重试。');
+        throw Object.assign(new Error(message, {cause}), {status:response?.ok ? 0 : (response?.status ?? 0)});
+    }
+    if (!response.ok || !body.success) throw Object.assign(new Error(body.error?.message ?? L('请求失败')), {status:response.status,code:body.error?.code});
     return body.data;
 }
 function fields(form) {
@@ -157,36 +162,133 @@ if (document.body.hasAttribute('data-panel')) {
         updateInventorySelection();
         if(limited)toast(L('每次最多选择 20 条纳管'),true);
     }
-    async function loadInventory(){if(inventoryBusy)return;const revision=++inventoryRevision,data=await api('/api/admin/saas-inventory');if(revision!==inventoryRevision)return;if(data.run?.id!==inventoryState?.run?.id)inventorySelection.clear();renderInventoryState(data);await loadInventoryItems();}
-    async function resumeInventory(){
-        if(inventoryBusy||!inventoryState?.run||inventoryState.run.state==='completed')return;
-        inventoryBusy=true;inventoryPause=false;renderInventoryState(inventoryState);updateInventorySelection();
-        try{while(inventoryState.run.state!=='completed'&&!inventoryPause&&currentPage==='inventory'){
-            const run=inventoryState.run;
-            const retryUntil=performance.now()+(run.retry_after_ms??(run.retry_after??0)*1000);
+    const inventoryPath='/api/admin/saas-inventory';
+    const reconnectDelays=[1000,2000,4000];
+    const inventoryScope=document.body.dataset.accountScope;
+    let inventoryWake=null, inventoryRunId=null;
+
+    // Store only a pointer in this tab's history entry. The server owns the cursor and deadline.
+    function rememberInventory(id=null,active=false,attempts=0){
+        inventoryRunId=id;
+        const state={...history.state};
+        if(id&&currentPage==='inventory')state.inventory={scope:inventoryScope,id,active,attempts};
+        else if(state.inventory)delete state.inventory;
+        else return;
+        try{history.replaceState(state,'');}catch{ /* Reload recovery is optional. */ }
+    }
+    function savedInventory(){
+        const saved=history.state?.inventory;
+        if(!saved||location.hash||saved.scope!==inventoryScope||!Number.isSafeInteger(saved.id)||saved.id<1||
+            typeof saved.active!=='boolean'||!Number.isInteger(saved.attempts)||saved.attempts<0||saved.attempts>reconnectDelays.length)return null;
+        return saved;
+    }
+    function pauseInventory(){
+        inventoryPause=true;
+        inventoryWake?.();
+        if(inventoryBusy)$('#inventory-progress').textContent=L('正在保存本页读取结果，随后暂停…');
+    }
+    async function inventoryWait(ms,attempt=0){
+        const until=performance.now()+ms;
+        while(!inventoryPause&&currentPage==='inventory'){
+            const remaining=until-performance.now();
+            if(remaining<=0)return;
+            const seconds=Math.ceil(remaining/1000);
+            $('#inventory-progress').textContent=attempt
+                ? L.tpl`连接中断，${seconds} 秒后重连（${attempt} / ${reconnectDelays.length}）。`
+                : L.tpl`Cloudflare 读取需等待 ${seconds} 秒，随后自动重试。`;
+            await new Promise(resolve=>{
+                const timer=setTimeout(resolve,Math.min(1000,Math.ceil(remaining)));
+                inventoryWake=()=>{clearTimeout(timer);resolve();};
+            });
+            inventoryWake=null;
+        }
+    }
+    async function loadInventory(){
+        if(inventoryBusy)return;
+        const revision=++inventoryRevision,data=await api(inventoryPath);
+        if(revision!==inventoryRevision||currentPage!=='inventory')return;
+        if(data.run?.id!==inventoryState?.run?.id)inventorySelection.clear();
+        rememberInventory(data.run&&data.run.state!=='completed'?data.run.id:null);
+        renderInventoryState(data);
+        await loadInventoryItems();
+    }
+    async function resumeInventory(id=inventoryRunId,active=true,attempts=0){
+        if(!id||inventoryBusy||currentPage!=='inventory')return;
+        inventoryRevision++;
+        inventoryBusy=true;
+        inventoryPause=false;
+        rememberInventory(id,active,attempts);
+        renderInventoryState(inventoryState??{run:null});
+        updateInventorySelection();
+        const path=inventoryPath+'/'+id;
+        let readStatus=true,notice='',finished=false;
+        try{
             while(!inventoryPause&&currentPage==='inventory'){
-                const remaining=retryUntil-performance.now();
-                if(remaining<=0)break;
-                $('#inventory-progress').textContent=L.tpl`Cloudflare 读取需等待 ${Math.ceil(remaining/1000)} 秒，随后自动重试。`;
-                await new Promise(resolve=>setTimeout(resolve,Math.min(1000,Math.ceil(remaining))));
+                try{
+                    // Always recheck this exact batch on resume and after an uncertain POST.
+                    const signal=globalThis.AbortSignal?.timeout?.(35000);
+                    const data=readStatus
+                        ? await api(path,'GET',undefined,{},signal)
+                        : await api(path+'/step','POST',{expected_steps:inventoryState.run.steps},{},signal);
+                    if(data.run?.id!==id)throw new Error(L('扫描批次不匹配，请重新读取。'));
+                    if(!readStatus&&attempts){
+                        attempts=0;
+                        if(!inventoryPause)rememberInventory(id,active);
+                    }
+                    renderInventoryState(data);
+                    if(data.run.state==='completed'){
+                        await loadInventoryItems();
+                        finished=true;
+                        break;
+                    }
+                    if(!active||inventoryPause)break;
+                    readStatus=false;
+                    await inventoryWait(data.run.retry_after_ms??(data.run.retry_after??0)*1000);
+                }catch(error){
+                    if(inventoryPause||currentPage!=='inventory')break;
+                    const temporary=[0,408,500,502,503,504].includes(error.status)||error.code==='inventory_busy';
+                    if(!temporary){
+                        if(error.status===404){finished=true;clearInventoryView();}
+                        throw error;
+                    }
+                    if(!active||attempts===reconnectDelays.length){
+                        notice=active?L('自动重连已达上限。请检查连接后点击「继续读取」。'):L('暂时无法获取进度，请稍后点击「继续读取」。');
+                        break;
+                    }
+                    // A successful status GET alone must not reset a failing step's budget.
+                    readStatus=true;
+                    attempts++;
+                    rememberInventory(id,true,attempts);
+                    await inventoryWait(reconnectDelays[attempts-1],attempts);
+                }
             }
-            if(inventoryPause||currentPage!=='inventory')break;
-            renderInventoryState(await api(`/api/admin/saas-inventory/${inventoryState.run.id}/step`,'POST',{}));
-        }if(inventoryState.run.state==='completed'){await loadInventoryItems();}}
-        finally{inventoryBusy=false;renderInventoryState(inventoryState);updateInventorySelection();}
+        }finally{
+            inventoryBusy=false;
+            rememberInventory(finished||currentPage!=='inventory'?null:id);
+            renderInventoryState(inventoryState??{run:null});
+            updateInventorySelection();
+            if(inventoryRunId){
+                $('#inventory-resume').hidden=false;
+                if(!inventoryState?.run||inventoryState.run.state==='linking')$('#inventory-progress').textContent=L('读取已暂停');
+            }
+            if(notice)$('#inventory-progress').textContent=notice;
+        }
     }
     async function startInventory(accountIds=[]){
         if(inventoryBusy)throw new Error(L('已有批次正在读取，请等待或暂停后重新读取。'));
-        page('inventory');inventoryRevision++;inventoryItemsSeq++;inventoryBusy=true;inventoryPause=false;inventorySelection.clear();inventoryItems=[];inventoryTotal=0;inventoryPage=1;inventorySearch='';renderInventoryItems();$('#inventory-search').reset();$('#inventory-start').disabled=true;$('#inventory-resume').hidden=true;$('#inventory-pause').hidden=false;
+        inventoryBusy=true;page('inventory');rememberInventory();inventoryRevision++;inventoryItemsSeq++;inventoryPause=false;inventorySelection.clear();inventoryItems=[];inventoryTotal=0;inventoryPage=1;inventorySearch='';renderInventoryItems();$('#inventory-search').reset();$('#inventory-start').disabled=true;$('#inventory-resume').hidden=true;$('#inventory-pause').hidden=false;
         try{
             const syncErrors=[],accounts=config.accounts.filter(account=>Number(account.active));
             for(const account of accounts){if(inventoryPause)break;$('#inventory-progress').textContent=L.tpl`正在同步授权主域名：${account.name}`;try{await api(`/api/admin/accounts/${account.id}/sync`,'POST',{});}catch(error){syncErrors.push(Array.from(account.name+'：'+error.message).slice(0,512).join(''));}}
-            await loadConfig();const state=await api('/api/admin/saas-inventory','POST',{account_ids:accountIds,sync_errors:syncErrors},{'Idempotency-Key':crypto.randomUUID()});renderInventoryState(state);inventoryItems=[];inventoryTotal=0;renderInventoryItems();
+            await loadConfig();const state=await api('/api/admin/saas-inventory','POST',{account_ids:accountIds,sync_errors:syncErrors},{'Idempotency-Key':crypto.randomUUID()});rememberInventory(state.run.id,!inventoryPause);renderInventoryState(state);inventoryItems=[];inventoryTotal=0;renderInventoryItems();
         }finally{inventoryBusy=false;if(inventoryState)renderInventoryState(inventoryState);else{$('#inventory-start').disabled=false;$('#inventory-pause').hidden=true;}}
         if(!inventoryPause&&currentPage==='inventory')await resumeInventory();
     }
     $('#inventory-start').addEventListener('click',()=>busy(null,()=>startInventory()));$('#inventory-resume').addEventListener('click',()=>busy(null,resumeInventory));
-    $('#inventory-pause').addEventListener('click',()=>{inventoryPause=true;$('#inventory-progress').textContent=L('正在保存本页读取结果，随后暂停…');});
+    $('#inventory-pause').addEventListener('click',()=>{
+        pauseInventory();
+        rememberInventory(inventoryRunId);
+    });
     $('#inventory-search').addEventListener('submit',event=>{event.preventDefault();inventorySearch=fields(event.currentTarget).search;inventoryPage=1;inventorySelection.clear();busy(null,loadInventoryItems);});
     $('#inventory-prev').addEventListener('click',()=>{if(inventoryPage>1){inventoryPage--;busy(null,loadInventoryItems);}});$('#inventory-next').addEventListener('click',()=>{if(inventoryPage*20<inventoryTotal){inventoryPage++;busy(null,loadInventoryItems);}});
     $('#inventory-rows').addEventListener('change',event=>{
@@ -368,6 +470,7 @@ if (document.body.hasAttribute('data-panel')) {
     }
     $('#account-auth-type').addEventListener('change',()=>{const form=$('form[data-resource="accounts"]');$('[name="token"]',form).value='';$('[name="global_key"]',form).value='';accountAuthFields();});
     function clearInventoryView(){
+        rememberInventory();
         inventoryRevision++;inventoryItemsSeq++;inventorySelection.clear();adoptionContext=null;
         inventoryItems=[];inventoryTotal=0;inventoryPage=1;inventorySearch='';
         $('#inventory-search').reset();renderInventoryState({run:null});renderInventoryItems();
@@ -987,20 +1090,36 @@ if (document.body.hasAttribute('data-panel')) {
         const data = await api('/api/admin/tokens');
         $('#tokens-list').innerHTML = data.items.map(item => L.tpl`<div class="list-item"><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml(JSON.parse(item.scopes).join(' · '))}<br>有效期：${escapeHtml(item.expires_at ?? L('未设定'))} · 最近使用：${escapeHtml(item.last_used_at ?? L('尚未使用'))}</p>${item.revoked_at ? L('<span class="badge">已撤销</span>') : L.tpl`<button class="secondary small" data-revoke="${item.id}">撤销 Key</button>`}</div>`).join('') || empty;
     }
-    function page(name, preserveZone = false) {
+    function page(name, preserveZone = false, restore = null) {
         if (!titles[name]) return;
+        // A stale #zones/... fragment would take precedence over the scan on reload.
+        if(name==='inventory'&&location.hash)history.pushState(null,'',location.pathname+location.search);
         if(name==='domains'&&!preserveZone){
             resetZone(0);
             if(location.hash)history.pushState(null,'',location.pathname+location.search);
         }
         if(name!=='domains')clearSelection();
-        if(name!=='inventory')inventoryPause=true;
+        if(name!=='inventory'&&currentPage==='inventory'){
+            pauseInventory();
+            rememberInventory();
+            inventoryRevision++;
+        }
         currentPage = name;
         $$('.page-section').forEach(element => element.hidden = element.id !== `page-${name}`);
         $$('[data-page]').forEach(button => button.classList.toggle('selected', button.dataset.page === name||(['profiles','origins'].includes(name)&&button.dataset.page==='accounts')));
         $('#page-title').textContent = titles[name][0]; renderBreadcrumb(name); $('#page-description').textContent = titles[name][1];
         $('#new-domain').hidden = name !== 'domains';
-        busy(null, async () => { if (name === 'domains') await loadDomains(); if (name === 'entries') await loadConfig(); if (name === 'logs') await loadLogs(); if (name === 'tokens') await loadTokens(); if(name==='inventory')await loadInventory(); if(name==='settings')await loadPanelSettings(); });
+        busy(null, async () => {
+            if(name==='domains')await loadDomains();
+            if(name==='entries')await loadConfig();
+            if(name==='logs')await loadLogs();
+            if(name==='tokens')await loadTokens();
+            if(name==='inventory'){
+                if(restore)await resumeInventory(restore.id,restore.active,restore.attempts);
+                else await loadInventory();
+            }
+            if(name==='settings')await loadPanelSettings();
+        });
     }
     function panelUrlLink(){
         const link=$('#panel-url-open');link.hidden=true;link.removeAttribute('href');
@@ -1196,7 +1315,7 @@ if (document.body.hasAttribute('data-panel')) {
     $('#import-form').addEventListener('submit',event=>{event.preventDefault();busy($('#preview-import'),async()=>{invalidateImport();const revision=importRevision;if(!importDocument)throw new Error(L('请先选择导入文件'));const bindings=Object.fromEntries($$('[data-import-account]').map(s=>[s.dataset.importAccount,Number(s.value)]));const request={document:importDocument,account_bindings:bindings,apply_defaults:$('#import-defaults').checked};const result=await api('/api/admin/import','POST',{...request,preview:true});if(revision!==importRevision)return;importRequest=request;$('#import-preview').textContent=L.tpl`检查通过\n新增 CF SaaS服务设置 ${result.created.profiles} · 入口 ${result.created.entries} · 回源 ${result.created.origins}\n新建接入任务 ${result.new_tasks} · 复用已有记录 ${result.reused}\n默认配置：${request.apply_defaults?L('导入'):L('保留本地')}\n\n${result.records.slice(0,30).map(r=>`${r.hostname} · ${r.reused?L('复用'):L('待接入')}`).join('\n')}${result.records.length>30?'\n…':''}\n\n确认导入后，后台将自动执行新建的接入任务。`;$('#import-preview').hidden=false;$('#commit-import').disabled=false;});});
     $('#commit-import').addEventListener('click',event=>busy(event.currentTarget,async()=>{if(!importRequest)throw new Error(L('请先检查并预览'));const result=await api('/api/admin/import','POST',{...importRequest,preview:false},{'Idempotency-Key':crypto.randomUUID()});invalidateImport();$('#import-dialog').close();toast(L.tpl`导入完成，新建 ${result.new_tasks} 个接入任务`);await loadConfig();await loadDomains();}));
     $('#refresh').addEventListener('click', event => busy(event.currentTarget, refreshPanel));
-    $('#logout').addEventListener('click', () => busy(null, async () => { await api('/logout', 'POST', {}); location.assign('/login'); }));
+    $('#logout').addEventListener('click', () => busy(null, async () => { pauseInventory();rememberInventory();await api('/logout', 'POST', {}); location.assign('/login'); }));
     $$('form[data-resource]').forEach(form => form.addEventListener('submit', event => {
         event.preventDefault(); busy($('button.primary', form), async () => {
             const resource = form.dataset.resource; const data=fields(form);
@@ -1366,6 +1485,8 @@ if (document.body.hasAttribute('data-panel')) {
         if(button.dataset.openChange) busy(button,async()=>{const detail=await api(`/api/v1/domains/${button.dataset.openChange}`);const form=$('#change-form');form.reset();$('[name="domain_id"]',form).value=detail.id;$('[name="expected_version"]',form).value=detail.config_version;options($('#change-entry'),config.entries.filter(r=>Number(r.active)));const origins=config.origins.filter(r=>Number(r.active)&&r.profile_id===detail.profile_id);changeSourceOrigin=detail.applied_config.origin;if(changeSourceOrigin.source_ip||changeSourceOrigin.source_hostname)origins.push(changeSourceOrigin);options($('#change-origin'),origins);$('#change-entry').value=detail.entry_id;$('#change-origin').value=detail.origin_id;fillCheck(form,detail.applied_config.check);$('#change-current').textContent=L.tpl`${detail.hostname} · 当前入口：${detail.applied_config.entry.name}；当前回源：${detail.applied_config.origin.source_ip??detail.applied_config.origin.source_hostname??detail.applied_config.origin.hostname}`;showChangeTarget();$('#detail-dialog').close();$('#change-dialog').showModal();});
         if(button.dataset.openRemove){$('[name="domain_id"]',$('#remove-form')).value=button.dataset.openRemove;$('#detail-dialog').close();$('#remove-dialog').showModal();}
     });
+    const restore=savedInventory();
+    if(restore)page('inventory',false,restore);
     busy($('#refresh'), refreshPanel);
     setInterval(() => {
         if (configReady && !loadingDomains && !$('#refresh').disabled && !document.hidden && currentPage === 'domains' && !$$('dialog[open]').length) busy(null, loadDomains);
