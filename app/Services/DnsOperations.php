@@ -137,13 +137,17 @@ final class DnsOperations
     }
     private function complete(array $op,?array $record,array $zone):void
     {
-        $archived=null;$fresh=null;
+        $archived=null;$entry=null;$fresh=null;
         if($op['action']==='delete'&&$record===null
             &&in_array(json_decode($op['before_json'],true)[0]['type']??null,['A','AAAA','CNAME'],true)){
             $archived=$this->db->value("SELECT id FROM domains WHERE dns_account_id=? AND dns_zone_id=? AND hostname=?
                 AND deleted_at IS NOT NULL AND status='unmanaged' AND adopted=0 AND cf_hostname_id IS NULL",
                 [$zone['account_id'],$zone['cf_id'],$op['hostname']]);
-            if($archived){
+            $entry=$this->db->value("SELECT e.id FROM entries e JOIN entry_routes r ON r.entry_id=e.id
+                WHERE e.zone_ref=? AND e.hostname=? AND e.deleted_at IS NOT NULL AND e.active=0
+                AND r.hostname=e.hostname AND r.account_id=? AND r.zone_id=? AND r.state='applied'",
+                [$op['zone_ref'],$op['hostname'],$zone['account_id'],$zone['cf_id']]);
+            if($archived||$entry){
                 // A 404 on the deleted ID says nothing about its siblings or a replacement.
                 try{
                     $fresh=ObservedDns::records($this->currentSet($zone,$op['hostname']));
@@ -153,32 +157,36 @@ final class DnsOperations
                 }catch(\Throwable){$fresh=null;}
             }
         }
-        $this->db->transaction(function()use($op,$record,$archived,$fresh):void{
+        $this->db->transaction(function()use($op,$record,$archived,$entry,$fresh):void{
             $cache=$this->db->one('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=? FOR UPDATE',[$op['zone_ref']]);
             if($cache){
                 $rows=array_values(array_filter(json_decode($cache['records_json'],true),fn($r)=>$r['id']!==$op['record_id']
                     &&($fresh===null||$r['name']!==$op['hostname'])));
                 if($record){$rows[]=$record;}
-                $stale=$archived&&$fresh===null;
+                $stale=($archived||$entry)&&$fresh===null;
                 try{(new ZoneDns($this->db))->store((int)$op['zone_ref'],array_merge($rows,$fresh??[]));}
                 catch(AppException $e){
-                    if(!$archived){throw $e;}
+                    if(!$archived&&!$entry){throw $e;}
                     $stale=true;
                 }
                 if($stale){
                     $this->db->run("INSERT INTO settings(name,value) VALUES(?,'1') ON DUPLICATE KEY UPDATE value='1'",['dns_stale_'.$op['zone_ref']]);
-                    (new Audit($this->db))->write('worker','dns.refresh_pending','DNS 快照需要重新同步，主域名 #'.$op['zone_ref'],(int)$archived);
+                    (new Audit($this->db))->write('worker','dns.refresh_pending','DNS 快照需要重新同步，主域名 #'.$op['zone_ref'],$archived?(int)$archived:null);
                 }
             }
             $this->db->run("UPDATE dns_operations SET status='completed',last_error=NULL WHERE id=?",[$op['id']]);
             (new Audit($this->db))->write('worker','dns.completed','原 DNS '.$op['action'].' 已读回确认：'.$op['hostname'].'，任务 #'.$op['id']);
         });
         // A housekeeping failure must never retry a confirmed provider deletion.
-        if($archived&&$fresh!==null){
+        if($fresh!==null){
             try{
-                $this->db->transaction(fn()=>(new UnusedResources($this->db))->afterWithdrawal((int)$archived));
+                $this->db->transaction(function()use($archived,$entry):void{
+                    $unused=new UnusedResources($this->db);
+                    if($archived){$unused->afterWithdrawal((int)$archived);}
+                    if($entry){$unused->releaseEntry((int)$entry);}
+                });
             }catch(\Throwable $error){
-                error_log('Post-delete origin archival failed for DNS operation #'.$op['id'].' '.get_class($error));
+                error_log('Post-delete resource cleanup failed for DNS operation #'.$op['id'].' '.get_class($error));
             }
         }
     }

@@ -3,55 +3,77 @@
 declare(strict_types=1);
 namespace Panel\Services;
 
-use Panel\Core\Database;
+use Panel\Core\{AppException,Database};
 
 /** Local only. Never infer permission to remove provider records from a missing reference. */
 final class UnusedResources
 {
     public function __construct(private Database $db) {}
 
-    public function releasableEntry(array $entry):bool
+    /** Null means protected, an empty array means no deployment ever existed. */
+    public function entryPlan(array $entry,bool $lock=false):?array
     {
         $id=(int)$entry['id'];
-        if(!$entry['hostname']||!$entry['deleted_at']||$entry['active']){return false;}
-        if($this->db->value('SELECT 1 FROM entry_routes WHERE entry_id=? OR hostname=? LIMIT 1',[$id,$entry['hostname']])
-            ||$this->db->value("SELECT 1 FROM dns_operations WHERE action='preferred' AND status<>'completed'
-                AND CAST(JSON_UNQUOTE(JSON_EXTRACT(options_json,'$.entry_id')) AS UNSIGNED)=? LIMIT 1",[$id])){return false;}
+        if(!$entry['hostname']||!$entry['deleted_at']||$entry['active']){return null;}
+        if($this->db->value("SELECT 1 FROM dns_operations WHERE action='preferred' AND status<>'completed'
+            AND CAST(JSON_UNQUOTE(JSON_EXTRACT(options_json,'$.entry_id')) AS UNSIGNED)=? LIMIT 1",[$id])){return null;}
+        $routes=$this->db->all('SELECT * FROM entry_routes WHERE entry_id=? OR hostname=?'.($lock?' FOR UPDATE':''),
+            [$id,$entry['hostname']]);
+        $proof=[];
+        if($routes){
+            if(count($routes)!==1){return null;}
+            $proof=(new EntryWithdrawal($this->db))->proof($entry,$routes[0],$lock);
+            if(!$proof){return null;}
+        }
 
-        // A DNS-only or proxied record can select an entry without ever deploying it.
-        // Retain its historical ID and config, but let a retired selection free the name.
+        // Keep archived foreign keys and immutable snapshots. A preferred
+        // reference needs both a completed withdrawal and deployment receipts.
         foreach($this->db->run('SELECT * FROM domains WHERE entry_id=?',[$id]) as $domain){
-            if(!$this->archivedDirect($domain,$domain['applied_config'])){return false;}
+            if(!$this->retiredReference($domain,$domain['applied_config'],(bool)$proof)){return null;}
         }
         foreach($this->db->run("SELECT d.*,c.status AS change_state,c.from_config,c.to_config
             FROM domain_changes c JOIN domains d ON d.id=c.domain_id WHERE
             CAST(JSON_UNQUOTE(JSON_EXTRACT(c.from_config,'$.entry.id')) AS UNSIGNED)=?
             OR CAST(JSON_UNQUOTE(JSON_EXTRACT(c.to_config,'$.entry.id')) AS UNSIGNED)=?",[$id,$id]) as $change){
-            if(in_array($change['change_state'],['queued','applying','restoring','rollback_failed'],true)){return false;}
+            if(in_array($change['change_state'],['queued','applying','restoring','rollback_failed'],true)){return null;}
+            // A completed switch leaves the old entry in the change history.
+            // Its active configuration and pending changes were checked in the proof.
+            if($proof&&$change['status']==='active'&&!$change['adopted']&&(int)$change['entry_id']!==$id
+                &&in_array($change['change_state'],['applied','archived','rolled_back'],true)
+                &&!$this->db->value("SELECT 1 FROM jobs WHERE domain_id=? AND status NOT IN ('completed','cancelled') LIMIT 1",[$change['id']])){continue;}
             foreach(['from_config','to_config'] as $field){
                 $config=json_decode($change[$field],true,512,JSON_THROW_ON_ERROR);
-                if((int)($config['entry']['id']??0)===$id&&!$this->archivedDirect($change,$change[$field])){return false;}
+                if((int)($config['entry']['id']??0)===$id&&!$this->retiredReference($change,$change[$field],(bool)$proof)){return null;}
             }
         }
-        return true;
+        return $proof;
     }
 
-    private function archivedDirect(array $domain,?string $json):bool
+    private function retiredReference(array $domain,?string $json,bool $withdrawn):bool
     {
         $config=json_decode($json??'{}',true,512,JSON_THROW_ON_ERROR);
+        $mode=$config['dns_mode']??null;
         return $domain['deleted_at']!==null&&$domain['status']==='unmanaged'
             &&!$domain['adopted']&&!$domain['cf_hostname_id']&&!$domain['hostname_created']
-            &&in_array($config['dns_mode']??null,['dns_only','proxied'],true)
             &&empty($config['observed_dns'])&&empty($config['origin']['external_dns'])
+            &&(in_array($mode,['dns_only','proxied'],true)
+                ||($withdrawn&&$mode==='preferred'&&DomainService::canRebuild($this->db,$domain)))
             &&!$this->db->value("SELECT 1 FROM jobs WHERE domain_id=? AND status NOT IN ('completed','cancelled') LIMIT 1",[$domain['id']]);
     }
 
-    public function releaseEntry(int $id):void
+    public function releaseEntry(int $id,?array $expected=null,string $actor='worker'):void
     {
         $entry=$this->db->one('SELECT * FROM entries WHERE id=? FOR UPDATE',[$id]);
-        if($entry&&$this->releasableEntry($entry)){
-            $this->db->run('UPDATE entries SET hostname=NULL,zone_ref=NULL WHERE id=? AND deleted_at IS NOT NULL',[$id]);
+        $proof=$entry?$this->entryPlan($entry,true):null;
+        if($expected!==null&&$proof!==$expected){
+            throw new AppException('待清理的数据已变化，请重新预览',409,'cleanup_preview_changed');
         }
+        if($proof===null){return;}
+        if($proof){
+            $this->db->run("DELETE FROM entry_routes WHERE entry_id=? AND hostname=? AND state='applied'",[$id,$entry['hostname']]);
+            (new Audit($this->db))->write($actor,'entry.released','释放已删除的优选入口 #'.$id.' '.$entry['hostname'].' DNS #'.implode(',',$proof['operations']));
+        }
+        $this->db->run('UPDATE entries SET hostname=NULL,zone_ref=NULL WHERE id=? AND deleted_at IS NOT NULL',[$id]);
     }
 
     /** Only fully withdrawn installations. Forget alone never relinquishes the origin. */

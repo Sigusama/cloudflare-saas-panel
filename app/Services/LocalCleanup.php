@@ -49,7 +49,8 @@ final class LocalCleanup
         }
         foreach($this->db->all("SELECT e.* FROM entries e LEFT JOIN zones z ON z.id=e.zone_ref LEFT JOIN accounts a ON a.id=z.account_id
             WHERE e.deleted_at IS NOT NULL AND e.hostname IS NOT NULL AND (e.zone_ref IS NULL OR (a.active=1 AND a.deleted_at IS NULL)) ORDER BY e.id".$this->lock) as $entry){
-            if($unused->releasableEntry($entry)){$this->add('entries',(int)$entry['id'],$entry['hostname'],$entry);}
+            $plan=$unused->entryPlan($entry,$this->lock!=='');
+            if($plan!==null){$this->add('entries',(int)$entry['id'],$entry['hostname'],$entry,1,$plan);}
         }
         // Old successful deletes could leave the exact former record in the
         // current snapshot. Never match by hostname alone or remove a different ID.
@@ -142,11 +143,17 @@ final class LocalCleanup
             $this->add('runs',$id,$row['updated_at'].' UTC',$row);
             $runs[$id]=true;
         }
-        // Keep raw deletion receipts until the associated automatic origin has
-        // been archived. Pruning history first must not strand a legacy name.
+        // Retain the evidence for unresolved origins and entry deployments even
+        // when the administrator prunes operation history before resources.
         $eligible=[];
         foreach($this->db->run("SELECT o.*,z.name AS zone_name FROM dns_operations o JOIN zones z ON o.zone_ref=z.id JOIN accounts a ON z.account_id=a.id
             WHERE o.status='completed' AND o.updated_at<? AND o.before_json<>'[]' AND a.active=1 AND a.deleted_at IS NULL
+            AND NOT EXISTS (
+                SELECT 1 FROM entries e JOIN entry_routes r ON r.entry_id=e.id
+                WHERE o.action='delete' AND o.domain_id IS NULL AND o.write_planned=1
+                AND e.zone_ref=o.zone_ref AND e.hostname=o.hostname AND e.deleted_at<=o.created_at
+                AND r.hostname=e.hostname AND r.account_id=z.account_id AND r.zone_id=z.cf_id AND r.state='applied'
+            )
             AND NOT EXISTS (
                 SELECT 1 FROM domains d JOIN origins r ON r.id=d.origin_id
                 WHERE o.action='delete' AND o.domain_id IS NULL AND o.write_planned=1
@@ -180,7 +187,7 @@ final class LocalCleanup
         foreach($this->actions as [$kind,$id,$args]){
             switch($kind){
                 case 'origins':$unused->archiveOrigin($id,$args);break;
-                case 'entries':$unused->releaseEntry($id);break;
+                case 'entries':$unused->releaseEntry($id,$args,$actor);break;
                 case 'dns_records':
                     $rows=json_decode($this->db->value('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=? FOR UPDATE',[$id]),true,512,JSON_THROW_ON_ERROR);
                     $keep=array_values(array_filter($rows,fn($r)=>!in_array($r['id'],$args,true)));
