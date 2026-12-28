@@ -272,7 +272,7 @@ final class EntryHealth
                 if($rows!==[]){
                     $occupied[$item['entry_id']]=true;
                     // Do not let a later local cleanup trust a contradicted or unverifiable alias snapshot.
-                    $db->run("INSERT INTO settings(name,value) VALUES(?,'1') ON DUPLICATE KEY UPDATE value='1'",['dns_stale_'.$alias['id']]);
+                    (new ZoneDns($db))->markStale((int)$alias['id']);
                 }
             }
             $db->transaction(function()use($db,$zone,$name,$plan,$source,$occupied){

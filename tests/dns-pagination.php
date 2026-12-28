@@ -41,6 +41,53 @@ use Panel\Services\{AccountCleanup,BulkRecords,EntryHealth,ObservedDns,SaasInven
     $rows=array_map($new,range(1,13));
     $sync=fn()=>$cache->sync($zone,$cloud,'test');
     $before=$audit();$calls=[];
+    // Force the snapshot to straddle the receipt on both databases, independent of wall time.
+    $clock=time()-5;
+    $stamp=static fn(int $offset)=>gmdate('Y-m-d H:i:s',$clock+$offset);
+    $setSnapshotTime=fn(int $offset)=>$db->run('UPDATE zone_dns_snapshots SET synced_at=? WHERE zone_ref=?',[$stamp($offset),$zone]);
+    $db->run('UPDATE dns_operations SET created_at=? WHERE id=?',[$stamp(0),$op]);
+    $setSnapshotTime(-1);
+    check(!$includes($preview()[0],$draft),'snapshot one second before deletion cannot authorize entry cleanup');
+    $setSnapshotTime(0);
+    check($includes($preview()[0],$draft),'matching same-second deletion receipt remains eligible');
+    $setSnapshotTime(1);
+    [$later,$laterSession]=$preview();
+    check($includes($later,$draft),'complete snapshot one second after deletion enables cleanup');
+    $setSnapshotTime(-1);
+    rejects(fn()=>$confirm($later,$laterSession),409,'older snapshot invalidates an outstanding cleanup preview');
+    check(!$db->value('SELECT deleted_at FROM entries WHERE id=?',[$draft])&&$audit()===$before,'rejected cross-second cleanup leaves entries and audits intact');
+
+    // Without a marker, the previous release's cursor remains valid until a new write.
+    $db->run('DELETE FROM settings WHERE name=?',[ZoneDns::revisionKey($zone)]);
+    $legacySnapshot=$db->one('SELECT records_json,synced_at FROM zone_dns_snapshots WHERE zone_ref=?',[$zone]);
+    $legacyRevision=hash('sha256',serialize([$legacySnapshot,false]));
+    check($cache->revision($zone)===$legacyRevision,'existing pre-upgrade scan recognizes its unchanged snapshot');
+
+    // Publish identical content twice in a single second. A delayed earlier read
+    // must neither overwrite the newer snapshot nor pause it on an old failure.
+    $cache->store($zone,$rows);$setSnapshotTime(1);
+    check($cache->revision($zone)!==$legacyRevision,'the next snapshot retires the legacy revision');
+    $previous=$cache->snapshot($zone);
+    $oldRead=$cache->revision($zone);
+    $unrelatedRead=$cache->revision($otherZone);
+    $cache->store($zone,$rows);$setSnapshotTime(1);
+    check($cache->snapshot($zone)===$previous&&$cache->revision($zone)!==$oldRead,
+        'identical same-second refresh gets an independent snapshot revision');
+    $cache->publishScan($zone,[],$oldRead);
+    $cache->pause($zone,'test',$oldRead,1);
+    check($cache->snapshot($zone)===$previous&&$cache->revision($otherZone)===$unrelatedRead&&$audit()===$before,
+        'late success and failure cannot overwrite or pause a newer identical refresh');
+    foreach(['fresh','already stale'] as $state){
+        $read=$cache->revision($zone);
+        $cache->markStale($zone);
+        $cache->publishScan($zone,[],$read);
+        check(!$cache->snapshot($zone)['loaded']&&!$includes($preview()[0],$draft),
+            'invalidation blocks old scan results and cleanup when the snapshot was '.$state);
+    }
+    $cache->publishScan($zone,$rows,$cache->revision($zone));
+    check($cache->snapshot($zone)['loaded']&&$includes($preview()[0],$draft)&&$audit()===$before,
+        'a current full scan restores cleanup without rewriting audit history');
+
     $cf->dnsPage=function($query)use(&$calls,$page,$rows){
         $calls[]=$query['page'];return $page($rows,count($calls)===1?12:13);
     };

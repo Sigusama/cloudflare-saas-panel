@@ -179,7 +179,7 @@ final class DnsOperations
                     $stale=true;
                 }
                 if($stale){
-                    $this->db->run("INSERT INTO settings(name,value) VALUES(?,'1') ON DUPLICATE KEY UPDATE value='1'",['dns_stale_'.$op['zone_ref']]);
+                    (new ZoneDns($this->db))->markStale((int)$op['zone_ref']);
                     (new Audit($this->db))->write('worker','dns.refresh_pending','DNS 快照需要重新同步，主域名 #'.$op['zone_ref'],$archived?(int)$archived:null);
                 }
             }

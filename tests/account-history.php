@@ -81,13 +81,19 @@ use Panel\Services\{AccountCleanup,ZoneDns};
             $db->all("SELECT * FROM dns_operations WHERE zone_ref IN (SELECT id FROM zones WHERE account_id IN ($ids)) ORDER BY id"),
             $db->all("SELECT * FROM profiles ORDER BY id"),
             $db->all("SELECT * FROM domains ORDER BY id"),
-            $db->all("SELECT * FROM settings ORDER BY name"),
+            'settings'=>array_column($db->all("SELECT name,value FROM settings ORDER BY name"),'value','name'),
             $db->all("SELECT * FROM discovery_items WHERE account_id=? ORDER BY item_key",[$original]),
             $db->one("SELECT * FROM idempotency_requests WHERE owner='history-test' AND request_key='other'")
         ];
     };
     $before=$digest();
     $kept=$safe();
+    // Both removed accounts own a snapshot. Only these two revision keys may disappear.
+    foreach([$oldZone,$historicZone] as $deletedZone){
+        $key=ZoneDns::revisionKey($deletedZone);
+        check(isset($kept['settings'][$key]),'historical snapshot starts with its own revision');
+        unset($kept['settings'][$key]);
+    }
     $plan=$preview();
     check($before===$digest(),'historical preview changes no database rows, including audit and request caches');
     check(array_column($plan['items'],'id')===[$legacy,$history]&&$plan['totals']===['accounts'=>2,'placeholders'=>1,'zones'=>2,'dns_snapshots'=>2,'dns_records'=>2,'dns_operations'=>1,'inventory_zones'=>2,'inventory_items'=>1,'cached_responses'=>2],'exact plan counts include one shared response only once');

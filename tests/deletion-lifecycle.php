@@ -136,6 +136,9 @@ use Panel\Auth\Auth;
     rejects(fn()=>$confirm($stale),409,'reactivation aborts zone cleanup');
     $db->run("UPDATE zones SET status='unavailable' WHERE id=?",[$unusedZone]);
     $confirm($preview('zones'));
+    check(!$db->value('SELECT value FROM settings WHERE name=?',[ZoneDns::revisionKey($unusedZone)])
+        &&$db->value('SELECT value FROM settings WHERE name=?',[ZoneDns::revisionKey($z)]),
+        'zone cleanup removes only the archived snapshot revision');
     check(!$cache->snapshot($unusedZone)['loaded']&&$cache->snapshot($z)['loaded']&&!in_array($unusedZone,array_column($recordService->zones()['items'],'id')),'hide only eligible unavailable zone and clear stale cache');
     $db->run("UPDATE zones SET status='active' WHERE id=?",[$z]);
     $retiredId=(int)$service->detail($d)['origin_id'];

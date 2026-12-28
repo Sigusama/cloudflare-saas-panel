@@ -248,7 +248,7 @@ final class LocalCleanup
                     break;
                 case 'zones':
                     $this->db->run('DELETE FROM zone_dns_snapshots WHERE zone_ref=?',[$id]);
-                    $this->db->run('DELETE FROM settings WHERE name=?',['dns_stale_'.$id]);
+                    (new ZoneDns($this->db))->clearMarkers((int)$id);
                     $this->db->run("UPDATE zones SET status='archived' WHERE id=? AND status='unavailable'",[$id]);
                     break;
                 case 'runs':

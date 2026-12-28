@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 use Panel\Core\{Config, Crypto, Database};
-use Panel\Services\{DomainConfig, Installer, Settings, ZoneDns};
+use Panel\Services\{AccountCleanup, DomainConfig, Installer, Settings, ZoneDns};
 
 if (PHP_SAPI !== 'cli') { exit(1); }
 require dirname(__DIR__).'/app/bootstrap.php';
@@ -38,6 +38,14 @@ if ($mode==='inventory') {
     exit;
 }
 
+// Drive only this fixture connection's clock. Entries, deletion and the next
+// snapshot must fall in distinct UTC seconds even on a fast CI runner.
+if ($mode==='multiple') {
+    $now=time()-2;
+    $db->pdo->sqliteCreateFunction('current_timestamp',static function()use(&$now):string{
+        return gmdate('Y-m-d H:i:s',$now);
+    },0);
+}
 $cache=new ZoneDns($db);
 $crypto=new Crypto($config['key']);
 $accounts=[1=>'Account 1',2=>'Account 2'];
@@ -87,15 +95,28 @@ if($mode==='multiple'){
     // Capture the active configuration before syncing DNS. Lazy capture on the first
     // page load could otherwise bump updated_at past synced_at on slower runners.
     (new DomainConfig($db))->applied($db->one('SELECT * FROM domains WHERE id=2'));
-    $cache->store(1,[...$cache->snapshot(1)['records'],['id'=>'linked','name'=>'linked.first.test','type'=>'CNAME',
-        'content'=>'edge.example.test','proxied'=>false,'ttl'=>120]]);
     $db->run("INSERT INTO entries(name,kind,targets) VALUES('Other draft','cname',?)",[json_encode(['linked.first.test'])]);
     $db->run("INSERT INTO entries(name,kind,targets) VALUES('Draft <b>edge</b>','cname',?)",[json_encode(['www.first.test'])]);
     $db->run("INSERT INTO entries(name,kind,targets) VALUES('Removed <i>draft</i>','cname',?)",[json_encode(['removed.first.test'])]);
     $db->run("INSERT INTO entries(name,kind,targets) VALUES('Replacement draft','cname',?)",[json_encode(['removed.first.test'])]);
+    $now++;
     $db->run("INSERT INTO dns_operations(zone_ref,record_id,hostname,action,actor,before_json,options_json,status,write_planned)
         VALUES(1,'gone','removed.first.test','delete','test',?,?,'completed',1)",[
         json_encode([['id'=>'gone','name'=>'removed.first.test','type'=>'A','content'=>'192.0.2.37']]),json_encode(['entry_versions'=>[4=>1]])]);
+    $receipt=$db->value("SELECT created_at FROM dns_operations WHERE record_id='gone'");
+    $previous=$cache->snapshot(1)['synced_at'];
+    $session=[];
+    $preview=(new AccountCleanup($db))->previewHistory('user:1',$session,['scope'=>'resources']);
+    if($previous>=$receipt||$preview['preview_token']!==null){
+        throw new RuntimeException('An older snapshot must not authorize cleanup of a later deletion');
+    }
+    // Publish the complete snapshot only after the simulated deletion receipt.
+    $now++;
+    $cache->store(1,[...$cache->snapshot(1)['records'],['id'=>'linked','name'=>'linked.first.test','type'=>'CNAME',
+        'content'=>'edge.example.test','proxied'=>false,'ttl'=>120]]);
+    if($cache->snapshot(1)['synced_at']<=$receipt){
+        throw new RuntimeException('The browser must exercise a snapshot from a later second than the deletion');
+    }
     $db->run("INSERT INTO settings(name,value) VALUES('demo_inventory_json',?)",[json_encode([
         '1'=>['dns'=>$cache->snapshot(1)['records']]])]);
 }

@@ -96,7 +96,7 @@ use Panel\Jobs\Worker;
     $db->run("UPDATE dns_operations SET updated_at='2020-01-01 00:00:00' WHERE id=?",[$legacyOp]);
     check(!$contains($preview('history'),'operations',$legacyOp),'history cleanup preserves unresolved deletion receipts');
     // Force the operation and its audit into consecutive seconds in a disposable transaction.
-    $db->transaction(function()use($db,$legacy,$legacyOp){
+    $db->transaction(function()use($db,$legacy,$legacyOp,$zone){
         $db->pdo->exec('SAVEPOINT test_audit_boundary');
         try{
             $domain=$db->one('SELECT * FROM domains WHERE id=?',[$legacy]);
@@ -109,6 +109,11 @@ use Panel\Jobs\Worker;
             check(!$withdrawal->proof($domain),'a different task number cannot validate this receipt');
             $db->run("INSERT INTO audit_logs(actor,event,message,created_at) VALUES('test','dns.submitted',?,?)",['任务 #'.$legacyOp.'；',$later]);
             check((bool)$withdrawal->proof($domain),'same-second forget and delete permit a next-second submission audit');
+            $earlier=gmdate('Y-m-d H:i:s',strtotime($time.' UTC')-1);
+            $db->run('UPDATE zone_dns_snapshots SET synced_at=? WHERE zone_ref=?',[$earlier,$zone]);
+            check(!$withdrawal->proof($domain),'a pre-delete snapshot cannot release the original source');
+            $db->run('UPDATE zone_dns_snapshots SET synced_at=? WHERE zone_ref=?',[$later,$zone]);
+            check((bool)$withdrawal->proof($domain),'a post-delete snapshot confirms the same source receipt');
         }finally{
             $db->pdo->exec('ROLLBACK TO SAVEPOINT test_audit_boundary');
             $db->pdo->exec('RELEASE SAVEPOINT test_audit_boundary');

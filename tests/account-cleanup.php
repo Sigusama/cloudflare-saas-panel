@@ -95,6 +95,9 @@ use Panel\Services\{Cloud,Configuration,SaasInventory,Settings,ZoneDns};
     check($result['zones']===41&&$result['dns_snapshots']===41&&$result['dns_records']===374&&$result['dns_operations']===1,'account deletion clears all 41 zones and 374 cached DNS records, including unavailable zones');
     check(!$db->one('SELECT * FROM accounts WHERE id=?',[$remove])&&!$db->one('SELECT * FROM zones WHERE account_id=?',[$remove])&&!$cache->snapshot($business)['loaded']&&!$db->value('SELECT id FROM dns_operations WHERE id=?',[$op]),'no unused account, zone, snapshot or finished DNS task survives');
     check(!$db->value('SELECT run_id FROM discovery_zones WHERE account_id=?',[$remove])&&!$db->value('SELECT run_id FROM discovery_items WHERE account_id=?',[$remove])&&!$db->value('SELECT id FROM discovery_runs WHERE id=?',[$only]),'only empty discovery batches are removed');
+    check(!$db->value('SELECT value FROM settings WHERE name=?',[ZoneDns::revisionKey($business)])
+        &&$db->value('SELECT value FROM settings WHERE name=?',[ZoneDns::revisionKey($first)]),
+        'account cleanup discards only its own snapshot revisions');
     $kept=$inventory->status($mixed);
     check($result['relinked']===1&&$kept['run']['total']===1&&$kept['run']['cursor']['sync_errors']===['Keep：ignored']&&!str_contains($firstItem(),'Temporary')&&json_decode($firstItem(),true)['routes']===[],'mixed scan keeps surviving host but no stale cross-account route');
     $resumed=$inventory->status($paused);

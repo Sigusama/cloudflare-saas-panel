@@ -11,6 +11,26 @@ final class ZoneDns
     public function __construct(private Database $db) {}
     public static function holdKey(int $zone):string{return 'dns_cleanup_hold_'.$zone;}
 
+    public static function revisionKey(int $zone):string{return 'dns_snapshot_revision_'.$zone;}
+
+    private function rotate(string $key):void
+    {
+        $this->db->run('INSERT INTO settings(name,value) VALUES(?,?) ON DUPLICATE KEY UPDATE value=VALUES(value)',
+            [$key,bin2hex(random_bytes(16))]);
+    }
+
+    public function markStale(int $zone):void
+    {
+        // Even another failed read of an already-stale zone invalidates older scans.
+        $this->rotate('dns_stale_'.$zone);
+    }
+
+    public function clearMarkers(int $zone):void
+    {
+        $this->db->run('DELETE FROM settings WHERE name IN (?,?,?)',
+            ['dns_stale_'.$zone,self::holdKey($zone),self::revisionKey($zone)]);
+    }
+
     public function paused(int $zone):bool
     {
         return (bool)$this->db->value('SELECT value FROM settings WHERE name=?',[self::holdKey($zone)]);
@@ -25,8 +45,18 @@ final class ZoneDns
     public function revision(int $zone):string
     {
         $row=$this->db->one('SELECT records_json,synced_at FROM zone_dns_snapshots WHERE zone_ref=?',[$zone]);
-        $hold=$this->db->value('SELECT value FROM settings WHERE name=?',[self::holdKey($zone)]);
-        return hash('sha256',serialize([$row,$hold]));
+        $hold=self::holdKey($zone);
+        $revision=self::revisionKey($zone);
+        $stale='dns_stale_'.$zone;
+        $markers=array_column($this->db->all('SELECT name,value FROM settings WHERE name IN (?,?,?)',
+            [$hold,$revision,$stale]),'value','name');
+        // Preserve a pre-upgrade cursor until a new snapshot or invalidation is recorded.
+        $parts=[$row,$markers[$hold]??false];
+        if(isset($markers[$revision])||isset($markers[$stale])){
+            $parts[]=$markers[$revision]??null;
+            $parts[]=$markers[$stale]??null;
+        }
+        return hash('sha256',serialize($parts));
     }
 
     /** Commit the hold before any backoff. Never publish a failed read or let
@@ -36,8 +66,7 @@ final class ZoneDns
         $this->db->transaction(function()use($zone,$actor,$revision,$delay,$seen,$mismatch){
             $status=$this->db->value('SELECT status FROM zones WHERE id=? FOR UPDATE',[$zone]);
             if($status!=='active'||($revision!==null&&!hash_equals($revision,$this->revision($zone)))){return;}
-            $this->db->run('INSERT INTO settings(name,value) VALUES(?,?) ON DUPLICATE KEY UPDATE value=VALUES(value)',
-                [self::holdKey($zone),bin2hex(random_bytes(16))]);
+            $this->rotate(self::holdKey($zone));
             // Even a partial response can contradict a deletion. It must never
             // prove absence or authorize cleanup if the name disappears again.
             if($seen){
@@ -83,6 +112,8 @@ final class ZoneDns
         if(count($records)>50000||strlen($json)>8000000){throw new AppException('DNS 列表超过 50000 条或 8 MB，保留上次完整结果');}
         $this->db->transaction(function()use($zone,$json,$records){
             $this->db->run('INSERT INTO zone_dns_snapshots(zone_ref,records_json) VALUES(?,?) ON DUPLICATE KEY UPDATE records_json=VALUES(records_json),synced_at=UTC_TIMESTAMP()',[$zone,$json]);
+            // Identical records written in the same second still represent a newer read.
+            $this->rotate(self::revisionKey($zone));
             EntryHealth::observed($this->db,$zone,$records);
         });
     }
@@ -148,7 +179,7 @@ final class ZoneDns
                     }
                 }catch(\Throwable $error){
                     if($cached['loaded']){
-                        $this->db->run("INSERT INTO settings(name,value) VALUES(?,'1') ON DUPLICATE KEY UPDATE value='1'",['dns_stale_'.$zone]);
+                        $this->markStale($zone);
                     }
                     (new Audit($this->db))->write('worker','dns.refresh_pending','DNS 快照需要重新同步，主域名 #'.$zone,$id,(int)$job['id']);
                 }finally{
