@@ -29,7 +29,11 @@ node tests/browser-init.js
 
 清理预览的 `multiple` 场景仅在临时 SQLite 连接上控制时间。旧快照、删除凭据和新快照分别在相邻三秒产生。回归先验证旧快照不能授权清理，再直接检查预览接口的候选 ID、令牌和确认按钮。不要用延长等待或放宽删除凭据校验来处理此类失败。
 
+`tests/dns-concurrency.php` 随 `tests/run.php` 执行。用两个模拟账号分别承载入口和目标，通过不同数据库连接执行 DNS 读取与 Worker 删除。测试在返回旧响应和写入快照两个位置安排并发，核对已占用的入口不会进入清理候选，并检查清理暂停、删除凭据、审计和旧预览确认。SQLite 还需验证提交期间的写锁。请分别使用 MySQL 与 SQLite 的独立空库运行。
+
 ### 数据库与 HTTP
+
+在同一个 MySQL 实例上，请依次运行 PHP 集成测试和 HTTP 测试。即使库名不同，两个进程也会竞争实例级命名锁 `cf_panel_worker`，并行运行时管理接口可能返回 `409 operation_busy`。需要并行时可使用独立的 MySQL 实例。
 
 历史清理回归使用 `tests/account-history.php` 模拟旧版软删除、同名账号、混合读取批次、CNAME 间接依赖、历史外键和故障回滚。`tests/http-zone-accounts.php` 检查会话、CSRF、过期预览和重复确认。Chrome 回归覆盖中英文、窄屏、取消、确认及清理后再次预览。测试只能使用一次性站点和模拟数据。
 

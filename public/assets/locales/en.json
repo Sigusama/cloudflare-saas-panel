@@ -850,6 +850,7 @@
   "Cloudflare DNS 列表不完整或包含重复标识，保留上次读取结果": "Cloudflare DNS list is incomplete or contains duplicate IDs. Previous results retained.",
   "DNS 列表超过 50000 条或 8 MB，保留上次完整结果": "DNS list exceeds 50000 records or 8 MB. Last complete results retained.",
   "该主域名正在同步，请稍后刷新": "This zone is synchronizing. Refresh shortly.",
+  "读取期间 DNS 快照已变化，请重新同步全部 DNS": "The DNS snapshot changed during this read. Sync all DNS again.",
   "Cloudflare DNS 列表响应不正确": "Invalid Cloudflare DNS list response",
   "DNS 列表超过读取上限，保留上次完整结果": "DNS list exceeds read limits. Last complete results retained.",
   "Cloudflare DNS 分页结果不完整，保留上次完整列表": "Cloudflare DNS pagination is incomplete. Last complete list retained.",
