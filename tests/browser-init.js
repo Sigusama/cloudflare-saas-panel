@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 'use strict';
 
-// Start the real PHP router with a fresh SQLite fixture. No production URL,
+// Start the real PHP router with a fresh isolated fixture. No production URL,
 // existing storage, Cloudflare credentials or Worker are used.
 const assert = require('node:assert/strict');
 const {spawn, execFileSync} = require('node:child_process');
@@ -18,7 +18,7 @@ const root = path.resolve(__dirname, '..');
 const version = fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim();
 const php = process.env.TEST_PHP || 'php';
 const launchOptions={headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{channel:'chrome'})};
-const flags = execFileSync(php, ['-m'], {encoding:'utf8', windowsHide:true}).includes('pdo_sqlite')
+const flags = process.env.TEST_BROWSER_MYSQL_PREFIX || execFileSync(php, ['-m'], {encoding:'utf8', windowsHide:true}).includes('pdo_sqlite')
     ? [] : ['-d', 'extension=pdo_sqlite'];
 
 async function freePort() {
@@ -687,6 +687,7 @@ async function fixture(browser,mode) {
             await checkPanel(browser,mode,'zh-CN',390,url,password);
             await checkPanel(browser,mode,'en',1280,url,password);
             await checkPanel(browser,mode,'en',390,url,password);
+            await require('./browser-cleanup.js')({browser,url,password,php,flags,options});
         }
     } finally {
         await stopServer();

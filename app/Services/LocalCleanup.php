@@ -35,8 +35,8 @@ final class LocalCleanup
         // Lock the hold range during confirmation, including when the original
         // preview preceded a failed refresh. Other zones remain independently eligible.
         $this->paused=[];
-        foreach($this->db->all("SELECT name FROM settings WHERE name LIKE 'dns_cleanup_hold_%' ORDER BY name".$this->lock) as $row){
-            if(!preg_match('/^dns_cleanup_hold_([0-9]+)$/D',$row['name'],$m)){continue;}
+        foreach($this->db->all("SELECT name FROM settings WHERE name LIKE 'dns_cleanup_hold_%' OR name LIKE 'dns_guard_%' ORDER BY name".$this->lock) as $row){
+            if(!preg_match('/^dns_(?:cleanup_hold|guard)_([0-9]+)(?:_[a-z0-9]+)?$/D',$row['name'],$m)||isset($this->paused[(int)$m[1]])){continue;}
             $zone=$this->db->one('SELECT id,name,account_id,cf_id FROM zones WHERE id=?',[(int)$m[1]]);
             if(!$zone){continue;}
             $this->paused[(int)$zone['id']]=$zone;

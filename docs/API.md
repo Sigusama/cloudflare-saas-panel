@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.44`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.45`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -59,7 +59,7 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 
 汇总包括 `accounts`、`placeholders`、`zones`、`dns_snapshots`、`dns_records`、`dns_operations`、`inventory_zones`、`inventory_items` 和 `cached_responses`。多个账号共享的批次响应只统计一次。预览不返回凭据、DNS 内容或旧请求体。
 
-新预览会使上一次预览失效。缺少明确确认或提交额外参数返回 422。令牌无效或重复使用返回 409 `cleanup_preview_expired`，目标变化返回 409 `cleanup_preview_changed`，后台或扫描锁冲突返回 409 `operation_busy`。请重新预览，勿自动确认。
+新预览会使上一次预览失效。缺少明确确认或提交额外参数返回 422。令牌无效或重复使用返回 409 `cleanup_preview_expired`，目标变化返回 409 `cleanup_preview_changed`，后台或扫描锁冲突返回 409 `operation_busy`。确认期间数据库锁等待超时返回 503 `cleanup_busy`，事务回滚，预览令牌已消耗。请重新预览，勿自动确认。
 
 预览时可用 `scope` 选择一个范围，省略时为 `accounts`。确认时只传上面的令牌和确认值。每次成功处理其他范围会追加一条 `local.history_cleaned` 审计事件。
 

@@ -60,7 +60,7 @@ final class DirectWithdrawal
         $zone=$this->db->one("SELECT z.id,s.records_json,s.synced_at FROM zones z JOIN accounts a ON a.id=z.account_id
             JOIN zone_dns_snapshots s ON s.zone_ref=z.id WHERE z.account_id=? AND z.cf_id=?
             AND z.status='active' AND a.active=1 AND a.deleted_at IS NULL".$suffix,[$domain['dns_account_id'],$domain['dns_zone_id']]);
-        if(!$zone||$this->db->value('SELECT value FROM settings WHERE name=?',['dns_stale_'.$zone['id']])){return null;}
+        if(!$zone||(new ZoneDns($this->db))->paused((int)$zone['id'])||$this->db->value('SELECT value FROM settings WHERE name=?',['dns_stale_'.$zone['id']])){return null;}
         $name=$domain['hostname'];
         foreach(json_decode($zone['records_json'],true,512,JSON_THROW_ON_ERROR) as $record){
             if($record['name']===$name&&in_array($record['type'],['A','AAAA','CNAME','NS'],true)){return null;}

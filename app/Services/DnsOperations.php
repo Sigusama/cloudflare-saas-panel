@@ -119,7 +119,7 @@ final class DnsOperations
             }
             $this->complete($op,$result,$zone);return true;
         }catch(\Throwable $e){
-            if($this->db->isBusy($e)){throw $e;}
+            if($this->db->lockConflict($e)){throw $e;}
             $attempt=(int)$op['attempts']+1;$retry=$e instanceof AppException&&$e->status>=500&&$attempt<=JobPolicy::MAX_RETRIES;
             $message=$e instanceof AppException?Audit::redact($e->getMessage()):'DNS 执行异常，请查看服务器日志';
             if(!$e instanceof AppException){error_log('DNS operation '.$op['id'].' '.get_class($e).' '.Audit::redact($e->getMessage()));}
@@ -165,7 +165,8 @@ final class DnsOperations
                 }catch(\Throwable){$fresh=null;}
             }
         }
-        $this->db->transaction(function()use($op,$record,$archived,$refresh,$fresh):void{
+        $this->db->writeWithRetry(function()use($op,$record,$archived,$refresh,$fresh,$selected):void{
+            if($selected){(new DnsGuard($this->db))->protect('op'.$op['id'],(int)$op['zone_ref'],$selected);}
             $this->db->run("UPDATE dns_operations SET status='completed',last_error=NULL WHERE id=?",[$op['id']]);
             $cache=$this->db->one('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=? FOR UPDATE',[$op['zone_ref']]);
             if($cache){
@@ -185,8 +186,8 @@ final class DnsOperations
             }
             (new Audit($this->db))->write('worker','dns.completed','原 DNS '.$op['action'].' 已读回确认：'.$op['hostname'].'，任务 #'.$op['id']);
         });
-        if($op['action']==='delete'&&$record===null){
-            EntryHealth::finish($this->db,$this->cloud,$zone,$op['hostname'],$selected,'DNS #'.$op['id'],$fresh);
+        if($selected&&$op['action']==='delete'&&$record===null){
+            EntryHealth::finish($this->db,$this->cloud,$zone,$op['hostname'],$selected,'DNS #'.$op['id'],$fresh,'op'.$op['id']);
         }
         // A housekeeping failure must never retry a confirmed provider deletion.
         if($fresh!==null&&($archived||$entry)){

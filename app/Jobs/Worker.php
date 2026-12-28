@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Panel\Jobs;
 
 use Panel\Core\{Database, Validator, AppException};
-use Panel\Services\{Cloud, Audit, DnsChanges, DomainService, Diagnostics,DomainConfig,DomainChange,ManagedOrigin,DnsMode,SaasProvision,OriginCheck,ObservedDns,JobPolicy};
+use Panel\Services\{Cloud, Audit, DnsGuard, DnsChanges, DomainService, Diagnostics,DomainConfig,DomainChange,ManagedOrigin,DnsMode,SaasProvision,OriginCheck,ObservedDns,JobPolicy};
 
 final class Worker
 {
@@ -23,6 +23,7 @@ final class Worker
             $this->heartbeat();
             if ($this->db->value("SELECT value FROM settings WHERE name='preview_mode'")==='1') { return false; }
             $this->db->run('DELETE FROM api_rate_limits WHERE expires_at<UTC_TIMESTAMP()');
+            if((new DnsGuard($this->db))->recoverWorker()){return true;}
             if((new \Panel\Services\DnsOperations($this->db,$this->cloud))->once()){return true;}
             $this->scheduleRenewal();
             $job=$this->db->one("SELECT * FROM jobs WHERE status IN ('queued','waiting') AND run_at<=UTC_TIMESTAMP() ORDER BY run_at,id LIMIT 1");
@@ -38,16 +39,16 @@ final class Worker
                     $remaining=(new \Panel\Services\ZoneDns($this->db))->afterJob($domain,$job,$this->cloud);
                     if($job['kind']==='remove'&&$job['stage']==='remove'){
                         $selected=JobPolicy::context($job)['entry_cleanup']??[];
-                        if($selected){
+                        if($selected||!empty(JobPolicy::context($job)['entry_versions'])){
                             $zone=['account_id'=>$domain['dns_account_id'],'cf_id'=>$domain['dns_zone_id']];
-                            \Panel\Services\EntryHealth::finish($this->db,$this->cloud,$zone,$domain['hostname'],$selected,'任务 #'.$job['id'],$remaining);
+                            \Panel\Services\EntryHealth::finish($this->db,$this->cloud,$zone,$domain['hostname'],$selected,'任务 #'.$job['id'],$remaining,'job'.$job['id']);
                         }
                     }
                 }catch(\Throwable $error){
                     error_log('Post-job DNS refresh failed for job #'.$job['id'].' '.get_class($error));
                 }
             } catch (\Throwable $exception) {
-                if ($this->db->isBusy($exception)) { throw $exception; }
+                if ($this->db->lockConflict($exception)) { throw $exception; }
                 $recoverable=$exception instanceof AppException && $exception->status>=500;
                 $attempts=(int)$job['attempts']+1;
                 $inWindow=in_array($job['stage'],JobPolicy::VERIFY,true);
@@ -165,10 +166,16 @@ final class Worker
                 if ($removeRemote&&$domain['hostname_created']&&$remote) { $client->request('DELETE','/zones/'.$profile['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id']); }
                 $deletedRemote=$removeRemote&&(bool)$domain['hostname_created'];
                 if ($deletedRemote||!$remote) { (new ManagedOrigin($this->db))->cleanup($domain,$job,$this->cloud); }
-                (new DomainService($this->db))->finishWithdrawal($domain,true,$deletedRemote);
-                $this->db->run("UPDATE jobs SET status='completed',last_error=NULL WHERE id=?",[$job['id']]);
-                $message=$deleteRecords?'已删除当前接入解析，保留无关 DNS 与历史记录':'已恢复原 DNS';
-                $this->audit->write('worker','domain.removed',$message.($deletedRemote?'；已清理面板创建的主机名':'；云端主机名保留（复用的主机名不自动删除）'),(int)$domain['id'],(int)$job['id']);
+                $this->db->writeWithRetry(function()use($domain,$job,$deletedRemote,$deleteRecords,$context){
+                    if(!empty($context['entry_versions'])){
+                        $zone=(int)$this->db->value('SELECT id FROM zones WHERE account_id=? AND cf_id=?',[$domain['dns_account_id'],$domain['dns_zone_id']]);
+                        (new DnsGuard($this->db))->protect('job'.$job['id'],$zone,$context['entry_cleanup']??[]);
+                    }
+                    (new DomainService($this->db))->finishWithdrawal($domain,true,$deletedRemote);
+                    $this->db->run("UPDATE jobs SET status='completed',last_error=NULL WHERE id=?",[$job['id']]);
+                    $message=$deleteRecords?'已删除当前接入解析，保留无关 DNS 与历史记录':'已恢复原 DNS';
+                    $this->audit->write('worker','domain.removed',$message.($deletedRemote?'；已清理面板创建的主机名':'；云端主机名保留（复用的主机名不自动删除）'),(int)$domain['id'],(int)$job['id']);
+                });
                 break;
             case 'precheck':
                 $bootstrap=SaasProvision::bootstrap($domain,$profile);

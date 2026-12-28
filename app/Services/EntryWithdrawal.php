@@ -22,7 +22,7 @@ final class EntryWithdrawal
             FROM zones z JOIN accounts a ON a.id=z.account_id JOIN zone_dns_snapshots s ON s.zone_ref=z.id
             WHERE z.id=? AND z.account_id=? AND z.cf_id=? AND z.status='active'
             AND a.active=1 AND a.deleted_at IS NULL".$suffix,[$entry['zone_ref'],$route['account_id'],$route['zone_id']]);
-        if(!$zone||$this->db->value('SELECT value FROM settings WHERE name=?',['dns_stale_'.$zone['id']])){return null;}
+        if(!$zone||(new ZoneDns($this->db))->paused((int)$zone['id'])||$this->db->value('SELECT value FROM settings WHERE name=?',['dns_stale_'.$zone['id']])){return null;}
         // An alias used as another entry's target or a custom origin still has a dependency.
         if($this->db->value("SELECT 1 FROM entries WHERE kind='cname' AND deleted_at IS NULL
                 AND JSON_UNQUOTE(JSON_EXTRACT(targets,'$[0]'))=? LIMIT 1",[$name])

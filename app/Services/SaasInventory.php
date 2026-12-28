@@ -78,72 +78,123 @@ final class SaasInventory
             $zone=$this->db->one('SELECT * FROM discovery_zones WHERE run_id=? AND position=?',[$id,$cursor['zone']]);
             if(!$zone){
                 $links=new InventoryLinks($this->db,$id);$items=$links->subjects();$slice=array_slice($items,$cursor['link'],100);
-                $this->db->transaction(function()use($slice,$links,$id):void{foreach($slice as $subject){$item=$links->analyse($subject);$this->db->run('INSERT INTO discovery_items(run_id,item_key,hostname,account_id,zone_ref,payload_json) VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE payload_json=VALUES(payload_json)',[$id,$item['key'],$item['hostname'],$item['account_id'],$item['zone_ref'],Validator::json($item)]);}});
-                $cursor['link']+=count($slice);$state=$cursor['link']>=count($items)?'completed':'linking';
-                $this->db->run('UPDATE discovery_runs SET state=?,cursor_json=?,steps=steps+1 WHERE id=?',[$state,Validator::json($cursor),$id]);
-                if($state==='completed'){(new Audit($this->db))->write($actor,'inventory.completed','已有 SaaS 关联读取完成，批次 #'.$id.'，'.count($items).' 条主机名；错误见各 Zone 状态');}
+                $this->db->writeWithRetry(function()use($slice,$links,$id,$cursor,$items,$actor){
+                    foreach($slice as $subject){
+                        $item=$links->analyse($subject);
+                        $this->db->run('INSERT INTO discovery_items(run_id,item_key,hostname,account_id,zone_ref,payload_json) VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE payload_json=VALUES(payload_json)',
+                            [$id,$item['key'],$item['hostname'],$item['account_id'],$item['zone_ref'],Validator::json($item)]);
+                    }
+                    $cursor['link']+=count($slice);
+                    $state=$cursor['link']>=count($items)?'completed':'linking';
+                    $this->db->run('UPDATE discovery_runs SET state=?,cursor_json=?,steps=steps+1 WHERE id=?',[$state,Validator::json($cursor),$id]);
+                    if($state==='completed'){
+                        (new Audit($this->db))->write($actor,'inventory.completed','已有 SaaS 关联读取完成，批次 #'.$id.'，'.count($items).' 条主机名；错误见各 Zone 状态');
+                    }
+                });
                 return $this->status($id);
             }
             $phase=$cursor['phase'];$page=(int)$cursor['page'];$field=$phase==='hosts'?'hostnames':$phase;
-            $response=null;
+            $guard=new DnsGuard($this->db);
+            $ref=(int)$zone['zone_ref'];
+            $interrupted=$phase==='dns'&&!empty($cursor['dns_inflight']);
+            if($phase==='dns'){
+                $cursor=$this->db->transaction(function()use($guard,$ref,$id,$cursor,$page,$interrupted){
+                    $revision=$guard->beginRead($ref,'scan'.$id);
+                    if($page===1||$interrupted){
+                        $cursor['dns_revision']=$revision;
+                        $cursor['dns_meta']=[];
+                    }
+                    // If all local attempts fail, charge this request to the
+                    // existing retry budget when the same step resumes.
+                    $cursor['dns_inflight']=true;
+                    $this->db->run('UPDATE discovery_runs SET cursor_json=? WHERE id=?',[Validator::json($cursor),$id]);
+                    unset($cursor['dns_inflight']);
+                    return $cursor;
+                });
+            }
+            // Fetch exactly once outside the transaction. Retrying the local
+            // commit reuses the same response and the original step cursor.
+            $response=$failure=null;
             try{
-                if($phase==='dns'&&$page===1){
-                    $cursor['dns_revision']=(new ZoneDns($this->db))->revision((int)$zone['zone_ref']);
-                    $cursor['dns_meta']=[];
-                }
+                if($interrupted){throw new AppException('DNS 读取中断，已保留上次完整列表',503,'dns_read_interrupted');}
                 if($phase!=='dns'&&!$zone['read_saas']){$response=['result'=>[],'result_info'=>['total_pages'=>1]];}
                 else{$response=$this->readPage($zone,$phase,$page);}
-                if($phase==='fallback'){if(!is_array($response['result']??null)){throw new AppException('Cloudflare 默认回源响应格式不正确',503);}$this->db->run("UPDATE discovery_zones SET fallback_json=?,fallback_status='completed' WHERE run_id=? AND position=?",[Validator::json($response['result']),$id,$cursor['zone']]);$done=true;}
-                else{
-                    $existing=json_decode($zone[$field.'_json'],true);
-                    if($phase==='dns'){
-                        if(!isset($cursor['dns_meta'])){throw new AppException('请从第一页重新核对 DNS',503,DnsPages::INCONSISTENT);}
-                        [$merged,$done]=DnsPages::append($page===1?[]:$existing,$response,$page,$cursor['dns_meta']);
-                    }else{
-                        if(!is_array($response['result']??null)||!array_is_list($response['result'])||array_filter($response['result'],fn($row)=>!is_array($row))){throw new AppException('Cloudflare 返回的列表格式不正确',503);}
-                        $rows=array_map(self::hostname(...),$response['result']);
-                        $merged=array_merge($existing,$rows);
-                        $pages=$response['result_info']['total_pages']??null;$done=$pages!==null?$page>=max(1,(int)$pages):count($rows)<self::PAGE_SIZE;
-                        if(!$done&&$page>=1000){throw new AppException('分页超过上限，读取未完成');}
-                    }
-                    $total=(int)$this->db->value('SELECT COALESCE(SUM(JSON_LENGTH('.$field.'_json)),0) FROM discovery_zones WHERE run_id=?',[$id])-count($existing)+count($merged);
-                    if(count($merged)>50000||$total>($phase==='dns'?50000:10000)||strlen(Validator::json($merged))>8000000){throw new AppException('读取数据超过本批次上限（DNS 50000 / SaaS 10000 条或单 Zone 8 MB），结果不完整，请缩小授权范围后重新读取',422,'inventory_limit');}
-                    if($phase==='dns'&&$done){
-                        (new ZoneDns($this->db))->publishScan((int)$zone['zone_ref'],$merged,$cursor['dns_revision']??null);
-                    }
-                    $this->db->run('UPDATE discovery_zones SET '.$field.'_json=?,'.$field.'_status=? WHERE run_id=? AND position=?',[Validator::json($merged),$done?'completed':'reading',$id,$cursor['zone']]);
-                }
-                $errors=json_decode($zone['errors_json'],true);unset($errors[$phase]);$this->db->run('UPDATE discovery_zones SET errors_json=? WHERE run_id=? AND position=?',[Validator::json($errors),$id,$cursor['zone']]);$cursor['retries']=$cursor['dns_restarts']??0;self::clearRetry($cursor);
-                if(!$done){$cursor['page']++;}else{$cursor=$this->next($cursor);}
-            }catch(AppException $e){
-                if($phase==='fallback'&&$e->status===404){
-                    $errors=json_decode($zone['errors_json'],true);unset($errors['fallback']);$this->db->run("UPDATE discovery_zones SET fallback_status='not_configured',fallback_json='{}',errors_json=? WHERE run_id=? AND position=?",[Validator::json($errors),$id,$zone['position']]);$cursor=$this->next($cursor);
-                }else{
-                    $errors=json_decode($zone['errors_json'],true);$errors[$phase]=$e->getMessage();
-                    if($phase==='dns'){
-                        // A successful first page cannot reset the budget for later page failures.
-                        $attempt=$cursor['dns_restarts']??0;
-                        $retry=$e->status>=500&&isset(DnsPages::RETRY_DELAYS[$attempt]);
-                        $mismatch=$e->errorCode===DnsPages::INCONSISTENT;
-                        $delay=$retry?max($mismatch?DnsPages::RETRY_DELAYS[$attempt]:2,(int)$e->retryAfter):null;
-                        $seen=json_decode($zone['dns_json'],true);
-                        if(is_array($response['result']??null)){$seen=array_merge($seen,$response['result']);}
-                        (new ZoneDns($this->db))->pause((int)$zone['zone_ref'],$actor,$cursor['dns_revision']??null,$delay,$seen,$mismatch);
-                        $cursor['dns_restarts']=$cursor['retries']=$attempt+1;$cursor['page']=1;
-                        if($retry){$this->scheduleRetry($cursor,$delay);}
-                        $this->db->run("UPDATE discovery_zones SET dns_json='[]',dns_status=?,errors_json=? WHERE run_id=? AND position=?",
-                            [$retry?'retry':'failed',Validator::json($errors),$id,$zone['position']]);
-                    }else{
-                        $retry=$e->status>=500&&$cursor['retries']<2;$cursor['retries']++;
-                        if($retry){$this->scheduleRetry($cursor,max(2,(int)$e->retryAfter));}
-                        $this->db->run('UPDATE discovery_zones SET '.$field.'_status=?,errors_json=? WHERE run_id=? AND position=?',[$retry?'retry':'failed',Validator::json($errors),$id,$zone['position']]);
-                    }
-                    if(!$retry){$cursor=$this->next($cursor);}
-                }
-            }
-            $this->db->run('UPDATE discovery_runs SET cursor_json=?,steps=steps+1 WHERE id=?',[Validator::json($cursor),$id]);return $this->status($id);
+            }catch(AppException $e){$failure=$e;}
+            $this->db->writeWithRetry(function()use($id,$zone,$cursor,$phase,$page,$field,$response,$failure,$actor,$guard,$ref){
+                $this->savePage($id,$zone,$cursor,$phase,$page,$field,$response,$failure,$actor);
+                if($phase==='dns'){$guard->release($ref,'scan'.$id);}
+            });
+            return $this->status($id);
         }finally{$this->db->releaseLock($lock);}
     }
+
+    private function savePage(int $id,array $zone,array $cursor,string $phase,int $page,string $field,
+        ?array $response,?AppException $failure,string $actor):void
+    {
+        try{
+            if($failure){throw $failure;}
+            if($phase==='fallback'){if(!is_array($response['result']??null)){throw new AppException('Cloudflare 默认回源响应格式不正确',503);}$this->db->run("UPDATE discovery_zones SET fallback_json=?,fallback_status='completed' WHERE run_id=? AND position=?",[Validator::json($response['result']),$id,$cursor['zone']]);$done=true;}
+            else{
+                $existing=json_decode($zone[$field.'_json'],true);
+                if($phase==='dns'){
+                    if(!isset($cursor['dns_meta'])){throw new AppException('请从第一页重新核对 DNS',503,DnsPages::INCONSISTENT);}
+                    [$merged,$done]=DnsPages::append($page===1?[]:$existing,$response,$page,$cursor['dns_meta']);
+                }else{
+                    if(!is_array($response['result']??null)||!array_is_list($response['result'])||array_filter($response['result'],fn($row)=>!is_array($row))){throw new AppException('Cloudflare 返回的列表格式不正确',503);}
+                    $rows=array_map(self::hostname(...),$response['result']);
+                    $byId=[];
+                    foreach(array_merge($page===1?[]:$existing,$rows) as $host){
+                        $key=$host['id']!==''?'id:'.$host['id']:'name:'.$host['hostname'];
+                        $byId[$key]=$host;
+                    }
+                    $merged=array_values($byId);
+                    $pages=$response['result_info']['total_pages']??null;$done=$pages!==null?$page>=max(1,(int)$pages):count($rows)<self::PAGE_SIZE;
+                    if(!$done&&$page>=1000){throw new AppException('分页超过上限，读取未完成');}
+                }
+                $total=(int)$this->db->value('SELECT COALESCE(SUM(JSON_LENGTH('.$field.'_json)),0) FROM discovery_zones WHERE run_id=?',[$id])-count($existing)+count($merged);
+                if(count($merged)>50000||$total>($phase==='dns'?50000:10000)||strlen(Validator::json($merged))>8000000){throw new AppException('读取数据超过本批次上限（DNS 50000 / SaaS 10000 条或单 Zone 8 MB），结果不完整，请缩小授权范围后重新读取',422,'inventory_limit');}
+                if($phase==='dns'){
+                    $cache=new ZoneDns($this->db);
+                    $ref=(int)$zone['zone_ref'];
+                    if($done){$cache->publishScan($ref,$merged,$cursor['dns_revision']??null);}
+                    elseif(($cursor['dns_revision']??null)===$cache->revision($ref)){
+                        // A partial page can disprove a deletion, never prove one.
+                        EntryHealth::observed($this->db,$ref,array_slice($merged,$page===1?0:count($existing)));
+                    }
+                }
+                $this->db->run('UPDATE discovery_zones SET '.$field.'_json=?,'.$field.'_status=? WHERE run_id=? AND position=?',[Validator::json($merged),$done?'completed':'reading',$id,$cursor['zone']]);
+            }
+            $errors=json_decode($zone['errors_json'],true);unset($errors[$phase]);$this->db->run('UPDATE discovery_zones SET errors_json=? WHERE run_id=? AND position=?',[Validator::json($errors),$id,$cursor['zone']]);$cursor['retries']=$cursor['dns_restarts']??0;self::clearRetry($cursor);
+            if(!$done){$cursor['page']++;}else{$cursor=$this->next($cursor);}
+        }catch(AppException $e){
+            if($phase==='fallback'&&$e->status===404){
+                $errors=json_decode($zone['errors_json'],true);unset($errors['fallback']);$this->db->run("UPDATE discovery_zones SET fallback_status='not_configured',fallback_json='{}',errors_json=? WHERE run_id=? AND position=?",[Validator::json($errors),$id,$zone['position']]);$cursor=$this->next($cursor);
+            }else{
+                $errors=json_decode($zone['errors_json'],true);$errors[$phase]=$e->getMessage();
+                if($phase==='dns'){
+                    // A successful first page cannot reset the budget for later page failures.
+                    $attempt=$cursor['dns_restarts']??0;
+                    $retry=$e->status>=500&&isset(DnsPages::RETRY_DELAYS[$attempt]);
+                    $mismatch=$e->errorCode===DnsPages::INCONSISTENT;
+                    $delay=$retry?max($mismatch?DnsPages::RETRY_DELAYS[$attempt]:2,(int)$e->retryAfter):null;
+                    $seen=json_decode($zone['dns_json'],true);
+                    if(is_array($response['result']??null)){$seen=array_merge($seen,$response['result']);}
+                    (new ZoneDns($this->db))->pause((int)$zone['zone_ref'],$actor,$cursor['dns_revision']??null,$delay,$seen,$mismatch);
+                    $cursor['dns_restarts']=$cursor['retries']=$attempt+1;$cursor['page']=1;
+                    if($retry){$this->scheduleRetry($cursor,$delay);}
+                    $this->db->run("UPDATE discovery_zones SET dns_json='[]',dns_status=?,errors_json=? WHERE run_id=? AND position=?",
+                        [$retry?'retry':'failed',Validator::json($errors),$id,$zone['position']]);
+                }else{
+                    $retry=$e->status>=500&&$cursor['retries']<2;$cursor['retries']++;
+                    if($retry){$this->scheduleRetry($cursor,max(2,(int)$e->retryAfter));}
+                    $this->db->run('UPDATE discovery_zones SET '.$field.'_status=?,errors_json=? WHERE run_id=? AND position=?',[$retry?'retry':'failed',Validator::json($errors),$id,$zone['position']]);
+                }
+                if(!$retry){$cursor=$this->next($cursor);}
+            }
+        }
+        $this->db->run('UPDATE discovery_runs SET cursor_json=?,steps=steps+1 WHERE id=?',[Validator::json($cursor),$id]);
+    }
+
     private function next(array $cursor):array
     {
         unset($cursor['dns_revision'],$cursor['dns_meta'],$cursor['dns_restarts']);

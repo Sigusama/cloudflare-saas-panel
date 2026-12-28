@@ -187,22 +187,32 @@ final class EntryHealth
             $name=self::target($entry);
             if(isset($present[$name])){$targets[$name]=true;}
         }
+        self::revoke($db,$zone,array_chunk(array_keys($targets),200));
+    }
+
+    public static function invalidateUnverified(Database $db,int $zone):void
+    {
+        self::revoke($db,$zone,[[]]);
+    }
+
+    private static function revoke(Database $db,int $zone,array $batches):void
+    {
         $count=0;
-        foreach(array_chunk(array_keys($targets),200) as $names){
+        foreach($batches as $names){
             $params=[$zone,...$names];$slots=implode(',',array_fill(0,count($names),'?'));
             $count+=$db->run("UPDATE dns_operations SET options_json=JSON_SET(options_json,'$.entry_receipt_revoked',1)
-                WHERE zone_ref=? AND hostname IN ($slots) AND action='delete' AND status='completed'
+                WHERE zone_ref=? ".($names?"AND hostname IN ($slots)":"")." AND action='delete' AND status='completed'
                 AND domain_id IS NULL AND write_planned=1 AND after_json IS NULL
                 AND JSON_EXTRACT(options_json,'$.entry_versions') IS NOT NULL
                 AND JSON_EXTRACT(options_json,'$.entry_receipt_revoked') IS NULL",$params)->rowCount();
             $count+=$db->run("UPDATE jobs SET context_json=JSON_SET(context_json,'$.entry_receipt_revoked',1)
                 WHERE kind='remove' AND status='completed' AND domain_id IN (
                     SELECT d.id FROM domains d JOIN zones z ON z.account_id=d.dns_account_id AND z.cf_id=d.dns_zone_id
-                    WHERE z.id=? AND d.hostname IN ($slots))
+                    WHERE z.id=? ".($names?"AND d.hostname IN ($slots)":"").")
                 AND JSON_EXTRACT(context_json,'$.entry_versions') IS NOT NULL
                 AND JSON_EXTRACT(context_json,'$.entry_receipt_revoked') IS NULL",$params)->rowCount();
         }
-        if($count){(new Audit($db))->write('worker','entry.receipt_revoked','主域名 #'.$zone.' 再次发现同名解析，已作废 '.$count.' 份旧清理凭据');}
+        if($count){(new Audit($db))->write('worker','entry.receipt_revoked','主域名 #'.$zone.' 已作废 '.$count.' 份旧清理凭据');}
     }
 
     /** Never infer entry ownership from a matching name. Older tasks have no binding. */
@@ -250,19 +260,18 @@ final class EntryHealth
     }
 
     /** An executed DNS delete must never be retried because optional local cleanup failed. */
-    public static function finish(Database $db,Cloud $cloud,array $zone,string $name,array $plan,string $source,?array $remaining):void
+    public static function finish(Database $db,Cloud $cloud,array $zone,string $name,array $plan,string $source,?array $remaining,string $guard):void
     {
-        if(!$plan){return;}
         try{
-            if($remaining===null){throw new AppException('缺少 DNS 回读结果');}
-            foreach($remaining as $record){
+            $clear=$remaining!==null;
+            foreach($remaining??[] as $record){
                 if(($record['name']??null)!==$name||in_array($record['type']??null,['A','AAAA','CNAME','NS'],true)){
-                    throw new AppException('仍存在同名解析');
+                    $clear=false;
                 }
             }
             // Recheck the alias itself without holding database locks across network I/O.
             $check=new self($db);
-            $occupied=[];
+            $occupied=$invalid=[];
             foreach($plan as $item){
                 if(!$item['hostname']){continue;}
                 $alias=$check->owner($item['hostname']);
@@ -272,10 +281,16 @@ final class EntryHealth
                 if($rows!==[]){
                     $occupied[$item['entry_id']]=true;
                     // Do not let a later local cleanup trust a contradicted or unverifiable alias snapshot.
-                    (new ZoneDns($db))->markStale((int)$alias['id']);
+                    $invalid[(int)$alias['id']]=true;
                 }
             }
-            $db->transaction(function()use($db,$zone,$name,$plan,$source,$occupied){
+            $db->writeWithRetry(function()use($db,$zone,$name,$plan,$source,$occupied,$invalid,$clear,$guard,$remaining){
+                (new DnsGuard($db))->finish($guard,$remaining===null);
+                foreach(array_keys($invalid) as $id){(new ZoneDns($db))->markStale($id);}
+                if(!$clear){
+                    (new Audit($db))->write('worker','entry.cleanup_skipped',$source.' 同名解析未清空或核验未完成，请同步 DNS 后重新检查入口');
+                    return;
+                }
                 $health=new self($db);
                 $owner=$health->owner($name);
                 if(!$owner||(int)$owner['account_id']!==(int)$zone['account_id']||$owner['cf_id']!==$zone['cf_id']){throw new AppException('主域名归属已变化');}
@@ -297,8 +312,9 @@ final class EntryHealth
                 }
             });
         }catch(\Throwable $e){
-            try{(new Audit($db))->write('worker','entry.cleanup_skipped',$source.' 同名解析未清空或核验未完成，请同步 DNS 后重新检查入口');}
-            catch(\Throwable){error_log('Entry cleanup failed for '.$source);}
+            // Rollback leaves the durable guard intact. The next worker tick
+            // invalidates the snapshots and records a single skip, without DNS I/O.
+            error_log('Entry cleanup deferred for '.$source.' '.get_class($e));
         }
     }
 

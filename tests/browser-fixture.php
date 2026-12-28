@@ -17,9 +17,23 @@ if (!$dir || !str_starts_with(basename($dir),'cf-panel-browser-') || scandir($di
     || !preg_match('#^http://127\.0\.0\.1:[0-9]+$#D',$url)) {
     throw new RuntimeException('A new isolated browser fixture is required.');
 }
+// MySQL runs opt in explicitly and require one empty loopback database per fixture.
+$prefix=getenv('TEST_BROWSER_MYSQL_PREFIX');
+$input=['db_driver'=>'sqlite'];
+if($prefix){
+    if(!preg_match('/^[a-z0-9_]{1,36}$/D',$prefix)){throw new RuntimeException('Invalid fixture prefix');}
+    $mysql=['driver'=>'mysql','host'=>'127.0.0.1','port'=>(int)getenv('TEST_DB_PORT'),
+        'name'=>$prefix.'_'.$mode.'_test','user'=>getenv('TEST_DB_USER'),'password'=>getenv('TEST_DB_PASSWORD')];
+    $initial=new Database($mysql);
+    if($initial->value('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=?',[$mysql['name']])
+        ||(int)$initial->value('SELECT @@innodb_lock_wait_timeout')>8){
+        throw new RuntimeException('Use empty test databases with a short lock timeout');
+    }
+    foreach($mysql as $key=>$value){$input['db_'.$key]=$value;}
+}
 $installer=new Installer();
-$installer->install([
-    'db_driver'=>'sqlite','app_url'=>$url,'install_token'=>$installer->token(),
+$installer->install($input+[
+    'app_url'=>$url,'install_token'=>$installer->token(),
     'username'=>'browser-test','password'=>trim((string)fgets(STDIN)),
 ]);
 $config=Config::read();
@@ -42,9 +56,11 @@ if ($mode==='inventory') {
 // snapshot must fall in distinct UTC seconds even on a fast CI runner.
 if ($mode==='multiple') {
     $now=time()-2;
-    $db->pdo->sqliteCreateFunction('current_timestamp',static function()use(&$now):string{
-        return gmdate('Y-m-d H:i:s',$now);
-    },0);
+    if($db->driver==='sqlite'){
+        $db->pdo->sqliteCreateFunction('current_timestamp',static function()use(&$now):string{
+            return gmdate('Y-m-d H:i:s',$now);
+        },0);
+    }else{$db->run('SET TIMESTAMP = '.$now);}
 }
 $cache=new ZoneDns($db);
 $crypto=new Crypto($config['key']);
@@ -100,6 +116,7 @@ if($mode==='multiple'){
     $db->run("INSERT INTO entries(name,kind,targets) VALUES('Removed <i>draft</i>','cname',?)",[json_encode(['removed.first.test'])]);
     $db->run("INSERT INTO entries(name,kind,targets) VALUES('Replacement draft','cname',?)",[json_encode(['removed.first.test'])]);
     $now++;
+    if($db->driver==='mysql'){$db->run('SET TIMESTAMP = '.$now);}
     $db->run("INSERT INTO dns_operations(zone_ref,record_id,hostname,action,actor,before_json,options_json,status,write_planned)
         VALUES(1,'gone','removed.first.test','delete','test',?,?,'completed',1)",[
         json_encode([['id'=>'gone','name'=>'removed.first.test','type'=>'A','content'=>'192.0.2.37']]),json_encode(['entry_versions'=>[4=>1]])]);
@@ -112,6 +129,7 @@ if($mode==='multiple'){
     }
     // Publish the complete snapshot only after the simulated deletion receipt.
     $now++;
+    if($db->driver==='mysql'){$db->run('SET TIMESTAMP = '.$now);}
     $cache->store(1,[...$cache->snapshot(1)['records'],['id'=>'linked','name'=>'linked.first.test','type'=>'CNAME',
         'content'=>'edge.example.test','proxied'=>false,'ttl'=>120]]);
     if($cache->snapshot(1)['synced_at']<=$receipt){

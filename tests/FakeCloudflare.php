@@ -26,6 +26,7 @@ final class FakeCloudflare extends CloudflareClient
     public bool $failFallbackRead=false;
     public array $readFailures=[];
     public ?Closure $dnsPage=null;
+    public ?Closure $beforeRead=null;
     public bool $preserveHostStatus=false;
     public array $validationRefreshes=[];
     private int $sequence=0;
@@ -33,6 +34,7 @@ final class FakeCloudflare extends CloudflareClient
     public function request(string $method,string $path,?array $body=null,array $query=[]):array
     {
         $this->requests[]=['method'=>$method,'path'=>$path,'query'=>$query];
+        if($method==='GET'&&$this->beforeRead){($this->beforeRead)($path,$query);}
         if($method==='GET'&&!empty($this->readFailures[$path]['times'])&&(!isset($this->readFailures[$path]['page'])||($query['page']??1)===$this->readFailures[$path]['page'])){$failure=&$this->readFailures[$path];$failure['times']--;throw new AppException('模拟读取失败',$failure['status']);}
         if ($path==='/zones') { return ['success'=>true,'result'=>[['id'=>$this->zone,'name'=>$this->zoneName,'status'=>'active']],'result_info'=>['total_pages'=>1]]; }
         if (str_ends_with($path,'/custom_hostnames/fallback_origin')) { if($this->failFallbackRead){throw new AppException('模拟无读取权限',422);}return ['success'=>true,'result'=>$this->fallbackOrigin??['origin'=>'origin.saas.test','status'=>'active']]; }

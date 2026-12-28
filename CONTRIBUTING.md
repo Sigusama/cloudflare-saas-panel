@@ -19,7 +19,11 @@ npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund pl
 node tests/browser-init.js
 ```
 
-可用 `TEST_PHP` 和 `CHROME_BIN` 指定可执行文件路径。脚本在本机随机端口启动 PHP，使用临时 SQLite、模拟账号和已有 DNS 快照。它会登录面板并执行完整脚本，检查空安装、无 SaaS 配置、单配置及多配置的初始化，模拟慢响应和请求失败，验证中英文桌面与窄屏页面。测试期间不启动 Worker，禁止 PHP 发出 Cloudflare 请求，结束后清理临时目录。
+可用 `TEST_PHP` 和 `CHROME_BIN` 指定可执行文件路径。脚本在本机随机端口启动 PHP，默认使用临时 SQLite、模拟账号和已有 DNS 快照。它会登录面板并执行完整脚本，检查空安装、无 SaaS 配置、单配置及多配置的初始化，模拟慢响应和请求失败，验证中英文桌面与窄屏页面。测试期间不启动 Worker，禁止 PHP 发出 Cloudflare 请求，结束后清理临时目录。
+
+如需在 MySQL 上运行相同的浏览器测试，请使用独立的本机测试实例，锁等待时间 `innodb_lock_wait_timeout` 不超过 8 秒。设置 `TEST_BROWSER_MYSQL_PREFIX`（如 `qa45`）及 `TEST_DB_PORT`、`TEST_DB_USER`、`TEST_DB_PASSWORD`，提前创建五个空库，分别以 `_inventory_test`、`_empty_test`、`_zones_test`、`_single_test`、`_multiple_test` 结尾。脚本只连接 127.0.0.1，拒绝已有表的库，结束后不会自行删除 MySQL 库。
+
+`tests/run.php` 会启动独立的 PHP CLI 进程制造真实锁竞争，需启用 `proc_open`。测试通过进程管道控制锁的获取和释放，核对超时后的入口保护、扫描进度及审计次数。MySQL 可另设 `TEST_DB_PEER_NAME`，指定同实例下另一个以 `_test` 结尾的测试库，校验不同库的命名锁相互独立。
 
 多配置场景还使用三个模拟账号，分别拥有两个、一个和零个主域名。其中一个账号名称包含另一个账号的域名关键词。测试会暂停主域名列表响应，检查返回时的下拉框、卡片和批量选择，再放行请求核对刷新结果。
 

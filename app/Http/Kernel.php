@@ -204,8 +204,10 @@ final class Kernel
             }
             throw new AppException('接口不存在或请求方法不正确',404);
         } catch (\Throwable $exception) {
-            if (($db??$healthDb??null)?->isBusy($exception)) {
-                $exception=new AppException('并发请求发生锁冲突，请使用相同幂等键稍后重试',503,'concurrent_request');
+            if (($db??$healthDb??null)?->lockConflict($exception)) {
+                $exception=($path??null)==='/api/admin/accounts/cleanup/confirm'
+                    ?new AppException('数据库忙，本次清理未执行，请稍后重新预览并确认',503,'cleanup_busy')
+                    :new AppException('并发请求发生锁冲突，请使用相同幂等键稍后重试',503,'concurrent_request');
             }
             $status=$exception instanceof AppException?$exception->status:500;
             $message=$exception instanceof AppException?$exception->getMessage():'服务异常，请查看服务器日志；请求标识 '.$this->requestId;

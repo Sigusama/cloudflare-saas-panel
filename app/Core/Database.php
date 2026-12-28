@@ -129,10 +129,33 @@ final class Database
         }
     }
 
+    /** Only replay short, local transactions. Never repeat an HTTP request here. */
+    public function writeWithRetry(callable $operation):mixed
+    {
+        if($this->sqliteTransaction||$this->pdo->inTransaction()){return $this->transaction($operation);}
+        for($retry=0;;$retry++){
+            try{return $this->transaction($operation);}
+            catch(\PDOException $e){
+                if($retry>=2||!$this->lockConflict($e)){throw $e;}
+                usleep(50000<<$retry);
+            }
+        }
+    }
+
+    public function lockConflict(\Throwable $e):bool
+    {
+        return $this->isBusy($e)||($this->driver==='mysql'&&$e instanceof \PDOException
+            &&in_array((int)($e->errorInfo[1]??0),[1205,1213],true));
+    }
+
+    // MySQL advisory locks are server-wide. Scope them to the actual schema,
+    // including its case rules, and keep the lock name within 64 characters.
+    private const MYSQL_LOCK="SHA2(CONCAT(IF(@@lower_case_table_names=0,DATABASE(),LOWER(DATABASE())),':',?),256)";
+
     public function acquireLock(string $name, int $wait = 0): bool
     {
         if ($this->driver === 'mysql') {
-            return (bool)$this->value('SELECT GET_LOCK(?,?)', [$name, $wait]);
+            return (bool)$this->value('SELECT GET_LOCK('.self::MYSQL_LOCK.',?)', [$name, $wait]);
         }
         if (isset($this->locks[$name])) {
             $this->locks[$name]['count']++;
@@ -158,7 +181,7 @@ final class Database
     public function releaseLock(string $name): void
     {
         if ($this->driver === 'mysql') {
-            $this->value('SELECT RELEASE_LOCK(?)', [$name]);
+            $this->value('SELECT RELEASE_LOCK('.self::MYSQL_LOCK.')', [$name]);
         } elseif (isset($this->locks[$name]) && --$this->locks[$name]['count'] === 0) {
             fclose($this->locks[$name]['handle']);
             unset($this->locks[$name]);
