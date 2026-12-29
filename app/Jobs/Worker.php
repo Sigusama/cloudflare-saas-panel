@@ -81,10 +81,16 @@ final class Worker
     private function scheduleRenewal(): void
     {
         $domain=$this->db->one("SELECT d.id,d.adopted FROM domains d WHERE d.deleted_at IS NULL AND d.status='active' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(d.applied_config,'$.dns_mode')),'preferred')='preferred' AND d.next_check_at<=UTC_TIMESTAMP() AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.domain_id=d.id AND j.status NOT IN ('completed','cancelled')) ORDER BY d.next_check_at LIMIT 1");
-        if ($domain) {
+        if (!$domain) { return; }
+        $this->db->transaction(function()use($domain){
+            // A manual action may have taken ownership since the scheduler's initial read.
+            $claimed=$this->db->run("UPDATE domains SET next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 MINUTE),last_error=NULL
+                WHERE id=? AND deleted_at IS NULL AND status='active' AND next_check_at<=UTC_TIMESTAMP()
+                AND NOT EXISTS(SELECT 1 FROM jobs WHERE domain_id=? AND status NOT IN ('completed','cancelled'))",
+                [$domain['id'],$domain['id']]);
+            if(!$claimed->rowCount()){return;}
             (new DomainService($this->db))->queue((int)$domain['id'],$domain['adopted']?'inspect':'renew',$domain['adopted']?'inspect':'waiting');
-            $this->db->run('UPDATE domains SET next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 MINUTE) WHERE id=?',[$domain['id']]);
-        }
+        });
     }
     private function advance(array $domain,array $job,string $stage,string $message): void
     {

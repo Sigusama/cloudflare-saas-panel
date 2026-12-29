@@ -39,6 +39,12 @@ use Panel\Services\{Diagnostics,ZoneRecords,RemovalDns,ObservedDns};
     };
     $schedule=function($id)use($db){$db->run('UPDATE domains SET next_check_at=UTC_TIMESTAMP() WHERE id=?',[$id]);};
     $writes=fn()=>array_filter($cf->requests,fn($r)=>$r['method']!=='GET');
+    [$id]=$create('scheduled-error');
+    $db->run("UPDATE domains SET last_error='Old warning' WHERE id=?",[$id]);
+    $schedule($id);tick($worker,$db);
+    check($job($id)['kind']==='renew'&&$job($id)['status']==='queued'&&$domain($id)['status']==='active'
+        &&$domain($id)['last_error']===null&&!$writes(),'scheduled check clears an old error without changing active DNS');
+    tick($worker,$db,3);
     foreach(['modified','removed','recreated','same-value-new-id','after-scheduling','old-consent','unchanged'] as $case){
         [$id,$name,$original]=$create($case,$case==='old-consent');
         $key=$original['id'];$schedule($id);
@@ -55,7 +61,9 @@ use Panel\Services\{Diagnostics,ZoneRecords,RemovalDns,ObservedDns};
         $j=$job($id);check($j['kind']==='renew'&&$j['status']===($case==='unchanged'?'completed':'needs_attention'),'scheduled renewal reports drift: '.$case);
         if($case!=='unchanged'){
             check(json_decode($j['context_json'],true)['last_failure']['code']==='dns_external_change','drift has a stable error code');
-            $service->action($id,'retry','test');tick($worker,$db,4);
+            $service->action($id,'retry','test');
+            check($domain($id)['last_error']===null&&$domain($id)['status']==='active','renewal retry clears the current error: '.$case);
+            tick($worker,$db,4);
             check(!$writes()&&$job($id)['status']==='needs_attention','retry does not override external DNS: '.$case);
         }
     }
@@ -149,6 +157,15 @@ use Panel\Services\{Diagnostics,ZoneRecords,RemovalDns,ObservedDns};
         check(count($ctx['https_attempts'])===($ok?3:5)&&$ctx['last_https_failure']['phase']==='first_byte'
             &&end($ctx['https_attempts'])['success'],'probe history survives success and automatic recovery: '.$scenario);
         if($ok){check(!$writes(),'recovered HTTPS does not rewrite DNS');}
+        if(!$ok){
+            $warning=$domain($id)['last_error'];
+            check($warning&&$j['last_error']===$warning,'automatic restore keeps its failure until another task is accepted');
+            $service->remove($id,['mode'=>'delete_records'],'test');
+            check($domain($id)['status']==='removing'&&$domain($id)['last_error']===null
+                &&$db->value('SELECT last_error FROM jobs WHERE id=?',[$j['id']])===$warning,
+                'ordinary removal clears the restored warning and preserves the previous job');
+            tick($worker,$db);
+        }
     }
     check(array_slice($db->all('SELECT * FROM audit_logs ORDER BY id'),0,count($audit))===$audit,'maintenance and recovery retain previous audit data');
 })();

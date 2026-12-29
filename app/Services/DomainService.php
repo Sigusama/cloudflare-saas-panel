@@ -188,6 +188,22 @@ final class DomainService
         if ($existing) { throw new AppException('该域名已有未完成任务，请先重试、恢复或回滚', 409); }
         return $this->db->insert('INSERT INTO jobs(domain_id,kind,stage) VALUES(?,?,?)', [$domain,$kind,$stage]);
     }
+    /** Publish the accepted job in the caller's transaction. Prior jobs and their audits keep their errors. */
+    private function markQueued(int $id,string $kind,array $context=[]):void
+    {
+        if($kind==='rollback'&&isset($context['cleanup_job_id'])){
+            $this->db->run("UPDATE domains SET status='removing',next_check_at=NULL,last_error=NULL WHERE id=?",[$id]);
+            return;
+        }
+        $status=match($kind){
+            'onboard','inspect','revalidate','rollback'=>'queued',
+            'change','change_rollback'=>'changing',
+            'remove'=>'removing',
+            // A diagnostic or renewal must not change the current serving state.
+            'diagnose','renew'=>null,
+        };
+        $this->db->run('UPDATE domains SET status=COALESCE(?,status),last_error=NULL WHERE id=?',[$status,$id]);
+    }
     public function detail(int $id): array
     {
         $domain = $this->db->one('SELECT * FROM domains WHERE id=?', [$id]);
@@ -263,7 +279,7 @@ final class DomainService
             $context=['change_id'=>$change,'source_config_version'=>(int)$domain['config_version'],'replace_existing'=>Validator::boolean($input['replace_existing']??false),'preserve_dns_until_ready'=>Validator::boolean($input['preserve_dns_until_ready']??false)];
             if(isset($input['approved_dns'])){if(!is_array($input['approved_dns'])){throw new AppException('DNS 确认基线格式不正确');}$context['approved_dns']=$input['approved_dns'];}
             $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job]);
-            $this->db->run("UPDATE domains SET status='changing',last_error=NULL WHERE id=?",[$id]);
+            $this->markQueued($id,'change');
             (new Audit($this->db))->write($actor,'domain.change_queued','切换 DNS 模式/入口/回源：'.$target['dns_mode'].'，变更 #'.$change,$id,$job);
             return ['changed'=>true,'domain_id'=>$id,'job_id'=>$job,'change_id'=>$change];
         });
@@ -290,7 +306,7 @@ final class DomainService
         $job=$this->queue($id,'rollback','rollback');
         $context=['cleanup_job_id'=>$source,'delete_after_cleanup'=>$delete];
         $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job]);
-        $this->db->run("UPDATE domains SET status='removing',next_check_at=NULL WHERE id=?",[$id]);
+        $this->markQueued($id,'rollback',$context);
         (new Audit($this->db))->write($actor,'domain.cleanup_queued',($delete?'清理后删除记录':'撤销并清理').' #'.$source,$id,$job);
         return ['domain_id'=>$id,'job_id'=>$job,'cleanup_job_id'=>$source];
     }
@@ -357,17 +373,7 @@ final class DomainService
                 }
                 $this->db->run("UPDATE jobs SET status='queued',attempts=?,checks=?,context_json=?,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?",
                     [$restart?0:$job['attempts'],$restart?0:$job['checks'],Validator::json($context),$job['id']]);
-                $domainStatus=match($job['kind']){
-                    'remove'=>'removing',
-                    // A failed onboarding can be deleted through scoped cleanup.
-                    'rollback'=>isset($context['cleanup_job_id'])&&!empty($context['delete_after_cleanup'])?'removing':null,
-                    'change'=>'changing',
-                    'onboard','inspect','revalidate'=>'queued',
-                    default=>null,
-                };
-                if($domainStatus!==null){
-                    $this->db->run('UPDATE domains SET status=?,last_error=NULL WHERE id=?',[$domainStatus,$id]);
-                }
+                $this->markQueued($id,$job['kind'],$context);
             } elseif ($action === 'rollback') {
                 $source=$this->failedSource($domain,$job);
                 if($source!==null){return $this->queueCleanup($id,$source,false,$actor);}
@@ -382,10 +388,14 @@ final class DomainService
                     $job['id']=$this->queue($id,'change_rollback','change_restore');
                     $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json(['change_id'=>(int)$change['id'],'restore_source_job'=>(int)$change['job_id'],'automatic'=>false]),$job['id']]);
                     $this->db->run("UPDATE domain_changes SET status='restoring' WHERE id=?",[$change['id']]);
-                    $this->db->run("UPDATE domains SET status='changing' WHERE id=?",[$id]);
-                } else { $job['id'] = $this->queue($id,'rollback','rollback'); }
+                    $this->markQueued($id,'change_rollback');
+                } else {
+                    $job['id']=$this->queue($id,'rollback','rollback');
+                    $this->markQueued($id,'rollback');
+                }
             } elseif ($action === 'diagnose') {
                 $job['id'] = $this->queue($id,'diagnose','diagnose');
+                $this->markQueued($id,'diagnose');
             } else { throw new AppException('不支持的操作', 404); }
             (new Audit($this->db))->write($actor, 'domain.' . $action, '提交操作：' . $action, $id, (int)$job['id']);
             return ['job_id'=>(int)$job['id']];
@@ -455,7 +465,7 @@ final class DomainService
             }
             $job=$this->queue($id,'remove','remove');
             $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job]);
-            $this->db->run("UPDATE domains SET status='removing' WHERE id=?",[$id]);
+            $this->markQueued($id,'remove');
             (new Audit($this->db))->write($actor,'domain.remove_queued','提交移除任务：'.$mode,$id,$job);
             return $result+['job_id'=>$job];
         });

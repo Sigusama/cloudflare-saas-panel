@@ -27,6 +27,24 @@ use Panel\Jobs\Worker;
         $db->run('UPDATE jobs SET context_json=? WHERE id=?',[json_encode($ctx),$job['id']]);
     };
     $writes=fn()=>count(array_filter($cf->requests,fn($r)=>$r['method']!=='GET'));
+    $history=fn($id)=>$db->all('SELECT * FROM audit_logs WHERE domain_id=? ORDER BY id',[$id]);
+    $checkCleanup=function($id,$before,$audit,$delete)use($service,$zones,$zone,$history){
+        $pending=$service->detail($id);
+        [$cleanup,$source]=$pending['jobs'];
+        check($before['last_error']&&$pending['status']==='removing'&&$pending['last_error']===null
+            &&$cleanup['kind']==='rollback'&&$cleanup['status']==='queued'&&$cleanup['last_error']===null
+            &&$cleanup['progress']['delete_after_cleanup']===$delete,'first cleanup clears current errors before worker execution');
+        check($source['id']===$before['jobs'][0]['id']&&$source['status']==='cancelled'
+            &&$source['last_error']===$before['jobs'][0]['last_error']
+            &&$source['progress']['failure']===$before['jobs'][0]['progress']['failure'],'cleanup preserves the original failure');
+        foreach([false,true] as $existing){
+            $row=$zones->records($zone,1,50,$pending['hostname'],$existing)['items'][0];
+            check($row['status']==='removing'&&$row['last_error']===null,'first cleanup clears the DNS list error');
+        }
+        $after=$history($id);
+        $queued=array_filter(array_slice($after,count($audit)),fn($r)=>$r['event']==='domain.cleanup_queued'&&$r['job_id']==$cleanup['id']);
+        check(array_slice($after,0,count($audit))===$audit&&count($queued)===1,'cleanup preserves prior audit rows and queues once');
+    };
 
     $original=['id'=>'external','name'=>'conflict.failures.test','type'=>'CNAME','content'=>'original.example.test','proxied'=>true,'ttl'=>1,'comment'=>'do not touch','tags'=>['scope:existing']];
     $cf->records['external']=$original;
@@ -35,7 +53,9 @@ use Panel\Jobs\Worker;
     check(($progress['failure_count']??null)===1&&$progress['retry_count']===0&&!$progress['retry_pending'],'a first permanent failure has no automatic retry');
     check($writes()===0&&$last($id)['status']==='needs_attention'&&!$at('src-conflict'),'DNS conflict is detected before creating source or entry');
     rejects(fn()=>$make('conflict'),409,'failed record cannot be silently reused as a successful creation');
-    $service->remove($id,['mode'=>'delete_records'],'test');$finish($id);
+    $failed=$service->detail($id);$audit=$history($id);
+    $service->remove($id,['mode'=>'delete_records'],'test');
+    $checkCleanup($id,$failed,$audit,true);$finish($id);
     check($service->detail($id)['deleted_at']&&$writes()===0&&$cf->records['external']===$original,'direct deletion after failure preserves every original DNS field');
 
     $cf->records['taken']=['id'=>'taken','type'=>'A','name'=>'src-taken.failures.test','content'=>'9.9.9.111','ttl'=>60,'proxied'=>false];
@@ -69,9 +89,12 @@ use Panel\Jobs\Worker;
     rejects(fn()=>$service->remove($id,['mode'=>'forget'],'test'),409,'cannot hide an unclean failed record and orphan a source');
     $bulk=new BulkRecords($db,$cloud);
     $batch=['action'=>'delete','mode'=>'delete_records','records'=>[['id'=>(int)$id,'expected_version'=>1]]];
+    $failed=$service->detail($id);$audit=$history($id);
     $before=$writes();$plan=$bulk->execute($zone,$batch+['preview'=>true],'test');
-    check($plan['summary']['ready']===1&&$last($id)['status']==='needs_attention'&&$writes()===$before,'failed deletion preview is read-only');
-    $bulk->execute($zone,$batch+['preview'=>false],'test');$finish($id);
+    check($plan['summary']['ready']===1&&$last($id)['status']==='needs_attention'&&$writes()===$before
+        &&$service->detail($id)['last_error']===$failed['last_error']&&$history($id)===$audit,'failed deletion preview is read-only');
+    $bulk->execute($zone,$batch+['preview'=>false],'test');
+    $checkCleanup($id,$failed,$audit,true);$finish($id);
     check(!$at('src-transient')&&$service->detail($id)['deleted_at'],'bulk deletion cleans a failed source');
     $cf->rejectHostname=false;$cf->ready=true;
     $again=$make('transient',['source_ip'=>'9.9.9.8']);$finish($again);
@@ -85,7 +108,18 @@ use Panel\Jobs\Worker;
     $cf->readFailures['/zones/failure-zone/custom_hostnames/fallback_origin']=['times'=>1,'status'=>503];
     $id=$make('retry-success');$finish($id);
     check($last($id)['progress']['failure_count']===1&&$last($id)['progress']['retry_count']===1,'successful automatic retry is counted once after later steps complete');
-    $service->action($id,'rollback','test');$finish($id);
+    $db->run("UPDATE domains SET last_error='Prior issue' WHERE id=?",[$id]);
+    $service->action($id,'diagnose','test');
+    $diagnosing=$service->detail($id);
+    check($diagnosing['status']==='active'&&$diagnosing['last_error']===null&&$diagnosing['jobs'][0]['status']==='queued',
+        'diagnosis clears a stale error without changing the active state');
+    $finish($id);
+    $db->run("UPDATE domains SET last_error='Prior issue' WHERE id=?",[$id]);
+    $service->action($id,'rollback','test');
+    $rolling=$service->detail($id);
+    check($rolling['status']==='queued'&&$rolling['last_error']===null&&$rolling['jobs'][0]['kind']==='rollback',
+        'ordinary rollback enters the queue without the old error');
+    $finish($id);
     $reset=$db->one('SELECT * FROM domains WHERE id=?',[$id]);
     check($reset['hostname_status']==='not_required'&&$reset['ssl_status']==='not_required'&&!$reset['remote_json']&&!$reset['diagnostic_json'],'ordinary rollback clears old validation and diagnostic state');
 
@@ -97,7 +131,8 @@ use Panel\Jobs\Worker;
     $id=$make('bad-keyword');tick($badWorker,$db,15);
     $failed=$service->detail($id);
     check($failed['status']==='failed'&&$failed['ssl_status']==='active'&&$failed['jobs'][0]['progress']['retry_count']===8,'failed HTTPS checks after valid SSL retain the actual pre-rollback state');
-    $service->action($id,'rollback','test');$finish($id);
+    $audit=$history($id);$service->action($id,'rollback','test');
+    $checkCleanup($id,$failed,$audit,false);$finish($id);
     $reset=$db->one('SELECT * FROM domains WHERE id=?',[$id]);
     check($reset['status']==='rolled_back'&&$reset['hostname_status']==='not_required'&&$reset['ssl_status']==='not_required'&&!$reset['cf_hostname_id']&&!$reset['remote_json']&&!$reset['diagnostic_json'],'failure cleanup clears both statuses after confirmed withdrawal');
     $db->run("UPDATE domains SET hostname_status='active',ssl_status='active' WHERE id=?",[$id]);
@@ -149,14 +184,33 @@ use Panel\Jobs\Worker;
 
     $id=$make('drift');tick($worker,$db,3);$expire($id);tick($worker,$db);
     $route=$at('drift')[0];$cf->records[$route['id']]['tags']=['external:yes'];
-    $service->remove($id,['mode'=>'delete_records'],'test');tick($worker,$db);
-    check(!$service->detail($id)['deleted_at']&&$last($id)['status']==='needs_attention'&&$at('drift')[0]['tags']===['external:yes'],'external changes stop deletion and keep the failure visible');
+    $failed=$service->detail($id);$audit=$history($id);
+    $service->remove($id,['mode'=>'delete_records'],'test');
+    $checkCleanup($id,$failed,$audit,true);
+    tick($worker,$db);
+    $stopped=$service->detail($id);$cleanup=$stopped['jobs'][0];
+    check(!$stopped['deleted_at']&&$stopped['status']==='rollback_failed'&&$cleanup['status']==='needs_attention'
+        &&$cleanup['progress']['failure']['code']==='inventory_stale'&&$stopped['last_error']===$cleanup['last_error']
+        &&$stopped['last_error']!==$failed['last_error']&&$at('drift')[0]['tags']===['external:yes'],
+        'interrupted cleanup shows its own error and protects the edited record');
+    $interrupted=$history($id);
+    $events=fn($rows,$event)=>array_values(array_filter($rows,fn($r)=>$r['event']===$event));
+    check(count($events($interrupted,'job.error'))===2&&count($events($interrupted,'dns.rollback'))>0,
+        'partial cleanup records both failures and the completed DNS steps');
     $cf->records[$route['id']]=$route;$service->action($id,'retry','test');
     $queued=$service->detail($id);
     check($queued['status']==='removing'&&$queued['last_error']===null&&$queued['jobs'][0]['status']==='queued'
+        &&$queued['jobs'][0]['last_error']===null&&$queued['jobs'][0]['id']===$cleanup['id']
+        &&$queued['jobs'][0]['progress']['failure']===$cleanup['progress']['failure']
+        &&$queued['jobs'][1]['progress']['failure']===$failed['jobs'][0]['progress']['failure']
         &&$queued['jobs'][0]['progress']['delete_after_cleanup'],'retrying failed onboarding deletion immediately shows removing');
     $finish($id);
     check($service->detail($id)['deleted_at']&&!$at('drift'),'interrupted cleanup is safely retryable');
+    $done=$history($id);$rollbacks=$events($done,'dns.rollback');
+    check(array_slice($done,0,count($interrupted))===$interrupted&&count($events($done,'domain.retry'))===1
+        &&count($events($done,'cleanup.completed'))===1&&count($events($done,'job.error'))===2
+        &&count($rollbacks)===count(array_unique(array_column($rollbacks,'message'))),
+        'cleanup retry retains audit history and never repeats a completed DNS step');
     $id=$make('switch-failure',['dns_mode'=>'dns_only']);$finish($id);
     $ordinary=$at('switch-failure')[0];
     $switch=$service->configure($id,['dns_mode'=>'preferred'],'test');tick($worker,$db,3);

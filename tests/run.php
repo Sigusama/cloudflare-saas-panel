@@ -177,7 +177,12 @@ try {
     $switchRemote=$saas->hostnames[$switched['cf_hostname_id']];
     check($switchRemote['custom_origin_server']==='cn.saas.test','new independent origin is applied');
     rejects(fn()=>$service->configure($switchId,['entry_id'=>$entry,'expected_version'=>1],'test'),409,'stale domain revision rejected');
-    $hostCount=count($saas->hostnames);$service->action($switchId,'rollback','test');tick($worker,$db);
+    $db->run("UPDATE domains SET last_error='Earlier warning' WHERE id=?",[$switchId]);
+    $hostCount=count($saas->hostnames);$service->action($switchId,'rollback','test');
+    $restoring=$service->detail($switchId);
+    check($restoring['status']==='changing'&&$restoring['last_error']===null&&$restoring['jobs'][0]['kind']==='change_rollback',
+        'manual configuration rollback clears the previous error when queued');
+    tick($worker,$db);
     check($service->detail($switchId)['applied_config']===$beforeSnapshot,'single-change rollback restores old preset values');
     check(count($saas->hostnames)===$hostCount&&empty($saas->hostnames[$switched['cf_hostname_id']]['custom_origin_server']),'single-change rollback keeps hostname and restores fallback origin');
     check(count(array_filter($dns->records,fn($r)=>$r['name']==='reuse.customer.test'&&$r['content']==='edge.public.test'))===1,'rollback restores original CNAME instead of edited preset');

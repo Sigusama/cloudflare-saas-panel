@@ -60,14 +60,31 @@ expectHttp(requestHttp($url.'/retry','POST',['expected_job_id'=>$jid,'expected_j
 expectHttp((int)$database->value('SELECT checks FROM jobs WHERE id=?',[$jid])===0,'HTTP retry clears the exhausted validation counter');
 $manual=requestHttp('/api/v1/jobs/'.$jid,'GET',null,$reviewAuth,false)['json']['data']['progress'];
 expectHttp($manual['failure_count']===0&&$manual['retry_count']===0&&!$manual['retry_pending'],'HTTP manual retry starts fresh counters');
-$database->run("UPDATE jobs SET status='needs_attention' WHERE id=?",[$jid]);
+$database->run("UPDATE jobs SET status='needs_attention',last_error='Onboarding failed' WHERE id=?",[$jid]);
+$database->run("UPDATE domains SET status='needs_attention',last_error='Onboarding failed' WHERE id=?",[$fid]);
 expectHttp(requestHttp($url.'/retry','POST',[],$reviewAuth,false)['status']===429,'HTTP retry cooldown is enforced');
-$deleted=requestHttp($url,'DELETE',['mode'=>'delete_records','expected_job_id'=>$jid],$reviewAuth,false);
+$deleteInput=['mode'=>'delete_records','expected_job_id'=>$jid];
+$deleteHeaders=[...$reviewAuth,'Idempotency-Key: first-cleanup-'.bin2hex(random_bytes(8))];
+expectHttp(requestHttp($url,'DELETE',['expected_job_id'=>$jid+1]+$deleteInput,$reviewAuth,false)['status']===409
+    &&$database->value('SELECT last_error FROM domains WHERE id=?',[$fid])==='Onboarding failed',
+    'HTTP rejected cleanup keeps the current error');
+$deleted=requestHttp($url,'DELETE',$deleteInput,$deleteHeaders,false);
 expectHttp($deleted['status']===202&&$deleted['json']['data']['cleanup_job_id']===$jid,'failed-record deletion queues scoped cleanup over HTTP');
+$cleanupId=(int)$deleted['json']['data']['job_id'];
+$replayed=requestHttp($url,'DELETE',$deleteInput,$deleteHeaders,false);
+expectHttp($replayed['status']===202&&$replayed['json']['data']===$deleted['json']['data']
+    &&(int)$database->value("SELECT COUNT(*) FROM audit_logs WHERE domain_id=? AND event='domain.cleanup_queued'",[$fid])===1,
+    'HTTP first cleanup replay adds no duplicate task or audit');
+$queuedDetail=requestHttp($url,'GET',null,$reviewAuth,false)['json']['data'];
+$queuedList=requestHttp('/api/v1/domains','GET',null,$reviewAuth,false)['json']['data'];
+$queuedRow=array_column($queuedList['items'],null,'id')[$fid];
+expectHttp($queuedRow['status']==='removing'&&$queuedRow['last_error']===null&&$queuedRow['job_status']==='queued'
+    &&$queuedDetail['status']==='removing'&&$queuedDetail['last_error']===null&&$queuedDetail['jobs'][0]['last_error']===null
+    &&$queuedDetail['jobs'][0]['progress']['delete_after_cleanup']&&$queuedDetail['jobs'][1]['last_error']==='Onboarding failed',
+    'HTTP first cleanup clears current list and detail errors and retains the failed job');
 expectHttp(requestHttp($url,'DELETE',['mode'=>'delete_records','expected_job_id'=>$jid],$reviewAuth,false)['status']===409,'a second cleanup request cannot act on a newer job');
 expectHttp(requestHttp($url,'DELETE',['mode'=>'forget'],$reviewAuth,false)['status']===409,'cannot bypass a pending cleanup over HTTP');
 // Simulate exhausted retries while the preview Worker is disabled.
-$cleanupId=(int)$deleted['json']['data']['job_id'];
 $database->run("UPDATE jobs SET status='failed',attempts=9,last_error='Cleanup failed' WHERE id=?",[$cleanupId]);
 $database->run("UPDATE domains SET status='rollback_failed',last_error='Cleanup failed' WHERE id=?",[$fid]);
 $retryHeaders=[...$reviewAuth,'Idempotency-Key: cleanup-'.bin2hex(random_bytes(8))];

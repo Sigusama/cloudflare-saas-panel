@@ -147,6 +147,10 @@ async function checkPanel(browser, mode, locale, width, url, password) {
         if(mode==='single' && target.origin===url && target.pathname==='/api/v1/domains/2/retry' && request.method()==='POST'){
             return route.continue();
         }
+        if(mode==='single' && target.origin===url && target.pathname==='/api/v1/domains/1' && request.method()==='DELETE'){
+            const body=request.postDataJSON();
+            if(body.mode==='delete_records' && body.expected_job_id===1)return route.continue();
+        }
         if(target.origin===url&&target.pathname==='/api/v1/zones/1/records/bulk'&&request.method()==='POST'){
             const body=request.postDataJSON();
             if(body.action==='delete'&&body.preview===true)return route.continue();
@@ -331,6 +335,32 @@ async function checkPanel(browser, mode, locale, width, url, password) {
                 assert.match(await one('#detail-content').textContent(),/TTFB 40 ms.*CF-Ray abcdefab12345678-TST/);
                 assert.match(await one('#detail-content').textContent(),locale==='en'?/Timed out reading the response body/:/读取正文超时/);
                 assert.match(await one('.https-failure').textContent(),locale==='en'?/TLS handshake timed out.*cURL 28/:/TLS 握手超时.*cURL 28/);
+                if(mode==='single'){
+                    // Confirm the very first cleanup request, before any retry or Worker run.
+                    const row=one('#domain-rows tr').filter({has:one('[data-detail="1"]')});
+                    const detail=one('#detail-content');
+                    assert.match(await row.locator('.record-error').textContent(),/Fixture failure/);
+                    const response=page.waitForResponse(r=>r.url()===url+'/api/v1/domains/1'&&r.request().method()==='DELETE');
+                    page.once('dialog',dialog=>dialog.accept());
+                    await click('#detail-content .delete-failed');
+                    const accepted=await response;
+                    assert.equal(accepted.status(),202);
+                    assert.equal((await accepted.json()).data.cleanup_job_id,1);
+                    await one('#detail-dialog').waitFor({state:'hidden'});
+                    await row.locator('.removing').waitFor();
+                    assert.equal(await row.locator('.record-error').count(),0,'first cleanup still displays the onboarding error');
+                    assert.equal(await one('#stat-running').textContent(),'2');
+                    assert.equal(await one('#stat-attention').textContent(),'0');
+                    await row.locator('[data-detail]').click();
+                    await visible('#detail-content .stats .removing');
+                    assert.match(await detail.locator('.job-progress header').textContent(),/排队中/);
+                    assert.equal(await detail.locator('.job-progress .record-error, .stats + p.hint').count(),0);
+                    await page.waitForFunction(()=>document.querySelector('#detail-logs')?.textContent.includes('domain.cleanup_queued'));
+                    const logs=await one('#detail-logs').textContent();
+                    assert.match(logs,/job\.error/);
+                    assert.match(logs,/Fixture failure/);
+                    console.log('PASS first cleanup clears list and detail errors before worker and keeps the failure log');
+                }
                 await close('detail-dialog');
                 await click('#new-domain');
                 const timeout=one('#record-dialog [name="check_timeout"]');
