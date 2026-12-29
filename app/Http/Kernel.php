@@ -103,7 +103,7 @@ final class Kernel
                     $applied=(new DomainConfig($db))->applied($item);
                     $item['entry_name']=$applied['entry']['name'];$item['origin_name']=$applied['origin']['name'];$item['applied_config']=$applied;
                 }unset($item);
-                $stats=$db->one("SELECT COUNT(*) AS total,SUM(status='active') AS active,SUM(status IN ('queued','waiting','changing')) AS running,SUM(status IN ('failed','needs_attention','rollback_failed')) AS attention FROM domains WHERE deleted_at IS NULL");
+                $stats=$db->one("SELECT COUNT(*) AS total,SUM(status='active') AS active,SUM(status IN ('queued','waiting','changing','removing')) AS running,SUM(status IN ('failed','needs_attention','rollback_failed')) AS attention FROM domains WHERE deleted_at IS NULL");
                 $this->json(['items'=>$items,'page'=>$page,'per_page'=>$per,'total'=>(int)$stats['total'],'stats'=>$stats]);return;
             }
             if ($path==='/api/v1/domains'&&$method==='POST') {

@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.45`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.46`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -344,6 +344,8 @@ Idempotency-Key: switch-domain-12-001
 `retry_limit` 为 8。计数对应最近一轮连续失败，成功恢复后保留该轮结果。手动重试清零本轮计数，历史失败仍可查日志。验证轮询使用 `checks`，暂停再继续不会增加重试次数。
 
 完整撤销后，`hostname_status` 与 `ssl_status` 返回 `not_required`。这是面板的接入状态。保留或复用的外部主机名可继续存在。再次接入会回到 `pending`。旧版已撤销记录在读取时也适用这一规则。
+
+删除失败后，`POST /api/v1/domains/{id}/retry` 受理成功即将原任务重新排队。域名列表和详情返回 `status=removing`，任务返回 `status=queued`，两者的 `last_error` 均为 `null`。`GET /api/v1/domains` 的 `stats.running` 包含移除中的域名。接入失败后先清理再删除的任务同样适用。原任务 ID、批次 ID、`progress.failure` 和历史审计均保留。
 
 - `GET /api/v1/jobs/{id}` 和域名详情的 `jobs[]` 返回 `progress`。`next_run` 为 UTC 时间，`validation_deadline`、`retry_available_at` 为带时区的时间。无排期或截止时间时为 null。`failure` 保留最近的失败阶段、尝试次数、错误码、时间和经过脱敏的消息，能够识别时附带 `provider_code`。
 - `progress.last_https_failure` 记录本任务最近一次 HTTPS 失败，任务恢复后仍可查看。包含 `failure_code`、`error`、`checked_at`。已尝试连接时还包含 `curl_errno`、`http_status`、`retry` 及从开始到连接、TLS 握手、首字节、结束的累计毫秒数 `connect_ms`、`tls_ms`、`ttfb_ms`、`total_ms`。未到达的阶段可为 0。DNS 尚未就绪时没有 cURL 数据。一次探测内的额外尝试不会增加任务重试计数。

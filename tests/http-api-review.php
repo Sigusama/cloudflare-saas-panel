@@ -66,6 +66,22 @@ $deleted=requestHttp($url,'DELETE',['mode'=>'delete_records','expected_job_id'=>
 expectHttp($deleted['status']===202&&$deleted['json']['data']['cleanup_job_id']===$jid,'failed-record deletion queues scoped cleanup over HTTP');
 expectHttp(requestHttp($url,'DELETE',['mode'=>'delete_records','expected_job_id'=>$jid],$reviewAuth,false)['status']===409,'a second cleanup request cannot act on a newer job');
 expectHttp(requestHttp($url,'DELETE',['mode'=>'forget'],$reviewAuth,false)['status']===409,'cannot bypass a pending cleanup over HTTP');
+// Simulate exhausted retries while the preview Worker is disabled.
+$cleanupId=(int)$deleted['json']['data']['job_id'];
+$database->run("UPDATE jobs SET status='failed',attempts=9,last_error='Cleanup failed' WHERE id=?",[$cleanupId]);
+$database->run("UPDATE domains SET status='rollback_failed',last_error='Cleanup failed' WHERE id=?",[$fid]);
+$retryHeaders=[...$reviewAuth,'Idempotency-Key: cleanup-'.bin2hex(random_bytes(8))];
+$retryInput=['expected_job_id'=>$cleanupId,'expected_job_status'=>'failed'];
+$retryCleanup=requestHttp($url.'/retry','POST',$retryInput,$retryHeaders,false);
+expectHttp($retryCleanup['status']===202&&(int)$retryCleanup['json']['data']['job_id']===$cleanupId,'HTTP removal retry reuses the failed cleanup job');
+$retryReplay=requestHttp($url.'/retry','POST',$retryInput,$retryHeaders,false);
+expectHttp($retryReplay['status']===202&&(int)$database->value("SELECT COUNT(*) FROM audit_logs WHERE job_id=? AND event='domain.retry'",[$cleanupId])===1,'HTTP cleanup retry replay writes only one audit event');
+$retryDetail=requestHttp($url,'GET',null,$reviewAuth,false)['json']['data'];
+$retryList=requestHttp('/api/v1/domains','GET',null,$reviewAuth,false)['json']['data'];
+$retryRow=array_column($retryList['items'],null,'id')[$fid];
+expectHttp($retryRow['status']==='removing'&&$retryRow['last_error']===null&&$retryRow['job_status']==='queued'
+    &&$retryDetail['status']==='removing'&&$retryDetail['last_error']===null&&$retryDetail['jobs'][0]['last_error']===null,
+    'HTTP domain list and detail agree before the removal Worker runs');
 requestHttp($url.'/cancel','POST',[],$reviewAuth,false);
 expectHttp(requestHttp($url,'DELETE',['mode'=>'forget'],$reviewAuth,false)['status']===202,'cancelled fixture with no writes can be archived');
 $logOnly=requestHttp('/api/admin/tokens','POST',['name'=>'Public logs scope review','scopes'=>['logs:read']],$headers)['json']['data'];$issuedKeys[]=$logOnly['id'];

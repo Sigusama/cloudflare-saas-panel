@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 use Panel\Core\{Config, Crypto, Database};
-use Panel\Services\{AccountCleanup, DomainConfig, Installer, Settings, ZoneDns};
+use Panel\Services\{AccountCleanup, Audit, DomainConfig, Installer, Settings, ZoneDns};
 
 if (PHP_SAPI !== 'cli') { exit(1); }
 require dirname(__DIR__).'/app/bootstrap.php';
@@ -104,6 +104,16 @@ $db->run("INSERT INTO jobs(domain_id,status,attempts,last_error,context_json) VA
     json_encode(['https_attempts'=>[['stage'=>'diagnose','phase'=>'body','success'=>false,'failure_code'=>'body_timeout',
         'error'=>'已收到 HTTP 响应，读取正文超时','cf_ray'=>'abcdefab12345678-TST','http_status'=>200,'ttfb_ms'=>40,'total_ms'=>12000,'timeout_seconds'=>12]],
         'last_https_failure'=>['failure_code'=>'tls_timeout','error'=>'TLS 握手超时','curl_errno'=>28,'http_status'=>0,'total_ms'=>6000]])]);
+if($mode==='single'){
+    $message='Removal stopped after a DNS edit';
+    $id=$db->insert("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status,last_error)
+        VALUES('retry.first.test',1,1,'zone-1',1,1,'needs_attention',?)",[$message]);
+    $job=$db->insert("INSERT INTO jobs(domain_id,kind,stage,status,attempts,last_error,context_json)
+        VALUES(?,'remove','remove','needs_attention',1,?,?)",[$id,$message,json_encode([
+            'mode'=>'delete_records','last_failure'=>['stage'=>'remove','code'=>'dns_external_change','message'=>$message],
+        ])]);
+    (new Audit($db))->write('worker','job.error',$message,$id,$job);
+}
 if($mode==='multiple'){
     $db->run("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status)
         VALUES('linked.first.test',1,1,'zone-1',1,1,'active')");

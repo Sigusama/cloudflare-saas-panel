@@ -357,8 +357,16 @@ final class DomainService
                 }
                 $this->db->run("UPDATE jobs SET status='queued',attempts=?,checks=?,context_json=?,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?",
                     [$restart?0:$job['attempts'],$restart?0:$job['checks'],Validator::json($context),$job['id']]);
-                if(in_array($job['kind'],['onboard','inspect','revalidate','change'],true)){
-                    $this->db->run('UPDATE domains SET status=?,last_error=NULL WHERE id=?',[$job['kind']==='change'?'changing':'queued',$id]);
+                $domainStatus=match($job['kind']){
+                    'remove'=>'removing',
+                    // A failed onboarding can be deleted through scoped cleanup.
+                    'rollback'=>isset($context['cleanup_job_id'])&&!empty($context['delete_after_cleanup'])?'removing':null,
+                    'change'=>'changing',
+                    'onboard','inspect','revalidate'=>'queued',
+                    default=>null,
+                };
+                if($domainStatus!==null){
+                    $this->db->run('UPDATE domains SET status=?,last_error=NULL WHERE id=?',[$domainStatus,$id]);
                 }
             } elseif ($action === 'rollback') {
                 $source=$this->failedSource($domain,$job);

@@ -64,6 +64,43 @@ use Panel\Auth\Auth;
     $cache->publishScan($z,$oldRecords,$beforeScan);
     check(!$recordService->records($z,1,50,'preferred.dns-check.test',true)['total'],'slow scan cannot republish pre-deletion DNS');
     check((bool)$db->value('SELECT deleted_at FROM origins WHERE id=?',[$oid]),'removed automatic origin archived');
+
+    // Both jobs share a batch and an entry. Only the first DNS fingerprint changes.
+    $shared=['entry_id'=>$alias('retry-edge')];
+    $first=$create('retry-first','preferred',$shared);$second=$create('retry-second','preferred',$shared);
+    $original=$at($dns,'retry-first')[0];
+    $request=['action'=>'delete','records'=>[['id'=>$first,'expected_version'=>1],['id'=>$second,'expected_version'=>1]]];
+    $plannedPair=$bulk->execute($z,$request,'test');
+    $batch=$bulk->execute($z,['action'=>'delete','records'=>$plannedPair['items'],'preview'=>false],'test');
+    check($batch['summary']['queued']===2,'queue two preferred removals together');
+    $jobId=$batch['items'][0]['job_id'];
+    $dns->records[$original['id']]['comment']='external edit';
+    tick($worker,$db,2);
+    $failed=$service->detail($first);
+    check($failed['status']==='needs_attention'&&$failed['last_error']&&$failed['jobs'][0]['progress']['failure']['code']==='dns_external_change'
+        &&$service->detail($second)['deleted_at']&&!$at($dns,'retry-second')&&$at($saas,'retry-edge'),'second removal succeeds without deleting the shared entry');
+    $history=fn()=>$db->all('SELECT * FROM audit_logs WHERE domain_id=? ORDER BY id',[$first]);
+    $before=$history();
+    check(end($before)['event']==='job.error','failed removal has an audit record');
+    $dns->records[$original['id']]=$original;
+    $retry=fn()=>$service->action($first,'retry','test',$jobId,'needs_attention');
+    check($retry()['job_id']===$jobId,'retry keeps the original removal job');
+    $pending=$service->detail($first);$job=$pending['jobs'][0];
+    check($pending['status']==='removing'&&$pending['last_error']===null&&$job['status']==='queued'&&$job['last_error']===null,
+        'removal retry immediately clears current errors and shows removing in detail');
+    foreach([false,true] as $includeExisting){
+        $row=$recordService->records($z,1,50,$pending['hostname'],$includeExisting)['items'][0];
+        check($row['status']==='removing'&&$row['last_error']===null,'removal retry is visible before worker execution in DNS list');
+    }
+    check(json_decode($job['context_json'],true)['batch_id']===$batch['batch_id']
+        &&$job['progress']['failure']===$failed['jobs'][0]['progress']['failure'],'retry preserves the batch and historical failure');
+    rejects($retry,409,'a stale retry cannot queue another removal');
+    $after=$history();
+    check(array_slice($after,0,count($before))===$before&&count($after)===count($before)+1&&end($after)['event']==='domain.retry',
+        'removal retry preserves audit history and appends one retry');
+    tick($worker,$db);
+    check($service->detail($first)['deleted_at']&&!$at($dns,'retry-first')&&$at($saas,'retry-edge')
+        &&count(array_filter($history(),fn($row)=>$row['event']==='domain.removed'))===1,'retried removal completes once and leaves the shared entry');
     foreach($configs->list()['origins'] as $o){if((int)$o['profile_id']===$profile){$configs->delete('origins',(int)$o['id'],'test');}}
     check($configs->references('profiles',$profile)===0,'no invisible profile blocker after withdrawal');
     $configs->delete('entries',$entry,'test');

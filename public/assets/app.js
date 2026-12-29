@@ -984,7 +984,8 @@ if (document.body.hasAttribute('data-panel')) {
         if(job.checks||progress.validation_deadline)add(meta,'span',L('验证检查次数')+' '+job.checks);
         if(progress.next_run)add(meta,'span',L('下次执行')+' '+progress.next_run+' UTC');
         if(progress.validation_deadline)add(meta,'span',L('验证截止')+' '+new Date(progress.validation_deadline).toLocaleString());
-        if(failure){
+        // The API retains the previous failure for diagnostics after a retry.
+        if(failure && detail.status!=='removing'){
             add(panel,'p',L('最近失败')+' · '+stage(failure.stage)+' · '+failure.code+' · '+L.message(failure.message),'record-error');
         }
         const lastHttps=progress.last_https_failure;

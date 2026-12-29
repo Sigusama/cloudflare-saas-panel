@@ -144,6 +144,9 @@ async function checkPanel(browser, mode, locale, width, url, password) {
     let captureSelection=false;
     await page.route('**/*', route => {
         const request = route.request(), target = new URL(request.url());
+        if(mode==='single' && target.origin===url && target.pathname==='/api/v1/domains/2/retry' && request.method()==='POST'){
+            return route.continue();
+        }
         if(target.origin===url&&target.pathname==='/api/v1/zones/1/records/bulk'&&request.method()==='POST'){
             const body=request.postDataJSON();
             if(body.action==='delete'&&body.preview===true)return route.continue();
@@ -177,7 +180,7 @@ async function checkPanel(browser, mode, locale, width, url, password) {
         assert.equal(await one('#toast.error:visible').count(),0,await one('#toast').textContent());
         assert.equal(await one('body').getAttribute('data-version'),version);
         assert.equal(await one('html').getAttribute('lang'),locale);
-        assert.equal(await one('#stat-total').textContent(),{empty:'0',zones:'0',single:'1',multiple:'2'}[mode]);
+        assert.equal(await one('#stat-total').textContent(),{empty:'0',zones:'0',single:'2',multiple:'2'}[mode]);
         assert.equal(await one('#zone-list [data-zone]').count(),{empty:0,zones:2,single:2,multiple:3}[mode]);
         assert.equal(await one('#empty-zones').isVisible(),mode==='empty');
     };
@@ -220,6 +223,32 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             assert.equal(await one('#breadcrumb-title').textContent(),'first.test');
             await click('#domain-rows [data-raw-edit]');
             await close('raw-dns-dialog');
+            if(mode==='single'){
+                // No Worker runs here. Both views must reflect the accepted retry immediately.
+                const row=one('#domain-rows tr').filter({has:one('[data-detail="2"]')});
+                const detail=one('#detail-content');
+                assert.match(await row.locator('.record-error').textContent(),/Removal stopped/);
+                await row.locator('[data-detail]').click();
+                await visible('#detail-content .job-progress.is-failed');
+                await click('#detail-content [data-domain-action="retry"]');
+                await one('#detail-dialog').waitFor({state:'hidden'});
+                await row.locator('.removing').waitFor();
+                assert.equal(await row.locator('.removing').textContent(),'移除中');
+                assert.equal(await row.locator('.record-error').count(),0);
+                assert.equal(await one('#stat-running').textContent(),'1');
+                assert.equal(await one('#stat-attention').textContent(),'1');
+                await row.locator('[data-detail]').click();
+                await visible('#detail-content .stats .removing');
+                assert.equal(await detail.locator('.stats .removing').textContent(),'移除中');
+                assert.match(await detail.locator('.job-progress header').textContent(),/排队中/);
+                assert.equal(await detail.locator('.job-progress .record-error').count(),0);
+                await page.waitForFunction(()=>document.querySelector('#detail-logs')?.textContent.includes('domain.retry'));
+                const log=await one('#detail-logs').textContent();
+                assert.match(log,/job\.error/);
+                assert.match(log,/Removal stopped/);
+                await close('detail-dialog');
+                console.log('PASS removal retry updates list and detail before worker and preserves history');
+            }
             if(mode==='multiple'){
                 const confirm=one('#bulk-confirm'),ack=one('#delete-ack');
                 for(const action of ['raw','managed','batch']){

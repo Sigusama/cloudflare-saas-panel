@@ -151,7 +151,11 @@ use Panel\Jobs\Worker;
     $route=$at('drift')[0];$cf->records[$route['id']]['tags']=['external:yes'];
     $service->remove($id,['mode'=>'delete_records'],'test');tick($worker,$db);
     check(!$service->detail($id)['deleted_at']&&$last($id)['status']==='needs_attention'&&$at('drift')[0]['tags']===['external:yes'],'external changes stop deletion and keep the failure visible');
-    $cf->records[$route['id']]=$route;$service->action($id,'retry','test');$finish($id);
+    $cf->records[$route['id']]=$route;$service->action($id,'retry','test');
+    $queued=$service->detail($id);
+    check($queued['status']==='removing'&&$queued['last_error']===null&&$queued['jobs'][0]['status']==='queued'
+        &&$queued['jobs'][0]['progress']['delete_after_cleanup'],'retrying failed onboarding deletion immediately shows removing');
+    $finish($id);
     check($service->detail($id)['deleted_at']&&!$at('drift'),'interrupted cleanup is safely retryable');
     $id=$make('switch-failure',['dns_mode'=>'dns_only']);$finish($id);
     $ordinary=$at('switch-failure')[0];
