@@ -1033,6 +1033,41 @@ if (document.body.hasAttribute('data-panel')) {
         $('#record-advanced').open=config.profiles.filter(p=>Number(p.active)).length>1&&!config.defaults.profile_id;
         $('button.primary',form).textContent=detail?L('保存修改'):L('保存并自动接入');recordPreview();$('#record-dialog').showModal();
     }
+    async function openDnsOperation(id) {
+        if($('#bulk-dialog').open)$('#bulk-dialog').close();
+        const op=await api(`/api/v1/dns-operations/${id}`);
+        const root=$('#detail-content'),progress=op.progress;
+        const status={queued:L('已排队'),waiting:L('等待重试'),waiting_domain:L('优选处理中'),completed:L('已完成'),needs_attention:L('需处理'),failed:L('执行失败')};
+        $('#detail-title').textContent=L('DNS 修改任务 #')+op.id;
+        root.replaceChildren();
+        const paragraph=(content,style='')=>{
+            const p=document.createElement('p');
+            p.className=style;p.textContent=content;root.append(p);
+        };
+        paragraph(op.hostname+' · '+(status[op.status]??op.status));
+        if(progress) {
+            const counts=attemptSummary(progress);
+            if(op.action==='delete')counts.push(L('中断恢复次数')+' '+(progress.recovery_count??0));
+            paragraph(counts.join(' · '),'hint');
+            if(progress.recovery_count) {
+                const reason=progress.last_recovery_reason==='readback_unfinished'?L('上次只读核验未完成'):L('删除结果尚未提交');
+                paragraph(L('最近恢复')+' · '+progress.last_recovery_at+' · '+reason,'hint dns-recovery');
+            }
+        }
+        if(op.last_error)paragraph(L.message(op.last_error),'record-error');
+        const actions=document.createElement('div');actions.className='actions';
+        const action=(key,id,label)=>{
+            const button=document.createElement('button');
+            button.type='button';button.className='secondary';button.dataset[key]=id;button.textContent=label;
+            actions.append(button);
+        };
+        if(!op.options?.delete_conflict&&['failed','needs_attention'].includes(op.status))action('dnsRetry',op.id,L('重试任务'));
+        if(op.domain_id)action('detail',op.domain_id,L('查看纳管域名'));
+        const pre=document.createElement('pre');
+        pre.textContent=JSON.stringify({[L('修改前')]:op.before,[L('修改后')]:op.after??L('删除所选记录')},null,2);
+        root.append(actions,pre);
+        $('#detail-dialog').showModal();
+    }
     function attemptSummary(progress) {
         const parts=[
             L('失败次数')+' '+progress.failure_count,
@@ -1279,7 +1314,12 @@ if (document.body.hasAttribute('data-panel')) {
     }
     async function loadLogs() {
         const data = await api('/api/v1/logs?'+new URLSearchParams({per_page:100,page:logPage,...logFilters}));logTotal=data.total;
-        $('#logs-rows').innerHTML = data.items.map(item => `<tr><td>${escapeHtml(item.created_at)}</td><td>${escapeHtml(item.actor)}</td><td><code>${escapeHtml(item.event)}</code></td><td>${escapeHtml(L.message(item.message))}</td><td>${escapeHtml(item.domain_id ?? '—')} / ${escapeHtml(item.job_id ?? '—')}</td></tr>`).join('') || L('<tr><td colspan="5" class="muted">还没有操作记录。</td></tr>');
+        $('#logs-rows').innerHTML = data.items.map(item => {
+            const operation=item.event==='dns.recovery'&&/^DNS #([0-9]+) /.exec(item.message);
+            const task=operation?`<button type="button" class="secondary small" data-dns-operation="${operation[1]}">${escapeHtml(L('查看任务'))} #${operation[1]}</button>`
+                :`${escapeHtml(item.domain_id ?? '—')} / ${escapeHtml(item.job_id ?? '—')}`;
+            return `<tr><td>${escapeHtml(item.created_at)}</td><td>${escapeHtml(item.actor)}</td><td><code>${escapeHtml(item.event)}</code></td><td>${escapeHtml(L.message(item.message))}</td><td>${task}</td></tr>`;
+        }).join('') || L('<tr><td colspan="5" class="muted">还没有操作记录。</td></tr>');
         $('#logs-page').textContent=L.tpl`第 ${logPage} 页 · 共 ${data.total} 条`;$('#logs-prev').disabled=logPage<=1;$('#logs-next').disabled=logPage*100>=data.total;
     }
     async function loadTokens() {
@@ -1587,7 +1627,7 @@ if (document.body.hasAttribute('data-panel')) {
         if(button.dataset.recordDelete){const item=visibleRecords.get(button.dataset.recordDelete);if(item)busy(button,()=>openBulk('delete',null,[recordReference(item)]));}
         if(button.dataset.rawDelete){const item=observedRecords.get(button.dataset.rawDelete);if(item)busy(button,()=>openBulk('delete',null,[recordReference(item)]));}
         if(button.dataset.rawMode){const item=observedRecords.get(button.dataset.rawId);if(item)busy(button,()=>openBulk('set_mode',button.dataset.rawMode,[recordReference(item)]));}
-        if(button.dataset.dnsOperation)busy(button,async()=>{if($('#bulk-dialog').open)$('#bulk-dialog').close();const op=await api(`/api/v1/dns-operations/${button.dataset.dnsOperation}`);$('#detail-title').textContent=L('DNS 修改任务 #')+op.id;$('#detail-content').innerHTML=`<p>${escapeHtml(op.hostname)} · ${escapeHtml({queued:L('已排队'),waiting:L('等待重试'),waiting_domain:L('优选处理中'),completed:L('已完成'),needs_attention:L('需处理'),failed:L('执行失败')}[op.status]??op.status)}</p>${op.progress?`<p class="hint">${escapeHtml(attemptSummary(op.progress).join(' · '))}</p>`:''}${op.last_error?`<p class="record-error">${escapeHtml(L.message(op.last_error))}</p>`:''}<div class="actions">${!op.options?.delete_conflict&&['failed','needs_attention'].includes(op.status)?L.tpl`<button class="secondary" data-dns-retry="${op.id}">重试任务</button>`:''}${op.domain_id?L.tpl`<button class="secondary" data-detail="${op.domain_id}">查看纳管域名</button>`:''}</div>`;const pre=document.createElement('pre');pre.textContent=JSON.stringify({[L("修改前")]:op.before,[L("修改后")]:op.after??L('删除所选记录')},null,2);$('#detail-content').append(pre);$('#detail-dialog').showModal();});
+        if(button.dataset.dnsOperation)busy(button,()=>openDnsOperation(button.dataset.dnsOperation));
         if(button.dataset.dnsRetry)busy(button,async()=>{await api(`/api/v1/dns-operations/${button.dataset.dnsRetry}/retry`,'POST',{});$('#detail-dialog').close();toast(L('重试已提交，执行前仍会核对原记录'));await loadDomains();});
         if(button.dataset.observedDetail){const item=observedRecords.get(button.dataset.observedDetail);if(item){$('#detail-title').textContent=item.hostname;$('#detail-content').replaceChildren();const hint=document.createElement('p');hint.className='hint';hint.textContent=L('从 Cloudflare 只读载入的原有 DNS 记录，解析与归属保持不变。已有 SaaS 可在「已有 SaaS」按当前配置纳管。');const pre=document.createElement('pre');pre.textContent=JSON.stringify(item.record,null,2);$('#detail-content').append(hint,pre);$('#detail-dialog').showModal();}}
         if(button.dataset.dnsMode){$('[name="dns_mode"]',$('#record-form')).value=button.dataset.dnsMode;if(button.dataset.dnsMode!=='preferred'&&$('#record-type').value==='preset')$('#record-type').value='auto';recordPreview();}

@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.53`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.54`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -306,7 +306,7 @@ GET /api/v1/logs?domain_id=42&job_id=123&errors_only=1&page=1&per_page=30
 Authorization: Bearer <API_KEY>
 ```
 
-- `errors_only=1` 仅返回 `job.error`、`dns.error` 和 `change.auto_restore`（切换失败后自动恢复）。传 `0` 或省略时返回所有匹配事件。筛选依据是事件类型，任务重试成功后原错误仍然可查。
+- `errors_only=1` 返回 `job.error`、`dns.error`、`dns.recovery`（接手中断的 DNS 删除）和 `change.auto_restore`。传 `0` 或省略时返回所有匹配事件。任务成功后仍可查历史事件。可用 `GET /api/v1/logs?errors_only=1&event=dns.recovery&hostname=app.example.com` 查找某个域名的中断恢复记录。
 - 各条件取交集。指定 `domain_id` 和 `job_id` 后，其他域名的任务或没有任务编号的日志均不匹配。省略 `job_id` 可查看该域名的全部任务和未关联任务的事件。
 - 结果按日志 ID 降序排列，`data.total` 是筛选后的总数。翻页时把第一页 `data.items[0].id` 作为 `max_id`，其余筛选条件保持不变。例如首条日志编号为 920，第二页追加 `&max_id=920` 并改为 `page=2`。上限包含 920，后来追加的更大编号不会挤动旧页。刷新时去掉上限并从第一页开始。
 - `domain_id`、`job_id` 和 `max_id` 使用正整数。无效编号或无效的 `errors_only` 值返回 HTTP 422。
@@ -382,6 +382,18 @@ Idempotency-Key: switch-domain-12-001
 | 手动重试刚提交 | 0 | 0 | false |
 
 `retry_limit` 为 8。计数对应最近一轮连续失败，成功恢复后保留该轮结果。手动重试清零本轮计数，历史失败仍可查日志。验证轮询使用 `checks`，暂停再继续不会增加重试次数。
+
+### 原生 DNS 删除中断恢复
+
+`GET /api/v1/dns-operations/{id}` 的 `progress` 还包含三个字段，分别记录该任务累计恢复次数和最近一次接手信息。
+
+| 字段 | 含义 | 无恢复记录时 |
+| --- | --- | --- |
+| `recovery_count` | Worker 接手未完成步骤的累计次数，手动重试保留 | `0` |
+| `last_recovery_reason` | `delete_unconfirmed` 表示删除结果未提交，`readback_unfinished` 表示上次只读核验未完成 | `null` |
+| `last_recovery_at` | 最近一次接手的 UTC 时间，如 `2026-12-30T14:56:41Z` | `null` |
+
+每次接手写一条 `dns.recovery`。是否完成以任务的 `status` 和 `dns.completed` 为准。进程被强制结束时可能没有 `dns.error`，此时失败和自动重试计数均可为 0。已记录的普通失败、等待重试和手动重试本身不会增加恢复次数。旧版本已完成任务不补写历史事件。
 
 完整撤销后，`hostname_status` 与 `ssl_status` 返回 `not_required`。这是面板的接入状态。保留或复用的外部主机名可继续存在。再次接入会回到 `pending`。旧版已撤销记录在读取时也适用这一规则。
 

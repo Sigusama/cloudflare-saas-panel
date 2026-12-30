@@ -1,6 +1,24 @@
 # 验证状态与后续规划
 
-当前应用版本为 `0.1.0-beta.53`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+当前应用版本为 `0.1.0-beta.54`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+## beta.54 原生 DNS 删除中断恢复审计
+
+本地使用 PHP 8.4.27、SQLite 3.53.4 和独立 MySQL 8.4.13 实例。Cloudflare 使用模拟客户端。未连接真实账号，未启动原面板或原数据库。
+
+| 本地检查 | SQLite | MySQL |
+|---|---:|---:|
+| 集成与多进程回归 | 1,502 | 默认排序规则 1,500，混合排序规则 1,501 |
+| Chrome 整页回归 | 55 | 55 |
+| 全新安装的 HTTP 检查 | 338 | 336 |
+| 从 beta.53 升级后的 HTTP 检查 | 335 | 334 |
+| 每轮 OpenAPI 请求与响应校验 | 197 | 197 |
+| 成功覆盖的公开操作 | 21 / 21 | 21 / 21 |
+
+- 两库都强制结束独立 Worker 子进程。SQLite 在模拟删除已成功、完成审计插入后但尚未提交时结束，MySQL 在删除已成功、读回尚未返回时结束。另测恢复核验时再次中断、并发 Worker、接手事务锁超时、手动重试和同名重建保护。
+- 核对每次中断只记录一次接手，普通失败和重试计数独立。清理已完成任务的历史载荷后仅保留恢复摘要。中英文桌面与手机宽度均可从筛选后的日志打开恢复任务。
+- 从 beta.53 发行包安装后执行升级，两套库各 24 张表逐行摘要一致，均保留 330 条历史审计、16 条域名记录、5 条 DNS 任务、2 份 DNS 快照、应用密钥和安装锁。再次执行 HTTP 全套测试后，原审计记录仍完整。
+- 125 个 PHP 和 8 个 JavaScript 文件语法检查通过。另通过 44 项翻译、22 项主域名界面检查及 Compose 配置解析。以上为本地源码验证，发布镜像验收结果见 [beta.54 发布记录](https://github.com/Sigusama/cloudflare-saas-panel/releases/tag/v0.1.0-beta.54)。
 
 ## beta.53 数据库检查和删除结果恢复
 

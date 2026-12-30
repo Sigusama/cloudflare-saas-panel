@@ -222,7 +222,9 @@ final class LocalCleanup
             ) ORDER BY o.id".$this->lock,[$cutoff]) as $op){
             if(isset($this->paused[$op['zone_ref']])){continue;}
             $id=(int)$op['id'];$eligible[$id]=true;
-            $this->add('operations',$id,$op['zone_name'].' · '.$op['updated_at'].' UTC',$op);
+            $recovery=json_decode($op['options_json'],true)['worker_recovery']??null;
+            $this->add('operations',$id,$op['zone_name'].' · '.$op['updated_at'].' UTC',$op,1,
+                $recovery?['worker_recovery'=>$recovery]:[]);
         }
         foreach($this->db->run('SELECT * FROM idempotency_requests WHERE created_at<? AND response_json IS NOT NULL ORDER BY owner,request_key'.$this->lock,[$cutoff]) as $row){
             $response=json_decode($row['response_json'],true,512,JSON_THROW_ON_ERROR);
@@ -275,7 +277,9 @@ final class LocalCleanup
                     $this->db->run("DELETE FROM discovery_runs WHERE id=? AND state='completed'",[$id]);
                     break;
                 case 'operations':
-                    $this->db->run("UPDATE dns_operations SET before_json='[]',after_json=NULL,options_json='{}' WHERE id=? AND status='completed'",[$id]);
+                    // Remove record payloads and receipts, retain only the small recovery summary.
+                    $this->db->run("UPDATE dns_operations SET before_json='[]',after_json=NULL,options_json=? WHERE id=? AND status='completed'",
+                        [$args?Validator::json($args):'{}',$id]);
                     break;
                 case 'responses':
                     [$owner,$key,$read]=$args;

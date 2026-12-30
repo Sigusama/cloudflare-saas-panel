@@ -28,6 +28,37 @@ if($mode==='browser-guard'&&str_starts_with(basename($dir),'cf-panel-browser-')
     (new \Panel\Services\DnsGuard($db))->protect('op1',(int)$id,[]);
     exit;
 }
+if(in_array($mode,['interrupt-delete','interrupt-check'],true)){
+    require __DIR__.'/FakeCloudflare.php';
+    $op=$db->one("SELECT * FROM dns_operations WHERE id=? AND action='delete' AND status='queued'",[$id]);
+    if(!$op||!str_ends_with($op['hostname'],'.lock-target.test')){throw new RuntimeException('Missing simulated delete');}
+    $first=$mode==='interrupt-delete';
+    $fake=new FakeCloudflare('lock-target','lock-target.test');
+    $key=$op['record_id'];
+    if($first){$fake->records[$key]=json_decode($op['before_json'],true)[0];}
+    $beforeCommit=$first&&$db->driver==='sqlite';
+    if($beforeCommit){
+        // Stop inside the uncommitted completion transaction, after the
+        // simulated DELETE and the INSERT, exactly as in the live regression.
+        $register=method_exists($db->pdo,'createFunction')?'createFunction':'sqliteCreateFunction';
+        $db->pdo->$register('hold_completion',static function()use($hold,$fake,$key){
+            if(isset($fake->records[$key])){throw new RuntimeException('Record still present');}
+            $hold();
+            return 1;
+        },0);
+        $db->pdo->exec("CREATE TEMP TRIGGER hold_deletion AFTER INSERT ON main.audit_logs
+            WHEN NEW.event='dns.completed' AND NEW.actor='worker' BEGIN SELECT hold_completion(); END");
+    }
+    $fake->beforeRead=static function($path)use($fake,$key,$first,$hold,$beforeCommit){
+        if(!str_ends_with($path,'/dns_records/'.$key)||isset($fake->records[$key])){return;}
+        $deletes=array_filter($fake->requests,fn($q)=>$q['method']==='DELETE');
+        if(count($deletes)!==(int)$first){throw new RuntimeException('Unexpected provider write');}
+        if(!$beforeCommit){$hold();}
+    };
+    $cloud=new \Panel\Services\Cloud($db,new \Panel\Core\Crypto(Config::read()['key']),static fn()=>$fake);
+    (new \Panel\Jobs\Worker($db,$cloud))->once();
+    throw new RuntimeException('Worker missed the interruption point');
+}
 if($mode==='manual'){
     require __DIR__.'/FakeCloudflare.php';
     $fake=new FakeCloudflare('lock-target','lock-target.test');

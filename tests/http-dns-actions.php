@@ -24,6 +24,9 @@ expectHttp($updateQueued['status']===202&&$updateQueued['json']['data']['summary
 $operationId=$updateQueued['json']['data']['items'][0]['operation_id'];
 expectHttp(requestHttp($actionPath,'POST',$updateBody,$updateHeaders,false)['json']['data']===$updateQueued['json']['data']&&(int)$database->value('SELECT COUNT(*) FROM dns_operations')===$queuedBefore+1,'idempotent HTTP retry never queues a second original DNS mutation');
 $detail=requestHttp('/api/v1/dns-operations/'.$operationId,'GET',null,$actionAuth,false);
+$stats=$detail['json']['data']['progress'];
+expectHttp($stats['recovery_count']===0&&$stats['last_recovery_at']===null&&$stats['last_recovery_reason']===null,
+    'public DNS API defaults missing recovery history to zero and null');
 expectHttp($detail['status']===200&&$detail['json']['data']['status']==='queued'&&$detail['json']['data']['before'][0]['priority']===20&&$detail['json']['data']['after'][0]['priority']===35,'public DNS operation detail exposes status and reviewable before/after values');
 expectHttp(requestHttp('/api/v1/dns-operations/'.$operationId,'GET',null,[],false)['status']===401,'anonymous DNS operation access is rejected');
 expectHttp(requestHttp('/api/v1/dns-operations/'.$operationId.'/retry','POST',[],$actionAuth,false)['status']===409,'already queued operations cannot be retried into duplicate execution');

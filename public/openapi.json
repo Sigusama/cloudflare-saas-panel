@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.53",
+    "version": "0.1.0-beta.54",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -2742,7 +2742,7 @@
             "name": "errors_only",
             "in": "query",
             "schema": { "type": "string", "enum": ["0", "1"], "default": "0" },
-            "description": "Set to 1 to include only job.error, dns.error and change.auto_restore audit events, even after a successful retry."
+            "description": "Set to 1 to include job.error, dns.error, dns.recovery and change.auto_restore events, even after a successful retry."
           },
           {
             "name": "max_id",
@@ -4193,6 +4193,21 @@
           "progress": {
             "type": "object",
             "properties": {
+              "recovery_count": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Worker takeovers of unfinished DNS deletions, independent of failed attempts and retries. Never reset by manual retry."
+              },
+              "last_recovery_reason": {
+                "type": ["string", "null"],
+                "enum": ["delete_unconfirmed", "readback_unfinished", null],
+                "description": "Last unfinished step. A missing result does not establish why the previous Worker stopped."
+              },
+              "last_recovery_at": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "description": "UTC time of the most recent takeover, null until the first recovery."
+              },
               "failure_count": {
                 "type": "integer",
                 "minimum": 0,
@@ -4214,6 +4229,9 @@
               }
             },
             "required": [
+              "recovery_count",
+              "last_recovery_reason",
+              "last_recovery_at",
               "failure_count",
               "retry_count",
               "retry_limit",

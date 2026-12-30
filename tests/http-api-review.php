@@ -106,6 +106,15 @@ expectHttp(requestHttp('/api/v1/logs','GET',null,['Authorization: Bearer '.$logO
 // Query historical failures with a logs-only key. A later success must not hide an earlier error.
 $logAuth=['Authorization: Bearer '.$logOnly['key']];
 $auditReview=new \Panel\Services\Audit($database);
+$recoveredId=$database->insert("INSERT INTO dns_operations(zone_ref,record_id,hostname,action,actor,before_json,options_json,status,write_planned)
+    VALUES(?,'recovered-54','recovery-54.test','delete','test','[]',?,'completed',1)",[$rawZone,
+        json_encode(['worker_recovery'=>['count'=>1,'reason'=>'delete_unconfirmed','at'=>'2026-12-30T14:56:41Z']])]);
+$auditReview->write('worker','dns.recovery','DNS #'.$recoveredId.' recovery-54.test · Worker 第 1 次中断恢复 · 删除结果尚未提交 · 2026-12-30T14:56:41Z · 仅核验原记录');
+$recoverLog=requestHttp('/api/v1/logs?errors_only=1&hostname=recovery-54.test&event=dns.recovery','GET',null,$logAuth,false)['json']['data'];
+expectHttp($recoverLog['total']===1&&$recoverLog['items'][0]['event']==='dns.recovery','logs-only API finds interrupted DNS operations by hostname and error filter');
+$stats=requestHttp('/api/v1/dns-operations/'.$recoveredId,'GET',null,$reviewAuth,false)['json']['data']['progress'];
+expectHttp($stats['recovery_count']===1&&$stats['last_recovery_reason']==='delete_unconfirmed'&&$stats['last_recovery_at']==='2026-12-30T14:56:41Z'
+    &&$stats['failure_count']===0&&$stats['retry_count']===0,'public DNS detail distinguishes recovery from failure and retry');
 $actor='audit-review-'.$reviewDomain;
 $auditReview->write($actor,'job.error','First failure token=private-test-value',$reviewDomain,$reviewJob);
 $auditReview->write($actor,'change.auto_restore','Switch failed',$reviewDomain,$reviewJob);

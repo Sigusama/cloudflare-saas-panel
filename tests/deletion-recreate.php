@@ -93,7 +93,10 @@ use Panel\Jobs\Worker;
     $db->run('UPDATE entries SET hostname=?,zone_ref=? WHERE id=?',['a.recreate.test',$zone,$shared]);
     $noCalls=count($cf->requests);
     $contains=fn($plan,$kind,$id)=>count(array_filter($plan['items'],fn($row)=>$row['kind']===$kind&&$row['id']===$id))===1;
-    $db->run("UPDATE dns_operations SET updated_at='2020-01-01 00:00:00' WHERE id=?",[$legacyOp]);
+    $options=json_decode($db->value('SELECT options_json FROM dns_operations WHERE id=?',[$legacyOp]),true);
+    $summary=['count'=>2,'reason'=>'readback_unfinished','at'=>'2020-01-01T00:00:00Z'];
+    $options['worker_recovery']=$summary;
+    $db->run("UPDATE dns_operations SET options_json=?,updated_at='2020-01-01 00:00:00' WHERE id=?",[json_encode($options),$legacyOp]);
     check(!$contains($preview('history'),'operations',$legacyOp),'history cleanup preserves unresolved deletion receipts');
     // Force the operation and its audit into consecutive seconds in a disposable transaction.
     $db->transaction(function()use($db,$legacy,$legacyOp,$zone){
@@ -136,6 +139,8 @@ use Panel\Jobs\Worker;
     check($contains($history,'operations',$legacyOp),'archived origin permits normal history retention');
     $confirm($history);
     check($db->value('SELECT before_json FROM dns_operations WHERE id=?',[$legacyOp])==='[]','original task payload pruned');
+    check(json_decode($db->value('SELECT options_json FROM dns_operations WHERE id=?',[$legacyOp]),true)===['worker_recovery'=>$summary],
+        'history cleanup retains only recovery metadata after removing old task payloads');
     $rejoined=$create($input('legacy','192.0.2.45'));
     check($rejoined===$legacy&&$at('legacy')[0]['content']==='192.0.2.45','rebuild proof survives pruning completed raw task payloads');
     $remove($legacy);

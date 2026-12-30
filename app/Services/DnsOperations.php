@@ -72,8 +72,15 @@ final class DnsOperations
     public function detail(int $id):array
     {
         $row=$this->db->one('SELECT * FROM dns_operations WHERE id=?',[$id]);if(!$row){throw new AppException('DNS 修改任务不存在',404);}
-        $row['progress']=JobPolicy::counts($row);
-        foreach(['before_json','after_json','options_json'] as $field){$row[substr($field,0,-5)]=$row[$field]===null?null:json_decode($row[$field],true);unset($row[$field]);}return $row;
+        foreach(['before_json','after_json','options_json'] as $field){$row[substr($field,0,-5)]=$row[$field]===null?null:json_decode($row[$field],true);unset($row[$field]);}
+        $recovery=$row['options']['worker_recovery']??[];
+        $row['progress']=JobPolicy::counts($row)+[
+            'recovery_count'=>(int)($recovery['count']??0),
+            'last_recovery_reason'=>$recovery['reason']??null,
+            'last_recovery_at'=>$recovery['at']??null,
+        ];
+        unset($row['options']['worker_step']);
+        return $row;
     }
     public function retry(int $id,string $actor):array
     {
@@ -97,22 +104,37 @@ final class DnsOperations
             $changed=$this->db->run("UPDATE dns_operations SET status=?,job_id=?,options_json=?,attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP()
                 WHERE id=? AND status IN ('failed','needs_attention')",[$row['domain_id']?'waiting_domain':'queued',$row['job_id'],Validator::json($options),$id]);
             if(!$changed->rowCount()){throw new AppException('只有失败或待处理的 DNS 任务可以重试',409);}
-            if($readback&&!(new DnsGuard($this->db))->deleting($row)){$this->beginDelete($row,$options);}
+            $guard=new DnsGuard($this->db);
+            if($readback&&!$guard->deleting($row)){
+                $guard->protect('del'.$id,(int)$row['zone_ref'],$options['entry_cleanup']??[]);
+            }
             (new Audit($this->db))->write($actor,'dns.retry','重试 DNS 修改任务 #'.$id.'，仍核对原始基线');
             return ['operation_id'=>$id];
         });
     }
     public function once():bool
     {
-        $op=$this->db->one("SELECT * FROM dns_operations WHERE status IN ('queued','waiting','waiting_domain') AND run_at<=UTC_TIMESTAMP() ORDER BY (status='queued') DESC,run_at,id LIMIT 1");
+        $op=$this->db->one("SELECT id,zone_ref FROM dns_operations WHERE status IN ('queued','waiting','waiting_domain') AND run_at<=UTC_TIMESTAMP() ORDER BY (status='queued') DESC,run_at,id LIMIT 1");
         if(!$op){return false;}
         $lock='cf_panel_dns_'.$op['zone_ref'];if(!$this->db->acquireLock($lock)){return false;}
-        $guard=new DnsGuard($this->db);
-        $readOnly=$declined=false;
         try{
+            // Re-read under the zone lock. A different owner may have finished
+            // the selected operation while we were acquiring the lock.
+            $op=$this->db->one("SELECT * FROM dns_operations WHERE id=? AND status IN ('queued','waiting','waiting_domain') AND run_at<=UTC_TIMESTAMP()",[$op['id']]);
+            if(!$op){return false;}
+            $guard=new DnsGuard($this->db);
             $readOnly=$op['action']==='delete'&&(bool)$op['write_planned'];
+            // If recording the takeover fails, leave the prior intent intact.
+            // No provider I/O or failure/retry accounting until it commits.
+            if($readOnly){$this->beginReadback($op,$guard);}
+            return $this->execute($op,$guard,$readOnly);
+        }finally{$this->db->releaseLock($lock);}
+    }
+    private function execute(array $op,DnsGuard $guard,bool $readOnly):bool
+    {
+        $declined=false;
+        try{
             $zone=(new ZoneRecords($this->db))->zone((int)$op['zone_ref'],true);$options=json_decode($op['options_json'],true);$before=json_decode($op['before_json'],true);$after=$op['after_json']===null?null:json_decode($op['after_json'],true);
-            if($readOnly&&!$guard->deleting($op)){$this->beginDelete($op,$options);}
             if(!$op['domain_id']&&!$readOnly){
                 (new DnsProtection($this->db))->mutation($zone,$options['selected_record']??$before[0],$after);
             }
@@ -165,6 +187,9 @@ final class DnsOperations
                 $changed=$this->db->run("UPDATE dns_operations SET status=?,attempts=?,last_error=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND)
                     WHERE id=? AND status IN ('queued','waiting','waiting_domain')",[$status,$attempt,$message,JobPolicy::backoff($attempt,$e instanceof AppException?$e->retryAfter:null),$op['id']]);
                 if(!$changed->rowCount()){return;}
+                if($op['action']==='delete'){
+                    $this->db->run("UPDATE dns_operations SET options_json=JSON_REMOVE(options_json,'$.worker_step') WHERE id=?",[$op['id']]);
+                }
                 if($declined){
                     $guard->finish('del'.$op['id']);
                     $this->db->run('UPDATE dns_operations SET write_planned=0 WHERE id=?',[$op['id']]);
@@ -176,13 +201,43 @@ final class DnsOperations
                 (new Audit($this->db))->write('worker','dns.error','DNS #'.$op['id'].' '.$op['hostname'].' '.$op['action'].' #'.$attempt.'：'.$message,$op['domain_id']?(int)$op['domain_id']:null,$op['job_id']?(int)$op['job_id']:null);
             });
             return true;
-        }finally{$this->db->releaseLock($lock);}
+        }
     }
     private function beginDelete(array $op,array $options):void
     {
         $this->db->writeWithRetry(function()use($op,$options){
-            $this->db->run('UPDATE dns_operations SET write_planned=1 WHERE id=?',[$op['id']]);
+            $options['worker_step']='delete';
+            $this->db->run('UPDATE dns_operations SET write_planned=1,options_json=? WHERE id=?',[Validator::json($options),$op['id']]);
             (new DnsGuard($this->db))->protect('del'.$op['id'],(int)$op['zone_ref'],$options['entry_cleanup']??[]);
+        });
+    }
+    /** A handled failure closes its step in the same transaction as dns.error.
+     * An open step therefore means its result was never durably recorded.
+     * We cannot infer whether a process exit or a database failure caused it. */
+    private function beginReadback(array $op,DnsGuard $guard):void
+    {
+        $this->db->writeWithRetry(function()use($op,$guard){
+            $options=json_decode($op['options_json'],true,512,JSON_THROW_ON_ERROR);
+            if(!$guard->deleting($op)){
+                $guard->protect('del'.$op['id'],(int)$op['zone_ref'],$options['entry_cleanup']??[]);
+            }
+            $step=$options['worker_step']??null;
+            // An unfinished initial delete from beta.53 has no explicit step.
+            if($step===null&&$op['status']==='queued'&&!(int)$op['attempts']&&!$op['last_error']&&!isset($options['manual_retry_at'])){
+                $step='delete';
+            }
+            if($step==='delete'||$step==='readback'){
+                $count=(int)($options['worker_recovery']['count']??0)+1;
+                $reason=$step==='delete'?'delete_unconfirmed':'readback_unfinished';
+                $at=gmdate('Y-m-d\TH:i:s\Z');
+                $options['worker_recovery']=['count'=>$count,'reason'=>$reason,'at'=>$at];
+                $why=$step==='delete'?'删除结果尚未提交':'上次只读核验未完成';
+                (new Audit($this->db))->write('worker','dns.recovery',
+                    'DNS #'.$op['id'].' '.$op['hostname'].' · Worker 第 '.$count.' 次中断恢复 · '.$why.' · '.$at.' · 仅核验原记录',
+                    $op['domain_id']?(int)$op['domain_id']:null,$op['job_id']?(int)$op['job_id']:null);
+            }
+            $options['worker_step']='readback';
+            $this->db->run('UPDATE dns_operations SET options_json=? WHERE id=?',[Validator::json($options),$op['id']]);
         });
     }
     private function matchesChanges(array $record,array $changes):bool
@@ -226,7 +281,8 @@ final class DnsOperations
         $this->db->writeWithRetry(function()use($op,$record,$archived,$refresh,$fresh,$selected,$recovered):void{
             if($op['action']==='delete'){(new DnsGuard($this->db))->finish('del'.$op['id']);}
             if($selected){(new DnsGuard($this->db))->protect('op'.$op['id'],(int)$op['zone_ref'],$selected);}
-            $this->db->run("UPDATE dns_operations SET status='completed',last_error=NULL WHERE id=?",[$op['id']]);
+            $this->db->run("UPDATE dns_operations SET status='completed',last_error=NULL,
+                options_json=CASE WHEN action='delete' THEN JSON_REMOVE(options_json,'$.worker_step') ELSE options_json END WHERE id=?",[$op['id']]);
             $cache=$this->db->one('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=? FOR UPDATE',[$op['zone_ref']]);
             if($cache){
                 $rows=array_values(array_filter(json_decode($cache['records_json'],true),fn($r)=>$r['id']!==$op['record_id']

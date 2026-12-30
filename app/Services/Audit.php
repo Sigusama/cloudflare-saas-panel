@@ -25,9 +25,9 @@ final class Audit
         $errorsOnly=$filters['errors_only']??'0';
         if (!in_array($errorsOnly,['0','1'],true)) { throw new AppException('仅查看错误参数必须是 0 或 1'); }
         // Read the original event even if the job has subsequently succeeded.
-        if ($errorsOnly==='1') { $where[]="event IN ('job.error','dns.error','change.auto_restore')"; }
+        if ($errorsOnly==='1') { $where[]="event IN ('job.error','dns.error','dns.recovery','change.auto_restore')"; }
         if (!empty($filters['hostname'])) {
-            $where[]="(domain_id IN (SELECT id FROM domains WHERE hostname LIKE ?) OR (event='dns.error' AND message LIKE ?))";
+            $where[]="(domain_id IN (SELECT id FROM domains WHERE hostname LIKE ?) OR (event IN ('dns.error','dns.recovery') AND message LIKE ?))";
             $search='%'.mb_substr((string)$filters['hostname'],0,253).'%';$params[]=$search;$params[]=$search;
         }
         if (!empty($filters['event'])) { $where[]='event LIKE ?';$params[]=mb_substr((string)$filters['event'],0,100).'%'; }

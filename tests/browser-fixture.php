@@ -163,9 +163,11 @@ if($mode==='multiple'){
     }
     $now++;
     if($db->driver==='mysql'){$db->run('SET TIMESTAMP = '.$now);}
-    $db->run("INSERT INTO dns_operations(zone_ref,record_id,hostname,action,actor,before_json,options_json,status,write_planned)
+    $recovered=$db->insert("INSERT INTO dns_operations(zone_ref,record_id,hostname,action,actor,before_json,options_json,status,write_planned)
         VALUES(1,'gone','removed.first.test','delete','test',?,?,'completed',1)",[
-        json_encode([['id'=>'gone','name'=>'removed.first.test','type'=>'A','content'=>'192.0.2.37']]),json_encode(['entry_versions'=>[4=>1,6=>1]])]);
+        json_encode([['id'=>'gone','name'=>'removed.first.test','type'=>'A','content'=>'192.0.2.37']]),json_encode(['entry_versions'=>[4=>1,6=>1],
+            'worker_recovery'=>['count'=>2,'reason'=>'readback_unfinished','at'=>'2026-12-30T14:57:03Z']])]);
+    $audit->write('worker','dns.recovery','DNS #'.$recovered.' removed.first.test · Worker 第 2 次中断恢复 · 上次只读核验未完成 · 2026-12-30T14:57:03Z · 仅核验原记录');
     $receipt=$db->value("SELECT created_at FROM dns_operations WHERE record_id='gone'");
     $previous=$cache->snapshot(1)['synced_at'];
     $session=[];

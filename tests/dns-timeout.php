@@ -28,7 +28,15 @@ function holdDnsTestLock(Database $db,string $kind,int $id,int $ms=0):Closure
     if(!is_resource($process)){throw new RuntimeException('Could not start lock peer');}
     while(($line=fgets($pipes[1]))!==false&&trim($line)!=='locked'){}
     if($line===false){throw new RuntimeException('Lock peer failed: '.stream_get_contents($pipes[2]));}
-    return static function()use($pipes,$process){
+    return static function()use($pipes,$process,$kind){
+        if(in_array($kind,['interrupt-delete','interrupt-check'],true)){
+            if(!proc_terminate($process,9)){throw new RuntimeException('Could not terminate the isolated Worker');}
+            // Keep stdin open until the child has exited so EOF cannot resume it.
+            $error=stream_get_contents($pipes[2]);
+            foreach($pipes as $pipe){fclose($pipe);}
+            if(proc_close($process)===0||trim($error)!==''){throw new RuntimeException('Worker exit: '.$error);}
+            return;
+        }
         fclose($pipes[0]);fclose($pipes[1]);$error=stream_get_contents($pipes[2]);fclose($pipes[2]);
         if(proc_close($process)!==0||trim($error)!==''){throw new RuntimeException('Lock peer exit: '.$error);}
     };
@@ -117,6 +125,7 @@ function holdDnsTestLock(Database $db,string $kind,int $id,int $ms=0):Closure
         $db->run("DELETE FROM settings WHERE name=? AND value='fixture'",[$collision]);
     }
     $ops=new \Panel\Services\DnsOperations($conn,$source);
+    $recoveries=$events('dns.recovery');
     $pendingRow=$ops->detail($pending);
     $snapshot=$cache->snapshot($zone);
     check($pendingRow['status']==='waiting'&&$pendingRow['attempts']===1&&str_contains($pendingRow['last_error'],'只读取')
@@ -166,6 +175,8 @@ function holdDnsTestLock(Database $db,string $kind,int $id,int $ms=0):Closure
     $worker->once();
     check($ops->detail($pending)['status']==='completed'&&!$cache->paused($zone)&&$deleteCount()===$calls+1
         &&$events('dns.error')===$errors+$limit+1,'manual reconciliation preserves every failure and consumes only its guard');
+    check($events('dns.recovery')===$recoveries&&$ops->detail($pending)['progress']['recovery_count']===0,
+        'caught commit failures, readback backoff and manual retries are not interrupted Worker takeovers');
 
     // A beta.52 failure has intent and a stale cached ID, but no guard yet.
     [$draft,$legacy,$oldName]=$seed('pre-upgrade',false);
@@ -180,6 +191,9 @@ function holdDnsTestLock(Database $db,string $kind,int $id,int $ms=0):Closure
         &&in_array('new-id',array_column($cache->snapshot($zone)['records'],'id'),true)&&!$preview($draft)[0],
         'upgrade recovers stale cache without deleting a replacement or its entry');
     unset($cf->records['new-id']);
+    check($events('dns.recovery')===$recoveries,'legacy manual retries are not inferred as crashes');
+
+    require __DIR__.'/worker-recovery.php';
 
     [$draft,$interrupted]=$seed('interrupted',false);
     $db->run("UPDATE dns_operations SET write_planned=1 WHERE id=?",[$interrupted]);
@@ -188,6 +202,7 @@ function holdDnsTestLock(Database $db,string $kind,int $id,int $ms=0):Closure
     check($ops->detail($interrupted)['status']==='needs_attention'&&!$cache->paused($zone)&&!$cache->snapshot($zone)['loaded']
         &&$cf->records['interrupted']['content']==='192.0.2.99'&&$deleteCount()===$calls,
         'interrupted intent and changed provider record invalidate stale cache without a zone-wide permanent hold');
+    check($ops->detail($interrupted)['progress']['recovery_count']===1,'legacy interrupted initial intent is counted even when readback finds a conflict');
     rejects(fn()=>$ops->retry($interrupted,'user:1'),409,'a changed ID requires a new preview rather than replay');
 
     // The other connection blocks both completion and writing an error. Only
@@ -205,9 +220,12 @@ function holdDnsTestLock(Database $db,string $kind,int $id,int $ms=0):Closure
     finally{ini_set('error_log',$oldLog);if($peer){$peer();$peer=null;}$cf->beforeRead=null;}
     check($cache->paused($zone)&&$cache->paused($alias)&&!$preview($draft)[0]&&!isset($cf->records['blocked-commit'])
         &&$events('dns.completed')===$completed&&$events('dns.error')===$errors,'write timeout preserves both guards without partial audit commits');
+    $beforeRecovery=$events('dns.recovery');
     $restartDb=new Database($cfg);
     $next=new Worker($restartDb,new Cloud($restartDb,$crypto,$factory));
     $next->once();$next->once();
+    check($events('dns.recovery')===$beforeRecovery+1&&$ops->detail($locked)['progress']['recovery_count']===1,
+        'losing both completion and failure commits leaves exactly one unconfirmed result to reconcile');
     check($deleteCount()===$calls+1&&$events('dns.completed')===$completed+1&&$ops->detail($locked)['status']==='completed'
         &&!$cache->paused($zone)&&!$cache->paused($alias)&&$db->value('SELECT deleted_at FROM entries WHERE id=?',[$draft]),
         'worker restart completes confirmed deletion and selected cleanup exactly once after a real lock timeout');

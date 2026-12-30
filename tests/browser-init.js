@@ -443,6 +443,24 @@ async function checkPanel(browser, mode, locale, width, url, password) {
                 await visible('#refresh:enabled');
                 await ready();
             }
+            await go('logs');
+            await visible('#logs-rows [data-dns-operation]');
+            await one('#log-filter-form [name="hostname"]').fill('removed.first.test');
+            await one('#log-filter-form [name="errors_only"]').check();
+            const filtered=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/logs'&&new URL(r.url()).searchParams.get('errors_only')==='1');
+            await click('#log-filter-form button');
+            await filtered;
+            await page.waitForFunction(()=>document.querySelectorAll('#logs-rows tr').length===1);
+            assert.match(await one('#logs-rows').textContent(),locale==='en'?/Worker recovery #2/:/第 2 次中断恢复/);
+            await click('#logs-rows [data-dns-operation]');
+            await visible('#detail-content .dns-recovery');
+            const recovery=await one('#detail-content').textContent();
+            assert.match(recovery,locale==='en'?/Interruption recoveries 2/:/中断恢复次数 2/);
+            assert.match(recovery,locale==='en'?/previous read-only check did not finish/:/上次只读核验未完成/);
+            assert.match(recovery,/2026-12-30T14:57:03Z/);
+            assert.equal(await one('#detail-content [data-dns-retry]').count(),0);
+            await close('detail-dialog');
+            console.log('PASS recovered DNS operation accessible from filtered audit log',locale,width);
             await go('entries');
             await one('#entries-list .list-item').first().waitFor({state:'visible'});
             assert.equal(await one('#entries-list .list-item').count(),6);
