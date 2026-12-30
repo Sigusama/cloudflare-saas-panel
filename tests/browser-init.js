@@ -461,6 +461,11 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             assert.ok(preview.data.preview_token,'cross-second preview must be confirmable');
             await visible('#confirm-account-cleanup:enabled');
             assert.equal(await one('#cleanup-scope').inputValue(),'resources');
+            assert.equal(preview.data.totals.recheck_receipts,1);
+            const receipt=one('#account-cleanup-list .cleanup-account').filter({hasText:'legacy.second.test'});
+            assert.match(await receipt.locator('small').textContent(),locale==='en'?/Recheck receipts for archived entries × 1/:/已归档入口的核验凭据 × 1/);
+            assert.doesNotMatch(JSON.stringify(preview.data),/legacy-provider-id|nonce|binding/);
+            console.log('PASS legacy recheck receipt listed without provider data '+locale+' '+page.viewportSize().width);
             assert.match(await one('#account-cleanup-list').textContent(),/Removed <i>draft<\/i>.*removed\.first\.test/);
             const skippedDraft=one('#account-cleanup-list .cleanup-account').filter({hasText:'Replacement draft'});
             assert.match(await skippedDraft.locator('.cleanup-skip').textContent(),locale==='en'?/matches this entry and revision/:/当前入口和版本/);

@@ -15,11 +15,15 @@ final class EntryReferences
     private array $historyOnly=[];
     private array $reviewable=[];
     private array $released=[];
+    private array $entryStates=[];
+    private array $consumers=[];
 
     public function __construct(private Database $db)
     {
-        foreach($db->run('SELECT id,hostname,zone_ref FROM entries WHERE hostname IS NOT NULL') as $entry){
-            $this->aliases[self::name($entry['hostname'])]=$entry;
+        foreach($db->run('SELECT id,hostname,zone_ref,active,deleted_at FROM entries') as $entry){
+            if($entry['hostname']!==null){$this->aliases[self::name($entry['hostname'])]=$entry;}
+            $this->entryStates[(int)$entry['id']]=$entry['deleted_at']===null?'current':
+                ($entry['active']||$entry['hostname']!==null||$entry['zone_ref']!==null?'reserved':'retired');
         }
         foreach($db->run('SELECT entry_id FROM entry_routes') as $r){$this->routes[(int)$r['entry_id']]=true;}
         $this->add((int)((new Settings($db))->read()['entry_id']??0),'default');
@@ -54,7 +58,11 @@ final class EntryReferences
 
     private function add(int $id,string $source,string $kind='active'):void
     {
-        if($id>0){$this->sources[$id][$source]=$kind;}
+        if($id<=0){return;}
+        $this->sources[$id][$source]=$kind;
+        if($kind==='history'&&isset($this->released[$source])){
+            $this->consumers[$this->released[$source]][$id]=true;
+        }
     }
 
     private function alias(?string $name,string $source,string $kind='active'):void
@@ -138,7 +146,9 @@ final class EntryReferences
                 $other=$d['hostname_created']||isset($resources[$id])||$d['status']!=='unmanaged';
                 if($host&&!$other&&$d['adopted']&&!isset($this->routes[(int)$d['entry_id']])){
                     $this->reviewable[$id]=true;
-                    if(isset($receipts[$id])&&($receipts[$id]['binding']??null)===HostnameRecheck::binding($d)){
+                    if(isset($receipts[$id])&&$receipts[$id]['binding']===HostnameRecheck::binding($d)
+                        &&$receipts[$id]['name']===self::name($d['hostname'])
+                        &&$receipts[$id]['host']===($d['cf_hostname_id']?:($remote['id']??null))){
                         $this->released[$source]=$id;
                         $host=false;
                     }
@@ -165,6 +175,25 @@ final class EntryReferences
     public function releasedFor(int $entry):array
     {
         return array_values(array_intersect_key($this->released,$this->sources[$entry]??[]));
+    }
+
+    /** A receipt may also release an alias found in a frozen DNS chain.
+     * Disabled entries and reserved prefixes still need their evidence. */
+    public function retiredRelease(int $domain):bool
+    {
+        if(empty($this->consumers[$domain])){return false;}
+        foreach($this->consumers[$domain] as $entry=>$_){
+            if(($this->entryStates[$entry]??null)!=='retired'||isset($this->routes[$entry])){return false;}
+        }
+        return true;
+    }
+
+    public function wouldRestoreProtection(int $domain):bool
+    {
+        foreach($this->consumers[$domain]??[] as $entry=>$_){
+            if(($this->entryStates[$entry]??null)==='current'&&!isset($this->routes[$entry])){return true;}
+        }
+        return false;
     }
 
     public function historicalAdoption(int $domain):bool

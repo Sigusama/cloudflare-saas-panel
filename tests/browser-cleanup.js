@@ -69,11 +69,23 @@ module.exports=async function checkCleanup({browser,url,password,php,flags,optio
         assert.equal(changed,409);
         assert.equal(result.error.code,'cleanup_preview_changed');
         const [,blocked]=await action(retry,'preview');
-        assert.equal(blocked.data.preview_token,null);
+        assert.deepEqual(blocked.data.totals,{recheck_receipts:1});
+        assert.deepEqual(blocked.data.items.map(item=>item.name),['legacy.second.test']);
         assert.ok(blocked.data.skipped.some(item=>item.reason==='dns_sync_pending'));
-        assert.ok(await page.locator(confirm).isHidden());
         const logs=(await (await ctx.request.get(url+'/api/v1/logs?per_page=100')).json()).data.items;
         assert.ok(!logs.some(x=>['entry.invalid_archived','local.history_cleaned'].includes(x.event)));
         console.log('PASS database write timeout requires a new cleanup preview, rejects replay and protects pending entries');
+        await page.locator(confirm+':enabled').waitFor();
+        const [ok,cleaned]=await action(confirm,'confirm');
+        assert.equal(ok,200);
+        assert.deepEqual(cleaned.data.totals,{recheck_receipts:1});
+        await click('#cancel-account-cleanup');
+        const [,empty]=await action('#preview-entry-cleanup','preview');
+        assert.equal(empty.data.preview_token,null);
+        assert.ok(await page.locator(confirm).isHidden());
+        const after=(await (await ctx.request.get(url+'/api/v1/logs?per_page=100')).json()).data.items;
+        assert.equal(after.filter(x=>x.event==='local.history_cleaned').length,1);
+        assert.ok(!after.some(x=>['entry.invalid_archived','entry.protection_restored'].includes(x.event)));
+        console.log('PASS confirm only the unused receipt, preserve held entries, and preview an empty list');
     }finally{await ctx.close();}
 };

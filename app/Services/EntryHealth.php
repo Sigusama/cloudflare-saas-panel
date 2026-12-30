@@ -288,9 +288,11 @@ final class EntryHealth
     public function archive(array $entry,string $actor,string $reason):void
     {
         $id=(int)$entry['id'];
+        $domains=$this->references()->releasedFor($id);
         $changed=$this->db->run("UPDATE entries SET active=0,deleted_at=UTC_TIMESTAMP(),hostname=NULL,zone_ref=NULL
             WHERE id=? AND target_version=? AND deleted_at IS NULL AND active=1",[$id,(int)$entry['target_version']]);
         if(!$changed->rowCount()){throw new AppException('待清理的数据已变化，请重新预览',409,'cleanup_preview_changed');}
+        HostnameRecheck::afterArchive($this->db,$domains);
         (new Audit($this->db))->write($actor,'entry.invalid_archived','归档失效优选入口 #'.$id.' '.$entry['name'].' → '.self::target($entry).' · '.$reason);
     }
 }

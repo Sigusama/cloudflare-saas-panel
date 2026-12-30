@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.51`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.52`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -66,13 +66,17 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 | scope | 内容 |
 | --- | --- |
 | `accounts` | 原有已删除账号清理 |
-| `resources` | 经核实的失效优选入口、已解除引用的自动回源、未部署或已核实全部解析删除凭据的旧入口名称、有删除凭据的过期 DNS 缓存 |
+| `resources` | 经核实的失效优选入口、已解除引用的自动回源、可释放的旧入口名称、有删除凭据的过期 DNS 缓存、已无入口依赖的历史核验凭据 |
 | `zones` | 无业务引用的不可用主域名，移除快照并隐藏，保留同步标识 |
 | `history` | 提交 `{"scope":"history","days":30}`，可选 7、30 或 90 天。保留每个主域名的最新有效扫描和未完成任务。旧写请求的幂等键继续防止重复提交，已清理详情返回 409 `history_expired` |
 
 在后三个范围，`items` 返回 `kind`、`id`、`name`、`count`，`totals` 按类型计数。计划与时间截止点绑定，不能提交任意行号。
 
 `resources` 也会识别解除纳管后通过面板删除原生 DNS 遗留的自动回源，以及仅被归档的关云或开云记录选过、从未部署的已删除入口。仅解除纳管、删除凭据不符、仍有同名路由或快照待同步时不会释放回源。确认时会重新计算计划，数据变化返回 409。归档前，`history` 会保留这些回源的删除凭据。已部署入口的删除凭据也会保留至释放前缀。预览沿用 `kind=entries`，不会向客户端返回部署快照或原 DNS 内容。
+
+在 `scope=resources` 的预览中，`kind=recheck_receipts` 表示已归档入口遗留的核验凭据。`id` 是历史域名编号，`name` 是域名，`totals.recheck_receipts` 是待清理的凭据数。预览不返回凭据内容。若没有这类项目，汇总中省略该字段。
+
+确认时只提交本轮预览令牌和 `confirm=true`，无需提交域名 ID。凭据被替换、出现新依赖或同步暂停后，旧计划失效。单独清理历史核验凭据不访问 Cloudflare。确认成功会在 `local.history_cleaned` 中记录清理数量，保留原始域名快照和历史日志。
 
 ## 重新核验已解除纳管的主机名
 
@@ -82,7 +86,7 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 2. `POST /api/admin/entries/recheck/preview` 提交 `{"domain_id":123}`。服务端根据原始快照查询 Cloudflare。核验通过时返回域名、入口编号和名称、原主机名 ID、SaaS 与 DNS 主域名、演示标识和 `preview_token`。
 3. 同一会话在 5 分钟内向 `POST /api/admin/entries/recheck/confirm` 提交 `{"confirm":true,"preview_token":"上一步的令牌"}`。再次核验后返回 `released=true`，并追加 `entry.protection_released` 审计。该操作不删除入口。
 
-令牌失效返回 409 `recheck_expired`。配置、引用或快照变化返回 409 `recheck_changed`。原 ID 仍存在、同名资源或列表不完整返回 409 `recheck_occupied`。权限、限流和连接错误保留原错误信息，需重新预览。入口删除与闲置资源确认会对依赖该核验结果的入口再次发起只读检查。若重新发现资源或最终云端检查失败，原凭据作废并记录 `entry.protection_restored`。
+令牌失效返回 409 `recheck_expired`。配置、引用或快照变化返回 409 `recheck_changed`。原 ID 仍存在、同名资源或列表不完整返回 409 `recheck_occupied`。权限、限流和连接错误保留原错误信息，需重新预览。入口删除与闲置资源确认会对依赖该核验结果的入口再次发起只读检查。重新发现资源或最终云端检查失败时，原凭据作废。仅当未归档入口实际恢复保护时才追加 `entry.protection_restored`，同一凭据只记录一次。
 
 ## 优选入口检查与清理
 

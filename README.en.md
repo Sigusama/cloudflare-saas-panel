@@ -19,7 +19,7 @@
 A PHP panel for Cloudflare for SaaS. Manage custom hostnames, DNS records, TXT validation, entry hostnames, and origin settings in one place. New installations can use MySQL or SQLite.
 
 > [!IMPORTANT]
-> **[0.1.0-beta.51](CHANGELOG.md)** If you deleted a SaaS hostname in Cloudflare after removing it from management, you can now recheck cloud resources and release the old reference. The panel keeps the entry, snapshots and audit history.
+> **[0.1.0-beta.52](CHANGELOG.md)** Archiving an entry now removes recheck receipts that no other entry needs. A hostname that reappears triggers a restoration audit only when protection actually resumes. Use **Preview unused resources** to review leftovers from older installations.
 
 <a id="preview"></a>
 
@@ -88,7 +88,7 @@ Manage records by zone. Preview edits, deletions, and mode changes before submit
 - Use **Preview unused resources** on the entry page to review missing targets left by earlier DNS deletions. Sync the target and entry zones first. Review all proposed actions before confirming. Saving an entry invalidates earlier receipts, even if you switch its target back. A new entry cannot inherit a receipt by reusing a name. Receipts from beta.37 and earlier lack a revision, so cleanup skips those entries. You can remove them manually after review. Seeing an A, AAAA or CNAME at the target again during sync also invalidates older receipts.
 - If you see **DNS sync incomplete**, open the affected zone and choose **Sync all DNS**. The panel waits one second before the first retry and two seconds before the second. If both retries fail, it stops. Preview cleanup again after a successful sync. Other zones remain eligible for cleanup.
 - HTTPS checks allow 3 to 30 seconds per address and default to 12 seconds. After a short retry without a response, a switch normally waits 20 seconds and then checks DNS, the origin and HTTPS again. Domain details retain the last 32 attempts and any available CF-Ray IDs.
-- To review older reservations, sync the entry’s zone and preview **Broken entries, unused origins, entry names and stale DNS**. The panel retains names for external records, incomplete deletion evidence, stale snapshots, remaining dependencies and replacement records. Cleanup is local and preserves the audit log.
+- To review older reservations, sync the entry’s zone and preview **Unused entries and origins, stale DNS and recheck receipts**. The panel retains names for external records, incomplete deletion evidence, stale snapshots, remaining dependencies and replacement records. Cleanup is local and preserves the audit log.
 - For old scans and completed tasks, keep the last 7, 30 (default) or 90 days. The latest valid scan for each zone, failed tasks, rollback data, audit logs and duplicate write protection are retained. The five-minute preview expires if the scope or reviewed data changes. Cleanup is local and permanent and requires confirmation.
 - Business DNS, SaaS, and entry DNS may use different accounts. Ordinary DNS management remains available when a business zone has no SaaS fallback origin.
 - Select records across pages within one zone. Validate versions, pending tasks, and ownership per item; failures do not block other items. Submissions support idempotency and batch auditing.
@@ -106,11 +106,11 @@ Cloudflare is the only implemented DNS provider. DNSPod and other providers are 
 
 The pull commands below require a published tag. Check [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases) or [build from source](docs/DEPLOYMENT.md#local-build) if the tag is pending.
 
-Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.51/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
+Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.52/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
 
 ```sh
 mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.51/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.52/compose.yaml
 ```
 
 ### SQLite (default)
@@ -140,14 +140,14 @@ Copy the one-time token from the Web logs, open `http://localhost:8080/install` 
 
 ## Upgrade and keep your data
 
-Upgrading from beta.45 through beta.50 preserves scan progress and audit logs without a schema change. Let pending writes finish and stop both Web and Worker before upgrading them together. Keep the volumes, application key and `.env`. Docker handles older migrations automatically. For manual installations, run `php bin/console.php migrate`. If upgrading from beta.44 or earlier, avoid running both versions at once because beta.45 changed the scope of MySQL locks to individual databases. After upgrading, sync all DNS records in both the entry and target zones before previewing cleanup again.
+Upgrading from beta.45 through beta.51 preserves scan progress and audit logs without a schema change. Let pending writes finish and stop both Web and Worker before upgrading them together. Keep the volumes, application key and `.env`. Docker handles older migrations automatically. For manual installations, run `php bin/console.php migrate`. If upgrading from beta.44 or earlier, avoid running both versions at once because beta.45 changed the scope of MySQL locks to individual databases. After upgrading, sync all DNS records in both the entry and target zones before previewing cleanup again.
 
 Back up `.env`, the Compose file and your data. Keep the original directory, project name and storage paths. When adopting the unified file from a previous release, replace the service definition with the new `compose.yaml` in the same directory.
 
 - **SQLite** Stop Web and worker before backing up the entire `./data` directory or your custom `PANEL_DATA_DIR`. The previous `PANEL_SQLITE_IMAGE` setting still works if `PANEL_IMAGE` is unset.
 - **MySQL** Back up the database and private configuration. For the previous default volumes, keep your original passwords and add both `COMPOSE_PROFILES=mysql` and `PANEL_DATA_DIR=panel_storage` to the existing `.env` before the first start. Avoid `docker compose down -v`, which deletes volumes.
 
-Set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.51` in the existing `.env` and run the following commands.
+Set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.52` in the existing `.env` and run the following commands.
 
 ```sh
 docker compose pull
@@ -280,6 +280,12 @@ Configuration exports omit adoption baselines and live ownership. To take over e
 3. Select **Confirm release** to repeat the read-only checks. A replacement with the same name, remaining DNS records, missing permissions or a timeout keep the entry protected.
 4. Remove the local entry separately or choose **Preview unused resources**. Cleanup still requires a matching entry revision and DNS deletion receipt. The panel checks cloud resources again before removal. DNS deletion leaves these entries in place for separate review.
 
+### Clean up recheck receipts from older versions
+
+If you released protection and deleted an entry on beta.51, open **Preview unused resources** on the preferred entries page. Review the domains and IDs under **Recheck receipts for archived entries**. Check the rest of the list as well. Confirmation applies to all eligible items in that preview. Canceling leaves the data unchanged.
+
+Receipts still needed by other entries or aliases stay in place. Removing a receipt preserves Cloudflare records, historical snapshots and previous audit events.
+
 <a id="docs"></a>
 
 ## Documentation
@@ -298,7 +304,7 @@ The detailed documents below are currently maintained in Simplified Chinese.
 
 ## Testing and development
 
-Run `node tests/browser-init.js` for full dashboard initialization checks and `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.51`.
+Run `node tests/browser-init.js` for full dashboard initialization checks and `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.52`.
 
 Run `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` to verify SQLite installation and persistence. Version-specific results are recorded in the [verification status](docs/IMPLEMENTATION_STATUS.md). CI results for published commits are available in [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml).
 

@@ -19,16 +19,18 @@ final class HostnameRecheck
             $d['cf_hostname_id'],$d['remote_json'],$d['applied_config']]));
     }
 
-    public static function receipts(Database $db):array
+    public static function receipts(Database $db,bool $lock=false):array
     {
         $items=[];
-        $rows=$db->all("SELECT name,value FROM settings WHERE name LIKE 'saas!_absent!_%' ESCAPE '!' ORDER BY name");
+        $rows=$db->all("SELECT name,value FROM settings WHERE name LIKE 'saas!_absent!_%' ESCAPE '!' ORDER BY name".($lock?' FOR UPDATE':''));
         if(!$rows){return [];}
         $demo=$db->value("SELECT value FROM settings WHERE name='preview_mode'")==='1';
         foreach($rows as $row){
             $r=json_decode($row['value'],true);
-            if(($r['demo']??null)===$demo&&isset($r['domain'],$r['name'],$r['host'],$r['dns'],$r['nonce'])
-                &&self::PREFIX.$r['domain']===$row['name']){$items[(int)$r['domain']]=$r;}
+            if(($r['demo']??null)===$demo&&is_int($r['domain']??null)&&$r['domain']>0
+                &&is_string($r['name']??null)&&is_string($r['host']??null)&&is_int($r['dns']??null)
+                &&is_string($r['binding']??null)&&is_string($r['nonce']??null)&&$r['nonce']!==''
+                &&self::PREFIX.$r['domain']===$row['name']){$items[$r['domain']]=$r;}
         }
         return $items;
     }
@@ -45,15 +47,48 @@ final class HostnameRecheck
         }
         foreach($receipts as $r){
             if(($dnsZone===null||$dnsZone===$r['dns'])&&(isset($names[$r['name']])||isset($ids[$r['host']]))){
-                self::revoke($db,$r);
+                $refs??=new EntryReferences($db);
+                self::revoke($db,$r,$refs);
             }
         }
     }
 
-    private static function revoke(Database $db,array $r):void
+    /** Check the full receipt, including the issuance nonce, without relying
+     * on a potentially case-insensitive database collation. */
+    private static function removeExact(Database $db,array $r):bool
     {
-        if($db->run('DELETE FROM settings WHERE name=? AND value=?',[self::PREFIX.$r['domain'],Validator::json($r)])->rowCount()){
+        $key=self::PREFIX.$r['domain'];
+        $raw=$db->value('SELECT value FROM settings WHERE name=? FOR UPDATE',[$key]);
+        if(!is_string($raw)||json_decode($raw,true)!==$r){return false;}
+        return $db->run('DELETE FROM settings WHERE name=? AND value=?',[$key,$raw])->rowCount()===1;
+    }
+
+    private static function revoke(Database $db,array $r,?EntryReferences $refs=null):void
+    {
+        $restores=($refs??new EntryReferences($db))->wouldRestoreProtection($r['domain']);
+        if(self::removeExact($db,$r)&&$restores){
             (new Audit($db))->write('system','entry.protection_restored','云端资源重新出现或核验未通过，恢复入口保护 '.$r['name'],$r['domain']);
+        }
+    }
+
+    /** Scope the change to this entry's previous references, then check
+     * for other users after the entry and its alias have been archived. */
+    public static function afterArchive(Database $db,array $domains):void
+    {
+        if(!$domains){return;}
+        $receipts=self::receipts($db);
+        $refs=new EntryReferences($db);
+        foreach($domains as $domain){
+            if(isset($receipts[$domain])&&$refs->retiredRelease($domain)){
+                self::discardRetired($db,$receipts[$domain],$refs);
+            }
+        }
+    }
+
+    public static function discardRetired(Database $db,array $receipt,EntryReferences $refs):void
+    {
+        if(!$refs->retiredRelease($receipt['domain'])||!self::removeExact($db,$receipt)){
+            throw new AppException('待清理的数据已变化，请重新预览',409,'cleanup_preview_changed');
         }
     }
 

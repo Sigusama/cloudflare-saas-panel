@@ -146,10 +146,12 @@ final class ZoneDns
         $json=Validator::json($records);
         if(count($records)>50000||strlen($json)>8000000){throw new AppException('DNS 列表超过 50000 条或 8 MB，保留上次完整结果');}
         $this->db->transaction(function()use($zone,$json,$records){
+            // Determine which references regain protection before the new
+            // DNS records themselves start blocking them. Commit together.
+            EntryHealth::observed($this->db,$zone,$records);
             $this->db->run('INSERT INTO zone_dns_snapshots(zone_ref,records_json) VALUES(?,?) ON DUPLICATE KEY UPDATE records_json=VALUES(records_json),synced_at=UTC_TIMESTAMP()',[$zone,$json]);
             // Identical records written in the same second still represent a newer read.
             $this->rotate(self::revisionKey($zone));
-            EntryHealth::observed($this->db,$zone,$records);
         });
     }
     /** Run only after a successful worker transition. A failed cache GET must

@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 use Panel\Core\{Config, Crypto, Database};
-use Panel\Services\{AccountCleanup, Audit, DomainConfig, Installer, Settings, ZoneDns};
+use Panel\Services\{AccountCleanup, Audit, DomainConfig, HostnameRecheck, Installer, Settings, ZoneDns};
 
 if (PHP_SAPI !== 'cli') { exit(1); }
 require dirname(__DIR__).'/app/bootstrap.php';
@@ -177,4 +177,14 @@ if($mode==='multiple'){
     }
     $db->run("INSERT INTO settings(name,value) VALUES('demo_inventory_json',?)",[json_encode([
         '1'=>['dns'=>$cache->snapshot(1)['records'],'hosts'=>[]]])]);
+    // A beta.51 receipt in another zone survives a hold on the first zone.
+    $entry=$db->insert("INSERT INTO entries(name,kind,targets,active,deleted_at)
+        VALUES('Archived','cname',?,0,UTC_TIMESTAMP())",[json_encode(['gone.second.test'])]);
+    $cfg=(new DomainConfig($db))->capture(['profile_id'=>1,'origin_id'=>1,'entry_id'=>$entry]);
+    $domain=$db->insert("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status,adopted,cf_hostname_id,deleted_at,applied_config)
+        VALUES('legacy.second.test',1,2,'zone-2',?,1,'unmanaged',1,'legacy-provider-id',UTC_TIMESTAMP(),?)",[$entry,json_encode($cfg)]);
+    $d=$db->one('SELECT d.*,e.target_version FROM domains d JOIN entries e ON e.id=d.entry_id WHERE d.id=?',[$domain]);
+    $db->run('INSERT INTO settings(name,value) VALUES(?,?)',['saas_absent_'.$domain,json_encode([
+        'domain'=>$domain,'binding'=>HostnameRecheck::binding($d),'demo'=>true,'name'=>$d['hostname'],
+        'host'=>$d['cf_hostname_id'],'dns'=>2,'nonce'=>bin2hex(random_bytes(16))])]);
 }

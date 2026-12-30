@@ -54,9 +54,15 @@ final class LocalCleanup
 
     private function resources():void
     {
+        $releases=HostnameRecheck::receipts($this->db,$this->lock!=='');
         $health=new EntryHealth($this->db);
         $unused=new UnusedResources($this->db,$health->references());
-        $releases=HostnameRecheck::receipts($this->db);
+        foreach($releases as $domain=>$receipt){
+            if(isset($this->paused[$receipt['dns']])||!$health->references()->retiredRelease($domain)){continue;}
+            // Bind consent to the exact receipt. Only the domain ID and name
+            // are sent to the browser, never the provider ID or nonce.
+            $this->add('recheck_receipts',$domain,$receipt['name'],$receipt,1,$receipt);
+        }
         $blocked=[];
         foreach($this->paused as $z){$blocked[$z['account_id']][$z['cf_id']]=true;}
         foreach($unused->origins(null,$this->lock!=='',$blocked) as $row){
@@ -236,6 +242,11 @@ final class LocalCleanup
         $health=null;
         foreach($this->actions as [$kind,$id,$args]){
             switch($kind){
+                case 'recheck_receipts':
+                    // Receipt-only actions run first and have disjoint domain IDs.
+                    $receiptRefs??=new EntryReferences($this->db);
+                    HostnameRecheck::discardRetired($this->db,$args,$receiptRefs);
+                    break;
                 case 'origins':$unused->archiveOrigin($id,$args);break;
                 case 'entries':$unused->releaseEntry($id,$args,$actor);break;
                 case 'invalid_entries':

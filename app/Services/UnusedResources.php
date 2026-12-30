@@ -73,12 +73,18 @@ final class UnusedResources
         if($expected!==null&&$proof!==$expected){
             throw new AppException('待清理的数据已变化，请重新预览',409,'cleanup_preview_changed');
         }
-        if($proof===null){return;}
+        // Manual deletion also reaches here for entries without a prefix.
+        // A reserved prefix must keep its evidence until withdrawal finishes.
+        if(!$entry||!$entry['deleted_at']||$entry['active']||($proof===null&&$entry['hostname']!==null)){return;}
+        $domains=($this->references??new EntryReferences($this->db))->releasedFor($id);
         if($proof){
             $this->db->run("DELETE FROM entry_routes WHERE entry_id=? AND hostname=? AND state='applied'",[$id,$entry['hostname']]);
             (new Audit($this->db))->write($actor,'entry.released','释放已删除的优选入口 #'.$id.' '.$entry['hostname'].' DNS #'.implode(',',$proof['operations']));
         }
-        $this->db->run('UPDATE entries SET hostname=NULL,zone_ref=NULL WHERE id=? AND deleted_at IS NOT NULL',[$id]);
+        if($proof!==null){
+            $this->db->run('UPDATE entries SET hostname=NULL,zone_ref=NULL WHERE id=? AND deleted_at IS NOT NULL',[$id]);
+        }
+        HostnameRecheck::afterArchive($this->db,$domains);
     }
 
     /** Only fully withdrawn installations. Forget alone never relinquishes the origin. */

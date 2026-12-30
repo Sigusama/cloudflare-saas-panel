@@ -19,7 +19,7 @@
 基于 PHP 的 Cloudflare for SaaS 域名自动接入面板。集中管理自定义主机名、DNS 解析、TXT 验证、访问入口和回源配置。新安装可选择 MySQL 或 SQLite。
 
 > [!IMPORTANT]
-> **[0.1.0-beta.51](CHANGELOG.md)** 解除纳管后，如果你已在 Cloudflare 删除 SaaS 主机名，可以在「优选目标」重新核验云端资源。预览并确认后，面板只解除对应历史引用的保护，保留入口、历史快照和审计日志。
+> **[0.1.0-beta.52](CHANGELOG.md)** 入口归档后，面板会移除不再使用的核验凭据。同名主机名再次出现时，只有确实恢复了入口保护才会记入日志。旧版残留可在「预览闲置资源」中核对并清理。
 
 <a id="preview"></a>
 
@@ -89,7 +89,7 @@ OpenAPI 3.1.1 覆盖全部 21 个公开操作，安装后访问 `/openapi.json`�
 - 在「优选目标 → 预览闲置资源」可检查以前删除 DNS 遗留的入口。先同步目标和入口所在的主域名，检查清单里的入口名称、目标和其他闲置资源。只有已确认删除、没有同名地址且无人使用的未部署入口才可清理。同名新建或重新保存的入口不会继承旧凭据。即使目标改回原值，旧凭据也不会重新生效。beta.37 及更早的删除记录缺少版本信息，面板会跳过对应入口。确认不再需要后，可在「优选目标」中手动删除。 同步时若再次读到同名 A、AAAA 或 CNAME，旧清理凭据也会作废。
 - 如果看到「DNS 同步未完成」，请到提示的主域名点击「同步全部 DNS」。面板在首次失败后分别等待 1 秒和 2 秒再试，仍失败时会停止。成功后请重新预览清理。其他主域名可独立清理。
 - 在访问检查选项中设置每个地址的 HTTPS 超时，范围为 3 至 30 秒，默认 12 秒。切换时若一直没有收到响应，短重试后通常等 20 秒再核对 DNS、回源和 HTTPS。详情中可查看最近 32 次尝试和可用的 CF-Ray。
-- 旧版本升级后，先同步入口所在主域名的 DNS，再到「Cloudflare 账号 → 清理历史残留 → 失效优选入口、闲置回源、入口前缀和失效快照」预览并确认。外部复用的解析、删除凭据不全、快照待同步、仍有引用或同名新解析时，入口名称继续保留。清理仅影响本地数据，保留审计日志。
+- 旧版本升级后，先同步入口所在主域名的 DNS，再到「Cloudflare 账号 → 清理历史残留 → 闲置入口与回源、失效快照和核验凭据」预览并确认。外部复用的解析、删除凭据不全、快照待同步、仍有引用或同名新解析时，入口名称继续保留。清理仅影响本地数据，保留审计日志。
 - 「旧扫描和已完成任务详情」可保留最近 7、30（默认）或 90 天。保留各主域名的最新有效扫描、失败任务、审计日志、回滚依据和写请求防重凭据。所有范围均只操作本地数据。预览 5 分钟内有效，变更范围或数据后需重新核对。点击「确认清理」才会执行，无法撤销。
 - 自动读取已有 SaaS 域名、证书 / 验证状态、回源与 DNS 入口链路；明确项自动填好，推断项待确认，选择预览后纳入管理。
 - 「导入已有 SaaS」用于首次接管历史配置；日常直接在域名管理操作。业务主域名不必配置 SaaS 默认回源，缺少时显示未配置，普通 DNS 管理继续可用。
@@ -122,11 +122,11 @@ DNSPod 和其他 DNS 服务商属于后续规划；首版只实现 Cloudflare DN
 
 以下拉取命令适用于已经发布的版本。若当前标签尚未发布，请用[源码构建方式](docs/DEPLOYMENT.md#local-build)启动。可用版本见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
 
-使用支持 Linux amd64 容器的 Docker 和 Compose 2.20.0+。已有安装请先看[升级说明](#upgrade)。新安装只需下载 [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.51/compose.yaml)，再选下面一种数据库启动。首次运行会拉取公开的 GHCR 镜像并生成 `.env`，已有文件会保留。
+使用支持 Linux amd64 容器的 Docker 和 Compose 2.20.0+。已有安装请先看[升级说明](#upgrade)。新安装只需下载 [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.52/compose.yaml)，再选下面一种数据库启动。首次运行会拉取公开的 GHCR 镜像并生成 `.env`，已有文件会保留。
 
 ```sh
 mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.51/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.52/compose.yaml
 ```
 
 ### SQLite（默认）
@@ -156,14 +156,14 @@ docker compose logs web
 
 ## 保留数据升级
 
-从 beta.45 至 beta.50 升级无需变更数据库结构，扫描进度和审计日志都会保留。先等已提交的写入任务完成，再停止旧版 Web 和 Worker，一起更新。保留数据卷、应用密钥和 `.env`。从更早版本升级时 Docker 自动迁移，手动安装请执行 `php bin/console.php migrate`。若从 beta.44 或更早版本升级，请避免新旧版本同时运行，因为 beta.45 起 MySQL 命名锁按数据库隔离。升级后请先同步优选入口和目标所在主域名的全部 DNS，再重新预览清理。
+从 beta.45 至 beta.51 升级无需变更数据库结构，扫描进度和审计日志都会保留。先等已提交的写入任务完成，再停止旧版 Web 和 Worker，一起更新。保留数据卷、应用密钥和 `.env`。从更早版本升级时 Docker 自动迁移，手动安装请执行 `php bin/console.php migrate`。若从 beta.44 或更早版本升级，请避免新旧版本同时运行，因为 beta.45 起 MySQL 命名锁按数据库隔离。升级后请先同步优选入口和目标所在主域名的全部 DNS，再重新预览清理。
 
 先备份 `.env`、Compose 文件和数据。保持原目录、项目名和挂载路径。**从旧版双文件部署迁入时**，请先按[部署说明](docs/DEPLOYMENT.md#legacy-compose)处理原配置，特别是 MySQL 的服务和卷设置。
 
 - **SQLite** 先停止 Web 和 Worker，备份整个 `./data` 或自定义的 `PANEL_DATA_DIR`。[备份与恢复](docs/DEPLOYMENT.md#sqlite-backup)
 - **MySQL** 备份 `mysql_data` 中的数据库及 `panel_storage` 中的私有配置，保留原密码。请勿执行 `docker compose down -v`。
 
-在现有 `.env` 中设置 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.51`，然后执行以下命令。
+在现有 `.env` 中设置 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.52`，然后执行以下命令。
 
 ```sh
 docker compose pull
@@ -298,6 +298,12 @@ HTTPS 检查未收到响应时，记录详情会显示最近失败的原因、cU
 3. 点击「确认解除保护」。面板再次只读查询 Cloudflare。发现同名重建、原解析仍在、权限不足或查询超时，都会保留保护。
 4. 如需删除本地入口，再单独删除或使用「预览闲置资源」。清理仍需匹配入口版本和 DNS 删除凭据。涉及已解除保护的引用时，提交前会再次核验云端，删除 DNS 时不会自动联动移除这个入口。
 
+### 清理旧版留下的核验凭据
+
+如果曾在 beta.51 解除云端保护并删除入口，打开「优选目标 → 预览闲置资源」。核对标为「已归档入口的核验凭据」的域名和编号，也请检查同一预览中的其他资源。确认会处理清单中的全部可清理项。取消不会更改数据。
+
+仍有其他入口或别名依赖的凭据会保留。核验凭据的清理只影响本地数据，不修改 Cloudflare，不会重写历史快照或旧审计日志。
+
 <a id="docs"></a>
 
 ## 项目文档
@@ -316,7 +322,7 @@ HTTPS 检查未收到响应时，记录详情会显示最近失败的原因、cU
 
 本地集成测试见[贡献指南](CONTRIBUTING.md)。具备 Docker Engine、Compose 和 curl 的 Linux 环境可执行 `sh tests/docker-smoke.sh`，验证安装、API、重启 / 容器重建持久化和 Worker；GitHub Actions 使用同一脚本并支持手动运行。已完成隔离 Linux Docker 实测，环境与检查结果见[Docker 验收记录](docs/IMPLEMENTATION_STATUS.md#docker)，每次提交的实际 CI 状态见 [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml)。
 
-用 `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` 验证 SQLite 安装和持久化。Docker 验收结果见[验证状态](docs/IMPLEMENTATION_STATUS.md)。按[整页回归说明](CONTRIBUTING.md#浏览器整页回归)运行 `node tests/browser-init.js`。可执行 `node tests/i18n.js` 单独检查浏览器翻译、语言切换和未知文本回退。测试发布镜像时，任选一种数据库并设置 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.51`。
+用 `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` 验证 SQLite 安装和持久化。Docker 验收结果见[验证状态](docs/IMPLEMENTATION_STATUS.md)。按[整页回归说明](CONTRIBUTING.md#浏览器整页回归)运行 `node tests/browser-init.js`。可执行 `node tests/i18n.js` 单独检查浏览器翻译、语言切换和未知文本回退。测试发布镜像时，任选一种数据库并设置 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.52`。
 
 <details>
 <summary>查看当前版本的功能与验收记录</summary>

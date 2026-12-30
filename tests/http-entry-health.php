@@ -126,6 +126,33 @@ use Panel\Core\Validator;
     expectHttp($confirm($p)['status']===409&&$database->value('SELECT applied_config FROM domains WHERE id=?',[$domain])===$cfg
         &&(int)$database->value("SELECT COUNT(*) FROM audit_logs WHERE event='entry.protection_released' AND domain_id=?",[$domain])===1,
         'HTTP recheck preserves snapshots and replay does not duplicate audit events');
-    expectHttp(requestHttp('/api/admin/entries/'.$replacement,'DELETE',[],$headers)['status']===200,
-        'HTTP manual removal makes a final read-only check');
+    $key='saas_absent_'.$domain;
+    $receipt=fn()=>$database->value('SELECT value FROM settings WHERE name=?',[$key]);
+    $legacy=$receipt();
+    expectHttp($legacy&&requestHttp('/api/admin/entries/'.$replacement,'DELETE',[],$headers)['status']===200
+        &&$receipt()===false,'HTTP manual removal makes a final read-only check and retires its receipt');
+    // Restore only the old release marker to model a beta.51 installation.
+    $database->run('INSERT INTO settings(name,value) VALUES(?,?)',[$key,$legacy]);
+    $getSnapshot=fn()=>$database->one('SELECT * FROM domains WHERE id=?',[$domain]);
+    $before=$getSnapshot();
+    $audits=fn()=>$database->all('SELECT * FROM audit_logs ORDER BY id');
+    $original=$audits();
+    $inspect=fn()=>requestHttp($cleanup.'preview','POST',['scope'=>'resources'],$headers)['json']['data'];
+    $receipts=fn($result)=>array_values(array_filter($result['items'],fn($row)=>$row['kind']==='recheck_receipts'&&$row['id']===$domain));
+    $p=$inspect();
+    expectHttp(count($receipts($p))===1&&$receipts($p)[0]['name']===$hostname&&$receipt()===$legacy&&$original===$audits()
+        &&!str_contains(Validator::json($p),json_decode($legacy,true)['nonce'])&&!str_contains(Validator::json($p),'http-gone'),
+        'HTTP retired receipt preview is redacted, local and read-only');
+    $grant=['preview_token'=>$p['preview_token'],'confirm'=>true];
+    expectHttp(requestHttp($cleanup.'confirm','POST',$grant+['domain_id'=>$domain],$headers)['status']===422
+        &&requestHttp($cleanup.'confirm','POST',$grant,$actionAuth,false)['status']===403&&$receipt()===$legacy,
+        'HTTP legacy cleanup rejects ID injection and public API credentials');
+    $result=requestHttp($cleanup.'confirm','POST',$grant,$headers);
+    expectHttp($result['status']===200&&$result['json']['data']['totals']['recheck_receipts']===1
+        &&$receipt()===false&&!$receipts($inspect()),'HTTP confirmed legacy cleanup removes only an obsolete receipt');
+    $after=$audits();
+    expectHttp(requestHttp($cleanup.'confirm','POST',$grant,$headers)['status']===409&&$getSnapshot()===$before
+        &&$after===$audits()&&array_slice($after,0,count($original))===$original
+        &&array_column(array_slice($after,count($original)),'event')===['local.history_cleaned'],
+        'HTTP replay preserves the domain snapshot and adds no duplicate or restoration audit');
 })();

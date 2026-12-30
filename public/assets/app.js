@@ -483,10 +483,10 @@ if (document.body.hasAttribute('data-panel')) {
     const cleanupRetry=$('#retry-account-cleanup'),cleanupCancel=$('#cancel-account-cleanup'),cleanupWarning=$('#account-cleanup-warning');
     let cleanupToken=null,cleanupSaving=false,cleanupRevision=0;
     const cleanupScope=$('#cleanup-scope'),cleanupDays=$('#cleanup-days');
-    const cleanupNames={invalid_entries:L('失效优选入口'),origins:L('闲置自动回源'),entries:L('闲置入口前缀'),zones:L('不可用主域名'),dns_records:L('DNS 记录'),
+    const cleanupNames={invalid_entries:L('失效优选入口'),recheck_receipts:L('已归档入口的核验凭据'),origins:L('闲置自动回源'),entries:L('闲置入口前缀'),zones:L('不可用主域名'),dns_records:L('DNS 记录'),
         runs:L('旧扫描批次'),operations:L('已完成任务详情'),responses:L('请求缓存')};
     const cleanupNotes={accounts:L('只清理已删除账号的本地数据。保留正常账号、停用账号和审计日志，不修改 Cloudflare 解析。'),
-        resources:L('只归档有解析删除凭据且未使用的失效入口，同时处理闲置回源、入口前缀和失效快照。不会删除云端 DNS。'),
+        resources:L('归档有删除凭据的闲置入口，清理闲置回源、入口前缀、失效快照和已无引用的核验凭据。保留历史快照和审计日志，不修改云端 DNS。'),
         zones:L('只隐藏无引用的不可用主域名并移除其 DNS 快照。恢复授权后可重新同步。'),
         history:L('保留各主域名最新扫描、失败任务和防重复执行凭据。只移除过期详情。')};
     function resetCleanupPreview(message){

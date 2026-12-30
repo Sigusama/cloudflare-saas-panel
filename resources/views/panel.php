@@ -116,7 +116,7 @@ GET  /api/v1/logs</pre><p class="hint"><?= e(tr('完整参数与示例见仓库 
     <label><?= e(tr('清理范围')) ?>
       <select id="cleanup-scope">
         <option value="accounts"><?= e(tr('已删除账号')) ?></option>
-        <option value="resources"><?= e(tr('失效优选入口、闲置回源、入口前缀和失效快照')) ?></option>
+        <option value="resources"><?= e(tr('闲置入口与回源、失效快照和核验凭据')) ?></option>
         <option value="zones"><?= e(tr('不可用主域名的缓存')) ?></option>
         <option value="history"><?= e(tr('旧扫描和已完成任务详情')) ?></option>
       </select>
