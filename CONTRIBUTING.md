@@ -39,6 +39,10 @@ node tests/browser-init.js
 
 `tests/audit-pages.php` 随 PHP 集成测试运行，使用另一数据库连接追加事件，核对同一秒写入的日志可无遗漏、无重复地翻页。`tests/http-api-review.php` 检查公开接口的组合筛选、只读密钥权限、日志脱敏及无效参数。
 
+`tests/legacy-dns.php` 覆盖旧版 DNS 快照缺少字段、挂起的变更、跨账号与 Zone 隔离、同名替换保护、无 Zone 入口和审计保留。测试与清理预览都不得回填或更改旧快照。
+
+PHP 集成、HTTP、浏览器建库及锁竞争子进程均加载 `tests/strict-diagnostics.php`。出现未预期的 PHP 警告、通知或弃用提示会让测试进程返回非零状态。建议用 PHP 8.5 开启 `E_ALL` 执行双数据库回归，并用 PHP 8.3 和 8.4 检查 SQLite 时钟。Windows 子进程会自行探测是否需要加载 `pdo_sqlite`。
+
 ### 数据库与 HTTP
 
 在同一个 MySQL 实例上，请依次运行 PHP 集成测试和 HTTP 测试。即使库名不同，两个进程也会竞争实例级命名锁 `cf_panel_worker`，并行运行时管理接口可能返回 `409 operation_busy`。需要并行时可使用独立的 MySQL 实例。

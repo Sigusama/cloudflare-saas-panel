@@ -8,6 +8,33 @@ use Panel\Core\{Validator,AppException};
 /** Read-only baselines for pre-existing resources. Never implies ownership. */
 final class ObservedDns
 {
+    /** Legacy observations may identify only a zone. Record names can protect a
+     * dependency but cannot establish authority to write or delete a record. */
+    public static function dependencyNames(array $hop):array
+    {
+        $normalize=static fn($value)=>is_string($value)?strtolower(rtrim(trim($value),'.')):'';
+        $name=$normalize($hop['hostname']??null);
+        if($name!==''){return [$name];}
+        $names=[];
+        foreach(is_array($hop['records']??null)?$hop['records']:[] as $record){
+            $name=$normalize($record['name']??null);
+            if($name!==''){$names[]=$name;}
+        }
+        return array_unique($names);
+    }
+
+    public static function completeHop(mixed $hop):bool
+    {
+        if(!is_array($hop)||!filter_var($hop['account_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]])
+            ||!is_string($hop['zone_id']??null)||trim($hop['zone_id'])===''
+            ||!is_string($hop['hostname']??null)||trim($hop['hostname'])===''
+            ||!is_array($hop['records']??null)||!array_is_list($hop['records'])){return false;}
+        foreach($hop['records'] as $record){
+            if(!is_array($record)||!isset($record['name'],$record['type'])){return false;}
+        }
+        return true;
+    }
+
     public static function sameTargets(array $a,array $b):bool{sort($a);sort($b);return $a===$b;}
     public static function records(array $records):array
     {

@@ -62,13 +62,13 @@ final class LocalCleanup
         }
         foreach($this->db->all("SELECT e.* FROM entries e LEFT JOIN zones z ON z.id=e.zone_ref LEFT JOIN accounts a ON a.id=z.account_id
             WHERE e.deleted_at IS NOT NULL AND e.hostname IS NOT NULL AND (e.zone_ref IS NULL OR (a.active=1 AND a.deleted_at IS NULL)) ORDER BY e.id".$this->lock) as $entry){
-            if(isset($this->paused[$entry['zone_ref']])){continue;}
+            if($entry['zone_ref']!==null&&isset($this->paused[$entry['zone_ref']])){continue;}
             $plan=$unused->entryPlan($entry,$this->lock!=='');
             if($plan!==null){$this->add('entries',(int)$entry['id'],$entry['hostname'],$entry,1,$plan);}
         }
         $health=new EntryHealth($this->db);
         foreach($this->db->all("SELECT * FROM entries WHERE deleted_at IS NULL AND (kind='cname' OR hostname IS NOT NULL) ORDER BY id".$this->lock) as $entry){
-            if(isset($this->paused[$entry['zone_ref']])){continue;}
+            if($entry['zone_ref']!==null&&isset($this->paused[$entry['zone_ref']])){continue;}
             if($entry['hostname']){
                 $route=$this->db->one('SELECT * FROM entry_routes WHERE entry_id=?',[$entry['id']]);
                 if(in_array($health->routeStatus($entry,$route),['missing','changed'],true)){

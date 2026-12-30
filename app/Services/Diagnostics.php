@@ -84,7 +84,6 @@ class Diagnostics
         $info=curl_getinfo($curl);
         $tls=curl_getinfo($curl,CURLINFO_APPCONNECT_TIME);
         $errno=curl_errno($curl);
-        curl_close($curl);
         return ['ok'=>$ok!==false,'cf_ray'=>$ray,'headers_complete'=>$headers,'curl_errno'=>$errno,'http_status'=>(int)$info['http_code'],
             'connect_ms'=>round($info['connect_time']*1000,2),'tls_ms'=>round($tls*1000,2),
             'ttfb_ms'=>round($info['starttransfer_time']*1000,2),'total_ms'=>round($info['total_time']*1000,2),

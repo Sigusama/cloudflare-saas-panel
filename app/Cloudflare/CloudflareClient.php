@@ -35,7 +35,7 @@ class CloudflareClient
         $curl=curl_init($url);$retryAfter=null;
         curl_setopt_array($curl,[CURLOPT_RETURNTRANSFER=>true,CURLOPT_CUSTOMREQUEST=>$method,CURLOPT_CONNECTTIMEOUT=>8,CURLOPT_TIMEOUT=>20,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_HEADERFUNCTION=>static function($handle,string $line)use(&$retryAfter):int { if (stripos($line,'Retry-After:')===0) { $value=trim(substr($line,12));$retryAfter=ctype_digit($value)?min(86400,(int)$value):max(1,(strtotime($value)?:time())-time()); }return strlen($line); },CURLOPT_HTTPHEADER=>$headers]);
         if ($body!==null) { curl_setopt($curl,CURLOPT_POSTFIELDS,json_encode($body,JSON_THROW_ON_ERROR)); }
-        $response=curl_exec($curl);$http=(int)curl_getinfo($curl,CURLINFO_RESPONSE_CODE);$errno=curl_errno($curl);curl_close($curl);
+        $response=curl_exec($curl);$http=(int)curl_getinfo($curl,CURLINFO_RESPONSE_CODE);$errno=curl_errno($curl);
         return [$response,$http,$errno,$retryAfter];
     }
 

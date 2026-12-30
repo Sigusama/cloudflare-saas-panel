@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
+require __DIR__.'/strict-diagnostics.php';
 
 // The CLI suite creates a foreign session after printing assertions. Keep stdout
 // buffered so PHP can create that session and the isolation check is meaningful.
@@ -23,7 +24,7 @@ function requestHttp(string $path,string $method='GET',?array $body=null,array $
     curl_setopt_array($curl,[CURLOPT_RETURNTRANSFER=>true,CURLOPT_CUSTOMREQUEST=>$method,CURLOPT_TIMEOUT=>10,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_HTTPHEADER=>array_merge(['Accept: application/json'], $body!==null?['Content-Type: application/json']:[], $headers),CURLOPT_HEADERFUNCTION=>static function($handle,string $line)use(&$responseHeaders):int { $responseHeaders[]=$line;return strlen($line); }]);
     if($session){curl_setopt($curl,CURLOPT_COOKIEJAR,$jar);curl_setopt($curl,CURLOPT_COOKIEFILE,$jar);}
     if($body!==null){curl_setopt($curl,CURLOPT_POSTFIELDS,json_encode($body));}
-    $text=curl_exec($curl);$status=(int)curl_getinfo($curl,CURLINFO_RESPONSE_CODE);if($text===false){throw new RuntimeException(curl_error($curl));}curl_close($curl);
+    $text=curl_exec($curl);$status=(int)curl_getinfo($curl,CURLINFO_RESPONSE_CODE);if($text===false){throw new RuntimeException(curl_error($curl));}
     $json=json_decode($text,true);
     if(getenv('PANEL_API_CAPTURE')==='1'&&($path==='/health'||str_starts_with($path,'/api/v1/'))){file_put_contents($testWork.'/api-contract.ndjson',json_encode(['path'=>$path,'method'=>$method,'status'=>$status,'response'=>json_decode($text),'request'=>$body===null?null:json_decode(json_encode($body===[]?(object)[]:$body))],JSON_THROW_ON_ERROR)."\n",FILE_APPEND|LOCK_EX);}
     return ['status'=>$status,'text'=>$text,'json'=>$json,'headers'=>$responseHeaders];

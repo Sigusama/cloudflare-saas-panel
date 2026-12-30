@@ -9,8 +9,20 @@ use Panel\Jobs\Worker;
 // Zero duration means hold until the caller observes all bounded attempts fail.
 function holdDnsTestLock(Database $db,string $kind,int $id,int $ms=0):Closure
 {
-    $args=[PHP_BINARY,'-d','zend.exception_ignore_args=1'];
-    if($db->driver==='sqlite'&&PHP_OS_FAMILY==='Windows'){$args[]='-d';$args[]='extension=pdo_sqlite';}
+    $args=[PHP_BINARY,'-d','zend.exception_ignore_args=1','-d','display_errors=stderr'];
+    if($db->driver==='sqlite'){
+        // A child inherits php.ini, not the parent's command-line -d options.
+        static $needsExtension=null;
+        if($needsExtension===null){
+            $probe=proc_open([PHP_BINARY,'-r','exit(extension_loaded("pdo_sqlite") ? 0 : 2);'],
+                [],$unused,BASE_PATH,null,['bypass_shell'=>true,'create_no_window'=>true]);
+            if(!is_resource($probe)){throw new RuntimeException('Could not check SQLite peer configuration');}
+            $needsExtension=match(proc_close($probe)){
+                0=>false,2=>true,default=>throw new RuntimeException('SQLite peer configuration check failed')
+            };
+        }
+        if($needsExtension){$args[]='-d';$args[]='extension=pdo_sqlite';}
+    }
     $process=proc_open([...$args,__DIR__.'/dns-lock-peer.php',$kind,(string)$id,(string)$ms],
         [0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes,BASE_PATH,null,['bypass_shell'=>true,'create_no_window'=>true]);
     if(!is_resource($process)){throw new RuntimeException('Could not start lock peer');}
@@ -18,7 +30,7 @@ function holdDnsTestLock(Database $db,string $kind,int $id,int $ms=0):Closure
     if($line===false){throw new RuntimeException('Lock peer failed: '.stream_get_contents($pipes[2]));}
     return static function()use($pipes,$process){
         fclose($pipes[0]);fclose($pipes[1]);$error=stream_get_contents($pipes[2]);fclose($pipes[2]);
-        if(proc_close($process)!==0){throw new RuntimeException('Lock peer exit: '.$error);}
+        if(proc_close($process)!==0||trim($error)!==''){throw new RuntimeException('Lock peer exit: '.$error);}
     };
 }
 

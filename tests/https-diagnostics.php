@@ -5,6 +5,21 @@ use Panel\Jobs\Worker;
 use Panel\Services\{Diagnostics,ZoneRecords};
 
 (function()use($db,$cloud,$configs,$service,&$clients){
+    // Exercise both real cURL handles without DNS or network access. An invalid
+    // loopback port fails inside cURL before any connection can be attempted.
+    $client=new class('fixture-only') extends \Panel\Cloudflare\CloudflareClient {
+        public function invalidRequest():array{return $this->send('GET','https://127.0.0.1:invalid/',[],null);}
+    };
+    [$body,$status,$errno]=$client->invalidRequest();
+    check($body===false&&$status===0&&$errno===CURLE_URL_MALFORMAT,'Cloudflare transport retains cURL error details without a provider request');
+    $local=new class extends Diagnostics {
+        public function invalidRequest():array{
+            return $this->transfer('127.0.0.1:invalid','127.0.0.1',['path'=>'/','timeout_seconds'=>3,'keyword'=>''],false);
+        }
+    };
+    $result=$local->invalidRequest();
+    check(!$result['ok']&&$result['http_status']===0&&$result['curl_errno']!==0,'HTTPS diagnostics preserve transport errors without a network connection');
+
     $probe=new class extends Diagnostics {
         public array $responses=[];
         public array $addresses=['192.0.2.36'];

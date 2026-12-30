@@ -18,11 +18,12 @@ final class Database
             if (!$create && !is_file($path)) {
                 throw new AppException('SQLite 数据库文件缺失，请恢复面板数据目录', 503, 'database_missing');
             }
-            $flags = class_exists(\Pdo\Sqlite::class)
+            $sqlite = class_exists(\Pdo\Sqlite::class) ? \Pdo\Sqlite::class : \PDO::class;
+            $flags = $sqlite === \Pdo\Sqlite::class
                 ? [\Pdo\Sqlite::ATTR_OPEN_FLAGS, \Pdo\Sqlite::OPEN_READWRITE, \Pdo\Sqlite::OPEN_CREATE]
                 : [\PDO::SQLITE_ATTR_OPEN_FLAGS, \PDO::SQLITE_OPEN_READWRITE, \PDO::SQLITE_OPEN_CREATE];
             [$openFlags, $readWrite, $createFile] = $flags;
-            $this->pdo = new \PDO('sqlite:'.$path, null, null, [
+            $this->pdo = new $sqlite('sqlite:'.$path, null, null, [
                 \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
                 \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
                 \PDO::ATTR_TIMEOUT => 5,

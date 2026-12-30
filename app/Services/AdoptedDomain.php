@@ -10,6 +10,11 @@ final class AdoptedDomain
     public function __construct(private Database $db,private Cloud $cloud,private Diagnostics $diagnostics) {}
     public function inspect(array $domain,array $job,array $config):void
     {
+        foreach($config['observed_dns']??[] as $hop){
+            if(!ObservedDns::completeHop($hop)){
+                throw new AppException('已有 DNS 快照不完整，请重新读取后核对',409,'inventory_stale');
+            }
+        }
         $profile=$config['profile'];$remote=$this->cloud->client((int)$profile['account_id'])->request('GET','/zones/'.$profile['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id'])['result'];
         $normalized=SaasInventory::hostname($remote);$previous=json_decode($domain['remote_json']??'[]',true);
         if(in_array($normalized['status'],SaasInventory::BLOCKED_HOST_STATUSES,true)){throw new AppException('云端主机名已删除、迁移或被阻止，先在 CF 核对状态',409);}

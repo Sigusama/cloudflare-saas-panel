@@ -127,7 +127,10 @@ final class EntryHealth
             $mark($cfg['entry']['hostname']??null);
             if(($cfg['entry']['kind']??null)==='cname'){$mark(self::target($cfg['entry']));}
             $mark($cfg['origin']['source_hostname']??null);
-            foreach($cfg['observed_dns']??[] as $hop){$mark($hop['hostname']??null);}
+            foreach($cfg['observed_dns']??[] as $hop){
+                if(!is_array($hop)){continue;}
+                foreach(ObservedDns::dependencyNames($hop) as $name){$mark($name);}
+            }
         }
         foreach($this->db->run("SELECT hostname,options_json,after_json FROM dns_operations WHERE status<>'completed'") as $op){
             $opts=json_decode($op['options_json'],true,512,JSON_THROW_ON_ERROR);

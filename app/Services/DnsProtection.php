@@ -44,7 +44,11 @@ final class DnsProtection
                 [$profile['account_id']??0,$profile['zone_id']??'',$profile['fallback_origin']??''],
                 [$profile['account_id']??0,$profile['zone_id']??'',$profile['cname_target']??'']
             ];
-            foreach($c['observed_dns']??[] as $hop){$dependencies[]=[$hop['account_id'],$hop['zone_id'],$hop['hostname']];}
+            foreach($c['observed_dns']??[] as $hop){
+                if(!is_array($hop)||($hop['zone_id']??null)!==$cf){continue;}
+                if(filter_var($hop['account_id']??null,FILTER_VALIDATE_INT)!==$account){continue;}
+                foreach(ObservedDns::dependencyNames($hop) as $observed){$dependencies[]=[$account,$cf,$observed];}
+            }
             foreach($dependencies as [$id,$zoneId,$host]){
                 if((int)$id===$account&&$zoneId===$cf&&$host===$name){
                     throw new AppException('该解析仍被业务域名或变更任务引用',409,'dns_in_use');

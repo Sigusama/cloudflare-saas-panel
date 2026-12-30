@@ -1259,6 +1259,7 @@
   "没有符合条件的日志": "No matching logs",
   "日志加载失败": "Could not load logs",
   "日志筛选编号必须是正整数": "Log filter IDs must be positive integers.",
+  "已有 DNS 快照不完整，请重新读取后核对": "The saved DNS snapshot is incomplete. Refresh it and review the records.",
   "仅查看错误参数必须是 0 或 1": "The errors_only parameter must be 0 or 1.",
   "原始诊断与变更数据": "Raw diagnostics and change data",
   "暂无验证记录": "No verification records",

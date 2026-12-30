@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
+require __DIR__.'/strict-diagnostics.php';
 require __DIR__.'/FakeCloudflare.php';
 
 use Panel\Core\{Config, Crypto, Database, Validator, AppException};
@@ -290,5 +291,6 @@ try {
     require __DIR__.'/dns-concurrency.php';
     require __DIR__.'/dns-timeout.php';
     require __DIR__.'/audit-pages.php';
+    require __DIR__.'/legacy-dns.php';
     echo "\n$passed checks passed with $driver and simulated Cloudflare.\n";
 } catch (\Throwable $e) { fwrite(STDERR,$e->getMessage()."\n".$e->getTraceAsString()."\n");exit(1); }

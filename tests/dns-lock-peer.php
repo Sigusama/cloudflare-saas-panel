@@ -6,6 +6,7 @@ use Panel\Core\{Config,Database};
 
 if(PHP_SAPI!=='cli'){exit(1);}
 require dirname(__DIR__).'/app/bootstrap.php';
+require __DIR__.'/strict-diagnostics.php';
 $dir=realpath((string)getenv('PANEL_STORAGE'));
 if(!$dir||!preg_match('/^(test-storage-[a-f0-9]{10}|cf-panel-browser-[A-Za-z0-9_-]+)$/D',basename($dir))){
     throw new RuntimeException('Isolated fixture required');

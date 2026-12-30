@@ -32,11 +32,15 @@ final class RemovalDns
         $verified=$last?JobPolicy::context($last)['verified_routing']??null:null;
         if(is_array($verified)){return $this->withRenewalReceipts($domain,(int)$last['id'],$verified);}
         $config=json_decode($domain['applied_config']??'{}',true,512,JSON_THROW_ON_ERROR);
+        $incomplete=false;
         foreach($config['observed_dns']??[] as $hop){
+            if(!ObservedDns::completeHop($hop)){$incomplete=true;continue;}
             if($hop['hostname']===$name&&(int)$hop['account_id']===(int)$domain['dns_account_id']&&$hop['zone_id']===$domain['dns_zone_id']){
                 return self::fingerprints($hop['records'],$name);
             }
         }
+        // A newer zone cache might contain an unrelated replacement at the same name.
+        if($incomplete){throw new AppException('已有 DNS 快照不完整，请重新读取后核对',409,'dns_version_conflict');}
         // Pre-upgrade rows have no verified_routing. Prefer panel write receipts
         // over a later scan which might already contain a replacement record.
         $known=[];

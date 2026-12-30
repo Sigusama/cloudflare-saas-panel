@@ -7,6 +7,7 @@ use Panel\Services\{AccountCleanup, Audit, DomainConfig, Installer, Settings, Zo
 
 if (PHP_SAPI !== 'cli') { exit(1); }
 require dirname(__DIR__).'/app/bootstrap.php';
+require __DIR__.'/strict-diagnostics.php';
 
 // The browser runner supplies an empty temporary directory and starts no Worker.
 $dir=realpath((string)getenv('PANEL_STORAGE'));
@@ -57,9 +58,13 @@ if ($mode==='inventory') {
 if ($mode==='multiple') {
     $now=time()-2;
     if($db->driver==='sqlite'){
-        $db->pdo->sqliteCreateFunction('current_timestamp',static function()use(&$now):string{
-            return gmdate('Y-m-d H:i:s',$now);
-        },0);
+        $clock=static function()use(&$now):string{return gmdate('Y-m-d H:i:s',$now);};
+        $registered=$db->pdo instanceof \Pdo\Sqlite
+            ? $db->pdo->createFunction('current_timestamp',$clock,0)
+            : $db->pdo->sqliteCreateFunction('current_timestamp',$clock,0); // PHP 8.3
+        if(!$registered||$db->value('SELECT CURRENT_TIMESTAMP')!==$clock()){
+            throw new RuntimeException('The SQLite fixture clock was not installed');
+        }
     }else{$db->run('SET TIMESTAMP = '.$now);}
 }
 $cache=new ZoneDns($db);
