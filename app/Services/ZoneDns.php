@@ -42,7 +42,14 @@ final class ZoneDns
     {
         $row=$this->db->one('SELECT * FROM zone_dns_snapshots WHERE zone_ref=?',[$zone]);
         $stale=$row&&$this->db->value("SELECT value FROM settings WHERE name=?",['dns_stale_'.$zone]);
-        return ['loaded'=>$row!==null&&!$stale,'cleanup_paused'=>$this->paused($zone),'synced_at'=>$row['synced_at']??null,'records'=>$row&&!$stale?json_decode($row['records_json'],true,512,JSON_THROW_ON_ERROR):[]];
+        $paused=$this->paused($zone);
+        $pending=$paused?(new DnsGuard($this->db))->pendingDeletes($zone):[];
+        $records=$row&&!$stale?json_decode($row['records_json'],true,512,JSON_THROW_ON_ERROR):[];
+        if($pending){
+            $hidden=array_column($pending,null,'record_id');
+            $records=array_values(array_filter($records,static fn($r)=>!isset($hidden[$r['id']])));
+        }
+        return ['loaded'=>$row!==null&&!$stale,'cleanup_paused'=>$paused,'pending_deletes'=>$pending,'synced_at'=>$row['synced_at']??null,'records'=>$records];
     }
     public function revision(int $zone):string
     {

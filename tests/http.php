@@ -71,6 +71,18 @@ try {
     $isolationDb=new Database(Config::read()['db']);
     $isolationDb->operationalLock(fn()=>$isolationDb->run("INSERT INTO settings(name,value) VALUES('preview_mode','1') ON DUPLICATE KEY UPDATE value='1'"),30);
     expectHttp($isolationDb->value("SELECT value FROM settings WHERE name='preview_mode'")==='1','HTTP fixtures explicitly disable provider execution before creating fake jobs');
+    $first=basename($isolationDb->migrationFiles()[0]);
+    $stamp=$isolationDb->value('SELECT applied_at FROM migrations WHERE name=?',[$first]);
+    $isolationDb->run('DELETE FROM migrations WHERE name=?',[$first]);
+    try{
+        foreach(['/health','/api/v1/zones','/api/admin/accounts/cleanup/preview'] as $endpoint){
+            $result=requestHttp($endpoint,str_starts_with($endpoint,'/api/admin/')?'POST':'GET',null,['Accept-Language: en'],false);
+            $error=$result['json']['error']??[];
+            expectHttp($result['status']===503&&$error['code']==='migration_required'&&str_contains($error['message'],$first)
+                &&str_contains($error['message'],'php bin/console.php migrate')&&!preg_match('/\p{Han}/u',$error['message']),'HTTP blocks incomplete schema at '.$endpoint);
+        }
+    }finally{$isolationDb->run('INSERT INTO migrations(name,applied_at) VALUES(?,?)',[$first,$stamp]);}
+    expectHttp(requestHttp('/health')['status']===200,'health recovers when all migration records are present');
     expectHttp(requestHttp('/install','POST',[])['status']===409,'installed site rejects repeated install');
     expectHttp(requestHttp('/api/v1/domains','GET',null,[],false)['status']===401,'anonymous domain API rejected');
     $page=requestHttp('/login');$csrf=csrfHttp($page['text']);

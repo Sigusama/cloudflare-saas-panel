@@ -14,4 +14,4 @@ CREATE TABLE IF NOT EXISTS managed_sources (
     UNIQUE KEY managed_source (domain_id,hostname),
     FOREIGN KEY (domain_id) REFERENCES domains(id),
     FOREIGN KEY (account_id) REFERENCES accounts(id)
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

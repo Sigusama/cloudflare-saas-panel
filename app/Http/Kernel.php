@@ -27,7 +27,7 @@ final class Kernel
             $config=$installed?Config::read():[];
             Auth::session(str_starts_with($config['app_url']??'','https://')||($_SERVER['HTTPS']??'')==='on',$config['key']??Config::storage());
             if ($path==='/health') {
-                if ($installed) { $healthDb=new Database($config['db']);$healthDb->value('SELECT 1');$this->schemaCheck($healthDb); }
+                if ($installed) { $healthDb=new Database($config['db']);$healthDb->requireCurrentSchema(); }
                 $this->json(['installed'=>$installed,'status'=>$installed?'ready':'install_required','version'=>\Panel\Core\Version::current()]);return;
             }
             if ($path==='/install') {
@@ -45,7 +45,7 @@ final class Kernel
             }
             $this->db=new Database($config['db']);
             $db=$this->db;
-            $this->schemaCheck($db);
+            $db->requireCurrentSchema();
             $auth=new Auth($db);
             if ($path==='/login') {
                 if ($method==='POST') { Auth::csrf();$input=$this->input();$auth->login((string)($input['username']??''),(string)($input['password']??''));$this->json(['redirect'=>'/']);return; }
@@ -212,11 +212,6 @@ final class Kernel
                 try { (new Audit($this->db))->write($actor,'api.request',$method.' '.$path.' HTTP '.http_response_code().' source='.($_SERVER['REMOTE_ADDR']??'unknown').' request='.$this->requestId); }catch(\Throwable) {}
             }
         }
-    }
-    private function schemaCheck(Database $db):void
-    {
-        $files=$db->migrationFiles();$latest=basename(end($files));
-        if (!(int)$db->value('SELECT COUNT(*) FROM migrations WHERE name=?',[$latest])) { throw new AppException('数据库需要升级，请执行 php bin/console.php migrate',503,'migration_required'); }
     }
     private function input(): array
     {

@@ -110,6 +110,12 @@ $db->run("INSERT INTO jobs(domain_id,status,attempts,last_error,context_json) VA
         'error'=>'已收到 HTTP 响应，读取正文超时','cf_ray'=>'abcdefab12345678-TST','http_status'=>200,'ttfb_ms'=>40,'total_ms'=>12000,'timeout_seconds'=>12]],
         'last_https_failure'=>['failure_code'=>'tls_timeout','error'=>'TLS 握手超时','curl_errno'=>28,'http_status'=>0,'total_ms'=>6000]])]);
 if($mode==='single'){
+    $pending=['id'=>'gone-53','name'=>'gone.first.test','type'=>'A','content'=>'192.0.2.53','ttl'=>60,'proxied'=>false];
+    $cache->store(1,[...$cache->snapshot(1)['records'],$pending]);
+    $operation=$db->insert("INSERT INTO dns_operations(zone_ref,record_id,hostname,action,actor,before_json,options_json,status,write_planned,last_error)
+        VALUES(1,'gone-53','gone.first.test','delete','test',?,?,'failed',1,'Readback pending')",
+        [json_encode([$pending]),json_encode(['selected_record'=>$pending])]);
+    (new \Panel\Services\DnsGuard($db))->protect('del'.$operation,1,[]);
     (new Audit($db))->write('worker','job.error','Fixture failure',1,1);
     $message='Removal stopped after a DNS edit';
     $id=$db->insert("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status,last_error)

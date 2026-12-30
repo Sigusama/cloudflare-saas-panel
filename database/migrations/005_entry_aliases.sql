@@ -12,4 +12,4 @@ CREATE TABLE IF NOT EXISTS entry_routes (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (entry_id) REFERENCES entries(id),
     FOREIGN KEY (account_id) REFERENCES accounts(id)
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

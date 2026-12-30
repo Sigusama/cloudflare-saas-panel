@@ -17,6 +17,7 @@ final class Worker
     }
     public function once(): bool
     {
+        $this->db->requireCurrentSchema();
         if($this->db->value("SELECT value FROM settings WHERE name='preview_mode'")==='1'){$this->heartbeat();return false;}
         if (!$this->db->acquireLock('cf_panel_worker')) { return false; }
         try {

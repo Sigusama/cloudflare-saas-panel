@@ -98,14 +98,19 @@ final class LocalCleanup
         // Old successful deletes could leave the exact former record in the
         // current snapshot. Never match by hostname alone or remove a different ID.
         $targets=[];
-        foreach($this->db->run("SELECT c.account_id,c.zone_id,c.record_id,c.before_json AS receipt FROM dns_changes c
+        // Older managed_sources tables inherited the database collation.
+        // Merge the two evidence streams in PHP, without coercing JSON or IDs.
+        $receipts=["SELECT c.account_id,c.zone_id,c.record_id,c.before_json AS receipt FROM dns_changes c
             JOIN domains d ON d.id=c.domain_id JOIN jobs j ON j.id=c.job_id
-            WHERE c.action='delete' AND c.state='applied' AND j.kind='remove' AND j.status='completed' AND d.deleted_at IS NOT NULL
-            UNION ALL SELECT s.account_id,s.zone_id,s.record_id,s.after_json FROM managed_sources s
-            JOIN domains d ON d.id=s.domain_id WHERE s.state='deleted' AND d.deleted_at IS NOT NULL AND s.record_id IS NOT NULL") as $receipt){
-            $r=json_decode($receipt['receipt']??'null',true);
-            if(!$r||empty($r['id'])||$r['id']!==$receipt['record_id']){continue;}
-            $targets[$receipt['account_id']][$receipt['zone_id']][$r['id']]=ObservedDns::fingerprint([$r]);
+            WHERE c.action='delete' AND c.state='applied' AND j.kind='remove' AND j.status='completed' AND d.deleted_at IS NOT NULL",
+            "SELECT s.account_id,s.zone_id,s.record_id,s.after_json AS receipt FROM managed_sources s
+            JOIN domains d ON d.id=s.domain_id WHERE s.state='deleted' AND d.deleted_at IS NOT NULL AND s.record_id IS NOT NULL"];
+        foreach($receipts as $sql){
+            foreach($this->db->run($sql) as $receipt){
+                $r=json_decode($receipt['receipt']??'null',true);
+                if(!$r||empty($r['id'])||$r['id']!==$receipt['record_id']){continue;}
+                $targets[$receipt['account_id']][$receipt['zone_id']][$r['id']]=ObservedDns::fingerprint([$r]);
+            }
         }
         ksort($targets);
         foreach($targets as $account=>$byZone){
@@ -204,13 +209,13 @@ final class LocalCleanup
             AND NOT EXISTS (
                 SELECT 1 FROM entries e JOIN entry_routes r ON r.entry_id=e.id
                 WHERE o.action='delete' AND o.domain_id IS NULL AND o.write_planned=1
-                AND e.zone_ref=o.zone_ref AND e.hostname=o.hostname AND e.deleted_at<=o.created_at
-                AND r.hostname=e.hostname AND r.account_id=z.account_id AND r.zone_id=z.cf_id AND r.state='applied'
+                AND e.zone_ref=o.zone_ref AND e.hostname=CAST(o.hostname AS BINARY) AND e.deleted_at<=o.created_at
+                AND CAST(r.hostname AS BINARY)=e.hostname AND r.account_id=z.account_id AND CAST(r.zone_id AS BINARY)=z.cf_id AND r.state='applied'
             )
             AND NOT EXISTS (
                 SELECT 1 FROM domains d JOIN origins r ON r.id=d.origin_id
                 WHERE o.action='delete' AND o.domain_id IS NULL AND o.write_planned=1
-                AND d.dns_account_id=z.account_id AND d.dns_zone_id=z.cf_id AND d.hostname=o.hostname
+                AND d.dns_account_id=z.account_id AND d.dns_zone_id=z.cf_id AND d.hostname=CAST(o.hostname AS BINARY)
                 AND d.deleted_at<=o.created_at AND d.status='unmanaged' AND d.cf_hostname_id IS NULL AND d.adopted=0
                 AND r.active=1 AND r.deleted_at IS NULL AND r.external_dns_json IS NULL
                 AND (r.source_ip IS NOT NULL OR r.source_hostname IS NOT NULL)

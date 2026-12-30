@@ -135,7 +135,7 @@ final class UnusedResources
                 WHERE o.id=? AND o.active=1 AND o.deleted_at IS NULL AND o.external_dns_json IS NULL
                 AND (o.source_ip IS NOT NULL OR o.source_hostname IS NOT NULL)
                 AND a.active=1 AND a.deleted_at IS NULL
-                AND NOT EXISTS(SELECT 1 FROM managed_sources s WHERE s.hostname=o.hostname AND s.state<>'deleted')
+                AND NOT EXISTS(SELECT 1 FROM managed_sources s WHERE s.hostname=CAST(o.hostname AS BINARY) AND s.state<>'deleted')
                 AND NOT EXISTS(SELECT 1 FROM domains d WHERE d.origin_id=o.id AND (d.deleted_at IS NULL OR d.cf_hostname_id IS NOT NULL OR d.adopted=1))
                 AND NOT EXISTS(SELECT 1 FROM jobs j JOIN domains d ON d.id=j.domain_id WHERE d.origin_id=o.id AND j.status NOT IN ('cancelled','completed'))".($lock?' FOR UPDATE':''),[$id]);
             if($o){$rows[]=$o+['withdrawals'=>$proofs[$id]??[]];}

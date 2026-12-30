@@ -2,9 +2,11 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.52`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.53`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
+
+已安装实例的 `/health`、Web 和 API 共享迁移检查。缺少迁移记录时返回 HTTP 503 和 `migration_required`，消息列出缺少的文件。入口版本字段与已执行记录不符时返回 HTTP 503 和 `schema_mismatch`。迁移或恢复备份后重新检查健康状态。
 
 [OpenAPI 3.1.1 JSON](../public/openapi.json) 随版本提供，安装后的 `/openapi.json` 无需登录即可下载，仅包含接口结构和示例，不包含账号、凭据或运行数据。覆盖 `/health` 及全部 `/api/v1` 的 21 个公开操作，管理员接口仍见本文单独说明。
 
@@ -106,7 +108,8 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 - `route_status` 将已部署的入口与其部署回执比对，返回 `matched`、`missing`、`changed` 或 `unknown`。未部署时为 null。解析匹配不保证业务 HTTPS 正常。
 - 用管理员会话预览 `scope=resources`。可归档的入口以 `kind=invalid_entries` 列出。每项都有入口名称和目标，`totals.invalid_entries` 是可归档数量。确认会处理同一预览内的全部资源，请核对完整清单。
 - `skipped` 中的 `no_receipt` 表示没有匹配当前入口 ID 和版本的删除凭据，例如同名重建、编辑后改回原目标或仅有 beta.37 及更早的记录。`in_use` 表示配置被引用或受保护。`deployed` 表示已部署入口的解析缺失或变化。 同步时观察到目标地址重新出现也会作废旧凭据，之后再次缺失不能沿用旧的删除记录。
-- `GET /api/v1/zones/{id}/records` 返回的 `dns_snapshot.cleanup_paused` 表示该主域名的同步尚未成功，相关历史清理已暂停。`loaded` 为真时仍可展示上次完整快照。清理预览中 `dns_sync_pending` 对应被暂停的主域名。原清理范围改变时，提交旧预览返回 `409 cleanup_preview_changed`。
+- `GET /api/v1/zones/{id}/records` 返回的 `dns_snapshot.cleanup_paused` 表示相关清理已暂停，包括同步未完成或删除结果待核对。`loaded` 为真时仍可展示其他记录。清理预览中 `dns_sync_pending` 对应被暂停的主域名。原清理范围改变时，提交旧预览返回 `409 cleanup_preview_changed`。
+- `dns_snapshot.pending_deletes` 列出待核对任务的 `id`、`record_id`、`hostname` 和 `status`。只隐藏对应旧记录 ID，同名新 ID 仍可显示。用 `GET /api/v1/dns-operations/{id}` 查看进度。自动重试最多 8 次。待核对任务失败后，可通过 `POST /api/v1/dns-operations/{id}/retry` 继续只读核验。若详情中 `options.delete_conflict` 为 1，须同步后重新预览，旧任务重试返回 409。
 - 管理员在面板发起 `POST /api/admin/zones/{id}/dns-sync` 时，分页不一致最多额外重读两轮，每次从第一页开始。成功时 `retries` 为 0 至 2，耗尽后返回 `503 dns_page_inconsistent`，需要重新同步。此接口仍需管理员会话及 CSRF 校验。
 - 预览只查询本地数据。清理前请同步相关主域名。已标记待同步、快照超过 24 小时、无权限或目标归属不明确时，不会自动归档。历史清理不修改云端记录，保留已存在的审计日志。
 

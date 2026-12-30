@@ -211,7 +211,35 @@ final class Database
 
     public function migrationFiles(): array
     {
-        return glob(BASE_PATH . ($this->driver === 'sqlite' ? '/database/sqlite/*.sql' : '/database/migrations/*.sql'));
+        $files=glob(BASE_PATH . ($this->driver === 'sqlite' ? '/database/sqlite/*.sql' : '/database/migrations/*.sql'));
+        if(!$files){throw new AppException('找不到数据库迁移文件，请检查安装包',503,'migration_required');}
+        return $files;
+    }
+
+    public function pendingMigrations():array
+    {
+        $expected=array_map('basename',$this->migrationFiles());
+        try{$applied=array_column($this->all('SELECT name FROM migrations'),'name');}
+        catch(\PDOException $e){
+            if(($e->errorInfo[1]??0)!==1146&&!($this->driver==='sqlite'&&str_contains($e->getMessage(),'no such table: migrations'))){throw $e;}
+            $applied=[];
+        }
+        return array_values(array_diff($expected,$applied));
+    }
+
+    public function requireCurrentSchema():void
+    {
+        $missing=$this->pendingMigrations();
+        if($missing){
+            throw new AppException('数据库缺少迁移 '.implode(', ',$missing).'，请备份后执行 php bin/console.php migrate',503,'migration_required');
+        }
+        // A restored migration ledger alone cannot prove entry versions survived.
+        try{$this->run('SELECT target_version FROM entries WHERE 1=0');}
+        catch(\PDOException $e){
+            if(!in_array((int)($e->errorInfo[1]??0),[1054,1146],true)
+                &&!($this->driver==='sqlite'&&preg_match('/no such (column|table): (target_version|entries)/',$e->getMessage()))){throw $e;}
+            throw new AppException('入口版本字段与迁移记录不一致，请核对数据库备份后恢复',503,'schema_mismatch');
+        }
     }
 
     public function migrate(): void
@@ -222,7 +250,10 @@ final class Database
             if ($this->driver === 'sqlite') {
                 $this->transaction(function () use ($file, $name): void {
                     if (!$this->value('SELECT COUNT(*) FROM migrations WHERE name=?', [$name])) {
-                        $this->pdo->exec(file_get_contents($file));
+                        // A restored database may have the column but lack its ledger row.
+                        if($name!=='002_entry_target_version.sql'||!$this->value("SELECT 1 FROM pragma_table_info('entries') WHERE name='target_version'")){
+                            $this->pdo->exec(file_get_contents($file));
+                        }
                         $this->run('INSERT INTO migrations(name) VALUES(?)', [$name]);
                     }
                 });
@@ -237,5 +268,6 @@ final class Database
             }
             $this->run('INSERT INTO migrations(name) VALUES(?)', [$name]);
         }
+        $this->requireCurrentSchema();
     }
 }

@@ -79,7 +79,11 @@ final class DnsOperations
     {
         $row=$this->detail($id);if(!in_array($row['status'],['failed','needs_attention'],true)){throw new AppException('只有失败或待处理的 DNS 任务可以重试',409);}
         $options=JobPolicy::manualRetry($row['options']??[]);
-        if(!$row['domain_id']){
+        if(!empty($options['delete_conflict'])){throw new AppException('原记录仍存在，请同步 DNS 后重新预览删除',409,'dns_external_change');}
+        // beta.52 wrote the intent but had no durable readback guard. Do not
+        // let a retry of an ambiguous local failure issue a fresh DELETE.
+        $readback=$row['action']==='delete'&&$row['write_planned'];
+        if(!$row['domain_id']&&!$readback){
             $zone=(new ZoneRecords($this->db))->zone((int)$row['zone_ref'],true);
             (new DnsProtection($this->db))->mutation($zone,$options['selected_record']??$row['before'][0],$row['after']);
         }
@@ -89,43 +93,97 @@ final class DnsOperations
             $result=(new DomainService($this->db))->action((int)$row['domain_id'],'retry',$actor,(int)$row['job_id']);
             $row['job_id']=$result['job_id'];
         }
-        $this->db->run("UPDATE dns_operations SET status=?,job_id=?,options_json=?,attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?",[$row['domain_id']?'waiting_domain':'queued',$row['job_id'],Validator::json($options),$id]);
-        (new Audit($this->db))->write($actor,'dns.retry','重试 DNS 修改任务 #'.$id.'，仍核对原始基线');return ['operation_id'=>$id];
+        return $this->db->transaction(function()use($row,$options,$actor,$id,$readback){
+            $changed=$this->db->run("UPDATE dns_operations SET status=?,job_id=?,options_json=?,attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP()
+                WHERE id=? AND status IN ('failed','needs_attention')",[$row['domain_id']?'waiting_domain':'queued',$row['job_id'],Validator::json($options),$id]);
+            if(!$changed->rowCount()){throw new AppException('只有失败或待处理的 DNS 任务可以重试',409);}
+            if($readback&&!(new DnsGuard($this->db))->deleting($row)){$this->beginDelete($row,$options);}
+            (new Audit($this->db))->write($actor,'dns.retry','重试 DNS 修改任务 #'.$id.'，仍核对原始基线');
+            return ['operation_id'=>$id];
+        });
     }
     public function once():bool
     {
         $op=$this->db->one("SELECT * FROM dns_operations WHERE status IN ('queued','waiting','waiting_domain') AND run_at<=UTC_TIMESTAMP() ORDER BY (status='queued') DESC,run_at,id LIMIT 1");
         if(!$op){return false;}
         $lock='cf_panel_dns_'.$op['zone_ref'];if(!$this->db->acquireLock($lock)){return false;}
+        $guard=new DnsGuard($this->db);
+        $readOnly=$declined=false;
         try{
+            $readOnly=$op['action']==='delete'&&(bool)$op['write_planned'];
             $zone=(new ZoneRecords($this->db))->zone((int)$op['zone_ref'],true);$options=json_decode($op['options_json'],true);$before=json_decode($op['before_json'],true);$after=$op['after_json']===null?null:json_decode($op['after_json'],true);
-            if(!$op['domain_id']){
+            if($readOnly&&!$guard->deleting($op)){$this->beginDelete($op,$options);}
+            if(!$op['domain_id']&&!$readOnly){
                 (new DnsProtection($this->db))->mutation($zone,$options['selected_record']??$before[0],$after);
             }
             if($op['action']==='preferred'){return $this->preferred($op,$zone,$options,$before);}
             $dns=$this->cloud->dns((int)$zone['account_id']);$current=$dns->get($zone['cf_id'],$op['record_id']);
-            if($op['write_planned']&&($after===null&&$current===null||$after!==null&&$current!==null&&$this->matchesIntent($current,$before[0],$options['changes']))){$this->complete($op,$current,$zone);return true;}
+            if($readOnly&&$current!==null){
+                // A crash may precede the DELETE itself. Never loop forever or
+                // reissue it against a record that still exists.
+                if((int)$op['attempts']>=JobPolicy::MAX_RETRIES||ObservedDns::fingerprint([$current])!==ObservedDns::fingerprint($before)){
+                    throw new AppException('原记录仍存在，请同步 DNS 后重新预览删除',409,'delete_conflict');
+                }
+                throw new AppException('DNS 删除尚未确认，等待重新核对',503,'delete_unconfirmed');
+            }
+            if($readOnly){$this->complete($op,null,$zone,true);return true;}
+            if($op['write_planned']&&$after!==null&&$current!==null&&$this->matchesIntent($current,$before[0],$options['changes'])){$this->complete($op,$current,$zone);return true;}
             if(!$current){throw new AppException('执行前原记录已被删除，停止覆盖',409,'dns_external_change');}
             ObservedDns::assertSame($before,[$current],$op['hostname']);
             if(!empty($current['locked'])||!empty($current['meta']['managed_by_apps'])||!empty($current['meta']['managed_by_argo_tunnel'])){
                 throw new AppException('该记录由 Cloudflare 其他服务管理，不能直接修改',409);
             }
-            $this->db->run('UPDATE dns_operations SET write_planned=1 WHERE id=?',[$op['id']]);
-            if($after===null){$dns->delete($zone['cf_id'],$op['record_id']);$result=$dns->get($zone['cf_id'],$op['record_id']);if($result!==null){throw new AppException('DNS 删除尚未确认，等待重新核对',503);}}
-            else{
+            if($after===null){
+                $this->beginDelete($op,$options);
+                $readOnly=true;
+                try{$dns->delete($zone['cf_id'],$op['record_id']);}
+                catch(AppException $failure){
+                    // A rejected write can follow the normal retry policy. A lost
+                    // response must first be resolved without a second DELETE.
+                    if($failure->errorCode==='cloudflare_rate_limit'||($failure->status<500&&$failure->status!==404)){
+                        $readOnly=false;$declined=true;
+                    }
+                    throw $failure;
+                }
+                $result=$dns->get($zone['cf_id'],$op['record_id']);
+                if($result!==null){throw new AppException('DNS 删除尚未确认，等待重新核对',503,'delete_unconfirmed');}
+            }else{
+                $this->db->run('UPDATE dns_operations SET write_planned=1 WHERE id=?',[$op['id']]);
                 $this->cloud->client((int)$zone['account_id'])->request('PATCH','/zones/'.$zone['cf_id'].'/dns_records/'.$op['record_id'],$options['changes']);
                 $result=$dns->get($zone['cf_id'],$op['record_id']);
                 if(!$result||!$this->matchesChanges($result,$options['changes'])){throw new AppException('DNS 修改尚未读回确认，稍后重新核对',503);}
             }
             $this->complete($op,$result,$zone);return true;
         }catch(\Throwable $e){
-            if($this->db->lockConflict($e)){throw $e;}
-            $attempt=(int)$op['attempts']+1;$retry=$e instanceof AppException&&$e->status>=500&&$attempt<=JobPolicy::MAX_RETRIES;
-            $message=$e instanceof AppException?Audit::redact($e->getMessage()):'DNS 执行异常，请查看服务器日志';
+            if(!$readOnly&&$this->db->lockConflict($e)){throw $e;}
+            $attempt=(int)$op['attempts']+1;
+            $retry=($e instanceof AppException?$e->status>=500:$readOnly)&&$attempt<=JobPolicy::MAX_RETRIES;
+            $message=$e instanceof AppException?Audit::redact($e->getMessage()):($readOnly?'DNS 删除结果待核对，重试只读取云端状态，请查看服务器日志':'DNS 执行异常，请查看服务器日志');
             if(!$e instanceof AppException){error_log('DNS operation '.$op['id'].' '.get_class($e).' '.Audit::redact($e->getMessage()));}
-            $this->db->run('UPDATE dns_operations SET status=?,attempts=?,last_error=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?',[$retry?'waiting':($e instanceof AppException&&$e->status<500?'needs_attention':'failed'),$attempt,$message,JobPolicy::backoff($attempt,$e instanceof AppException?$e->retryAfter:null),$op['id']]);
-            (new Audit($this->db))->write('worker','dns.error','DNS #'.$op['id'].' '.$op['hostname'].' '.$op['action'].' #'.$attempt.'：'.$message,$op['domain_id']?(int)$op['domain_id']:null,$op['job_id']?(int)$op['job_id']:null);return true;
+            $this->db->writeWithRetry(function()use($op,$e,$retry,$attempt,$message,$guard,$declined){
+                $status=$retry?'waiting':($e instanceof AppException&&$e->status<500?'needs_attention':'failed');
+                $changed=$this->db->run("UPDATE dns_operations SET status=?,attempts=?,last_error=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND)
+                    WHERE id=? AND status IN ('queued','waiting','waiting_domain')",[$status,$attempt,$message,JobPolicy::backoff($attempt,$e instanceof AppException?$e->retryAfter:null),$op['id']]);
+                if(!$changed->rowCount()){return;}
+                if($declined){
+                    $guard->finish('del'.$op['id']);
+                    $this->db->run('UPDATE dns_operations SET write_planned=0 WHERE id=?',[$op['id']]);
+                }
+                if($e instanceof AppException&&$e->errorCode==='delete_conflict'){
+                    $this->db->run("UPDATE dns_operations SET options_json=JSON_SET(options_json,'$.delete_conflict',1) WHERE id=?",[$op['id']]);
+                    $guard->finish('del'.$op['id'],true);
+                }
+                (new Audit($this->db))->write('worker','dns.error','DNS #'.$op['id'].' '.$op['hostname'].' '.$op['action'].' #'.$attempt.'：'.$message,$op['domain_id']?(int)$op['domain_id']:null,$op['job_id']?(int)$op['job_id']:null);
+            });
+            return true;
         }finally{$this->db->releaseLock($lock);}
+    }
+    private function beginDelete(array $op,array $options):void
+    {
+        $this->db->writeWithRetry(function()use($op,$options){
+            $this->db->run('UPDATE dns_operations SET write_planned=1 WHERE id=?',[$op['id']]);
+            (new DnsGuard($this->db))->protect('del'.$op['id'],(int)$op['zone_ref'],$options['entry_cleanup']??[]);
+        });
     }
     private function matchesChanges(array $record,array $changes):bool
     {
@@ -140,32 +198,33 @@ final class DnsOperations
         foreach([&$expected,&$record] as &$row){if(array_key_exists('comment',$row)&&$row['comment']===''){$row['comment']=null;}}unset($row);
         return ObservedDns::fingerprint([$record])===ObservedDns::fingerprint([$expected]);
     }
-    private function complete(array $op,?array $record,array $zone):void
+    private function complete(array $op,?array $record,array $zone,bool $recovered=false):void
     {
         $archived=null;$entry=null;$fresh=null;$refresh=false;
         $selected=json_decode($op['options_json'],true)['entry_cleanup']??[];
         if($op['action']==='delete'&&$record===null
-            &&in_array(json_decode($op['before_json'],true)[0]['type']??null,['A','AAAA','CNAME'],true)){
+            &&($recovered||in_array(json_decode($op['before_json'],true)[0]['type']??null,['A','AAAA','CNAME'],true))){
             $archived=$this->db->value("SELECT id FROM domains WHERE dns_account_id=? AND dns_zone_id=? AND hostname=?
                 AND deleted_at IS NOT NULL AND status='unmanaged' AND adopted=0 AND cf_hostname_id IS NULL",
                 [$zone['account_id'],$zone['cf_id'],$op['hostname']]);
             $entry=$this->db->value("SELECT e.id FROM entries e JOIN entry_routes r ON r.entry_id=e.id
                 WHERE e.zone_ref=? AND e.hostname=? AND e.deleted_at IS NOT NULL AND e.active=0
-                AND r.hostname=e.hostname AND r.account_id=? AND r.zone_id=? AND r.state='applied'",
+                AND CAST(r.hostname AS BINARY)=e.hostname AND r.account_id=? AND r.zone_id=? AND r.state='applied'",
                 [$op['zone_ref'],$op['hostname'],$zone['account_id'],$zone['cf_id']]);
-            $refresh=$archived||$entry||$selected||$this->db->value("SELECT 1 FROM entries
+            $refresh=$recovered||$archived||$entry||$selected||$this->db->value("SELECT 1 FROM entries
                 WHERE kind='cname' AND deleted_at IS NULL AND JSON_UNQUOTE(JSON_EXTRACT(targets,'$[0]'))=? LIMIT 1",[$op['hostname']]);
             if($refresh){
                 // A 404 on the deleted ID says nothing about its siblings or a replacement.
                 try{
                     $fresh=ObservedDns::records($this->currentSet($zone,$op['hostname']));
                     foreach($fresh as $row){
-                        if($row['name']!==$op['hostname']){$fresh=null;break;}
+                        if($row['name']!==$op['hostname']||$row['id']===$op['record_id']){$fresh=null;break;}
                     }
                 }catch(\Throwable){$fresh=null;}
             }
         }
-        $this->db->writeWithRetry(function()use($op,$record,$archived,$refresh,$fresh,$selected):void{
+        $this->db->writeWithRetry(function()use($op,$record,$archived,$refresh,$fresh,$selected,$recovered):void{
+            if($op['action']==='delete'){(new DnsGuard($this->db))->finish('del'.$op['id']);}
             if($selected){(new DnsGuard($this->db))->protect('op'.$op['id'],(int)$op['zone_ref'],$selected);}
             $this->db->run("UPDATE dns_operations SET status='completed',last_error=NULL WHERE id=?",[$op['id']]);
             $cache=$this->db->one('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=? FOR UPDATE',[$op['zone_ref']]);
@@ -184,7 +243,7 @@ final class DnsOperations
                     (new Audit($this->db))->write('worker','dns.refresh_pending','DNS 快照需要重新同步，主域名 #'.$op['zone_ref'],$archived?(int)$archived:null);
                 }
             }
-            (new Audit($this->db))->write('worker','dns.completed','原 DNS '.$op['action'].' 已读回确认：'.$op['hostname'].'，任务 #'.$op['id']);
+            (new Audit($this->db))->write('worker','dns.completed','原 DNS '.$op['action'].' 已读回确认：'.$op['hostname'].'，任务 #'.$op['id'].($recovered?'（只读恢复）':''));
         });
         if($selected&&$op['action']==='delete'&&$record===null){
             EntryHealth::finish($this->db,$this->cloud,$zone,$op['hostname'],$selected,'DNS #'.$op['id'],$fresh,'op'.$op['id']);

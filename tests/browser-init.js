@@ -144,7 +144,7 @@ async function checkPanel(browser, mode, locale, width, url, password) {
     let captureSelection=false;
     await page.route('**/*', route => {
         const request = route.request(), target = new URL(request.url());
-        if(mode==='single' && target.origin===url && target.pathname==='/api/v1/domains/2/retry' && request.method()==='POST'){
+        if(mode==='single' && target.origin===url && ['/api/v1/domains/2/retry','/api/v1/dns-operations/1/retry'].includes(target.pathname) && request.method()==='POST'){
             return route.continue();
         }
         if(mode==='single' && target.origin===url && target.pathname==='/api/v1/domains/1' && request.method()==='DELETE'){
@@ -230,6 +230,22 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             if(mode==='multiple') await require('./browser-logs.js')({page,url,locale});
             if(mode==='single'){
                 // No Worker runs here. Both views must reflect the accepted retry immediately.
+                const pending=one('#zone-dns-sync-state [data-dns-operation]');
+                assert.match(await pending.textContent(),/gone\.first\.test/);
+                assert.doesNotMatch(await one('#domain-rows').textContent(),/gone\.first\.test/);
+                await pending.click();
+                await visible('#detail-content [data-dns-retry]');
+                assert.match(await one('#detail-content .record-error').textContent(),/Readback pending/);
+                const reloaded=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/zones/1/records');
+                await click('#detail-content [data-dns-retry]');
+                await reloaded;
+                await one('#detail-dialog').waitFor({state:'hidden'});
+                await pending.click();
+                await visible('#detail-content pre');
+                assert.equal(await one('#detail-content .record-error').count(),0);
+                assert.match(await one('#detail-content').textContent(),/已排队/);
+                await close('detail-dialog');
+                console.log('PASS pending DNS deletion hides stale ID and keeps manual recovery accessible');
                 const row=one('#domain-rows tr').filter({has:one('[data-detail="2"]')});
                 const detail=one('#detail-content');
                 assert.match(await row.locator('.record-error').textContent(),/Removal stopped/);

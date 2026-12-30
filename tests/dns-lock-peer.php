@@ -46,6 +46,7 @@ $db->transaction(function()use($db,$mode,$id,$hold){
         'entry'=>$db->value('SELECT id FROM entries WHERE id=? FOR UPDATE',[$id]),
         'zone'=>$db->value('SELECT id FROM zones WHERE id=? FOR UPDATE',[$id]),
         'worker'=>$db->value("SELECT name FROM settings WHERE name LIKE 'dns_guard_%' AND value=? FOR UPDATE",['op'.$id]),
+        'delete'=>$db->value("SELECT id FROM dns_operations WHERE id=? AND action='delete' AND write_planned=1 FOR UPDATE",[$id]),
         default=>false,
     };
     if(!$locked){throw new RuntimeException('Missing lock target');}

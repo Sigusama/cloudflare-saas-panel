@@ -17,12 +17,18 @@ try {
     if ($command==='check') {
         $installer=new Installer();
         $driver=Config::installed()?(Config::read()['db']['driver']??'mysql'):$installer->defaultDriver();
-        foreach ($installer->checks($driver) as $name=>$ok) { echo ($ok?'OK ':'FAIL ').$name."\n"; }
-        exit(0);
+        $checks=$installer->checks($driver);
+        foreach ($checks as $name=>$ok) { echo ($ok?'OK ':'FAIL ').$name."\n"; }
+        if(Config::installed()){
+            (new Database(Config::read()['db']))->requireCurrentSchema();
+            echo "OK 数据库迁移\n";
+        }
+        exit(in_array(false,$checks,true)?1:0);
     }
     if ($command==='health:worker') {
         if (!Config::installed()) { echo "等待安装。\n";exit(0); }
-        $db=new Database(Config::read()['db']);$heartbeat=$db->value("SELECT value FROM settings WHERE name='worker_heartbeat'");
+        $db=new Database(Config::read()['db']);$db->requireCurrentSchema();
+        $heartbeat=$db->value("SELECT value FROM settings WHERE name='worker_heartbeat'");
         exit($heartbeat&&time()-(strtotime($heartbeat)?:0)<90?0:1);
     }
     if ($command==='worker') {
@@ -33,7 +39,7 @@ try {
             do {
                 try { $worked=$worker->once(); }
                 catch (\PDOException $e) {
-                    if (!$db->isBusy($e)||$once) { throw $e; }
+                    if (!$db->lockConflict($e)||$once) { throw $e; }
                     $worked=false;
                 }
                 if (!$once) { sleep($worked?1:3); }

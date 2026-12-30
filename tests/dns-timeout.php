@@ -102,6 +102,116 @@ function holdDnsTestLock(Database $db,string $kind,int $id,int $ms=0):Closure
     $deleteCount=fn()=>count(array_filter($cf->requests,fn($q)=>$q['method']==='DELETE'));
     $short=$sqlite?230:1250;
     $peer=null;
+    // Force a real SQL error after provider success, inside the local transaction
+    // that transfers the delete guard to the optional entry check.
+    [$draft,$pending,$deletedName]=$seed('commit-failure',true);
+    $collision='dns_guard_'.$zone.'_op'.$pending;
+    $db->run("INSERT INTO settings(name,value) VALUES(?,'fixture')",[$collision]);
+    $calls=$deleteCount();$completed=$events('dns.completed');$errors=$events('dns.error');
+    $oldAudit=$db->all('SELECT * FROM audit_logs ORDER BY id');
+    $log=Config::storage('expected-dns-failure.log');
+    $oldLog=ini_set('error_log',$log);
+    try{check($worker->once(),'failed local commit is recorded for read-only recovery');}
+    finally{
+        ini_set('error_log',$oldLog);
+        $db->run("DELETE FROM settings WHERE name=? AND value='fixture'",[$collision]);
+    }
+    $ops=new \Panel\Services\DnsOperations($conn,$source);
+    $pendingRow=$ops->detail($pending);
+    $snapshot=$cache->snapshot($zone);
+    check($pendingRow['status']==='waiting'&&$pendingRow['attempts']===1&&str_contains($pendingRow['last_error'],'只读取')
+        &&str_contains(file_get_contents($log),'DNS operation '.$pending.' PDOException'),'post-delete database failure has a distinct diagnostic and retry');
+    check(!isset($cf->records['commit-failure'])&&$calls+1===$deleteCount()&&$events('dns.completed')===$completed
+        &&$events('dns.error')===$errors+1,'remote deletion occurred once without a partial completion audit');
+    check($snapshot['cleanup_paused']&&$cache->paused($alias)&&!$preview($draft)[0]
+        &&array_column($snapshot['pending_deletes'],'id')===[$pending]&&!in_array('commit-failure',array_column($snapshot['records'],'id'),true),
+        'target and alias remain guarded and pending task replaces obsolete record');
+    $cf->records['replacement']=$record('replacement',$deletedName);
+    $db->run('UPDATE dns_operations SET run_at=UTC_TIMESTAMP() WHERE id=?',[$pending]);
+    $fresh=new Database($cfg);
+    $restarted=new Worker($fresh,new Cloud($fresh,$crypto,$factory));
+    check($restarted->once(),'restarted worker resumes the guarded operation');
+    $pendingRow=$ops->detail($pending);
+    check($pendingRow['status']==='completed'&&$pendingRow['last_error']===null&&$calls+1===$deleteCount()
+        &&!$cache->paused($zone)&&!$cache->paused($alias)&&isset($cf->records['replacement'])
+        &&in_array('replacement',array_column($cache->snapshot($zone)['records'],'id'),true)
+        &&$db->value('SELECT active FROM entries WHERE id=?',[$draft])&&!$preview($draft)[0],
+        'read-only recovery keeps a same-name replacement and protects the associated entry');
+    $restarted->once();
+    check($events('dns.completed')===$completed+1&&$events('dns.error')===$errors+1
+        &&$oldAudit===array_slice($db->all('SELECT * FROM audit_logs ORDER BY id'),0,count($oldAudit)),
+        'one recovered completion and one retained failure with the old audit prefix intact');
+    unset($cf->records['replacement']);
+
+    // Readback failure exhausts a bounded budget. Manual retry must still be GET-only.
+    [$draft,$pending,$deletedName]=$seed('readback-budget',false);
+    $calls=$deleteCount();$errors=$events('dns.error');
+    $path='/zones/'.$cf->zone.'/dns_records/readback-budget';
+    $limit=\Panel\Services\JobPolicy::MAX_RETRIES;
+    $cf->beforeRead=function($url)use($cf,$path,$limit){
+        if($url===$path&&!isset($cf->records['readback-budget'])){
+            $cf->beforeRead=null;
+            $cf->readFailures[$path]=['status'=>503,'times'=>$limit+1];
+        }
+    };
+    for($i=0;$i<=$limit;$i++){
+        $db->run('UPDATE dns_operations SET run_at=UTC_TIMESTAMP() WHERE id=?',[$pending]);
+        $worker->once();
+    }
+    $worker->once();$pendingRow=$ops->detail($pending);
+    check($pendingRow['status']==='failed'&&$pendingRow['progress']['retry_count']===$limit
+        &&$events('dns.error')===$errors+$limit+1&&$cache->paused($zone)&&$deleteCount()===$calls+1,'readback retries stop at the configured limit without a second DELETE');
+    $ops->retry($pending,'user:1');
+    check($ops->detail($pending)['last_error']===null&&$cache->paused($zone),'manual retry clears current error but retains the guard');
+    $worker->once();
+    check($ops->detail($pending)['status']==='completed'&&!$cache->paused($zone)&&$deleteCount()===$calls+1
+        &&$events('dns.error')===$errors+$limit+1,'manual reconciliation preserves every failure and consumes only its guard');
+
+    // A beta.52 failure has intent and a stale cached ID, but no guard yet.
+    [$draft,$legacy,$oldName]=$seed('pre-upgrade',false);
+    $db->run("UPDATE dns_operations SET write_planned=1,status='failed',last_error='legacy failure' WHERE id=?",[$legacy]);
+    unset($cf->records['pre-upgrade']);
+    $cf->records['new-id']=$record('new-id',$oldName);
+    $calls=$deleteCount();$ops->retry($legacy,'user:1');
+    check($cache->paused($zone)&&!in_array('pre-upgrade',array_column($cache->snapshot($zone)['records'],'id'),true),
+        'a legacy failed delete acquires read-only protection at manual retry');
+    $worker->once();
+    check($ops->detail($legacy)['status']==='completed'&&$deleteCount()===$calls&&isset($cf->records['new-id'])
+        &&in_array('new-id',array_column($cache->snapshot($zone)['records'],'id'),true)&&!$preview($draft)[0],
+        'upgrade recovers stale cache without deleting a replacement or its entry');
+    unset($cf->records['new-id']);
+
+    [$draft,$interrupted]=$seed('interrupted',false);
+    $db->run("UPDATE dns_operations SET write_planned=1 WHERE id=?",[$interrupted]);
+    $cf->records['interrupted']['content']='192.0.2.99';
+    $worker->once();
+    check($ops->detail($interrupted)['status']==='needs_attention'&&!$cache->paused($zone)&&!$cache->snapshot($zone)['loaded']
+        &&$cf->records['interrupted']['content']==='192.0.2.99'&&$deleteCount()===$calls,
+        'interrupted intent and changed provider record invalidate stale cache without a zone-wide permanent hold');
+    rejects(fn()=>$ops->retry($interrupted,'user:1'),409,'a changed ID requires a new preview rather than replay');
+
+    // The other connection blocks both completion and writing an error. Only
+    // the intent committed before the HTTP request can survive this window.
+    [$draft,$locked]=$seed('blocked-commit',true);
+    $calls=$deleteCount();$completed=$events('dns.completed');$errors=$events('dns.error');
+    $cf->beforeRead=function($url)use($cf,$conn,$locked,&$peer){
+        if(str_ends_with($url,'/dns_records/blocked-commit')&&!isset($cf->records['blocked-commit'])){
+            $cf->beforeRead=null;
+            $peer=holdDnsTestLock($conn,'delete',$locked);
+        }
+    };
+    $oldLog=ini_set('error_log',$log);
+    try{$busy(fn()=>$worker->once());}
+    finally{ini_set('error_log',$oldLog);if($peer){$peer();$peer=null;}$cf->beforeRead=null;}
+    check($cache->paused($zone)&&$cache->paused($alias)&&!$preview($draft)[0]&&!isset($cf->records['blocked-commit'])
+        &&$events('dns.completed')===$completed&&$events('dns.error')===$errors,'write timeout preserves both guards without partial audit commits');
+    $restartDb=new Database($cfg);
+    $next=new Worker($restartDb,new Cloud($restartDb,$crypto,$factory));
+    $next->once();$next->once();
+    check($deleteCount()===$calls+1&&$events('dns.completed')===$completed+1&&$ops->detail($locked)['status']==='completed'
+        &&!$cache->paused($zone)&&!$cache->paused($alias)&&$db->value('SELECT deleted_at FROM entries WHERE id=?',[$draft]),
+        'worker restart completes confirmed deletion and selected cleanup exactly once after a real lock timeout');
+
     foreach(['recover','exhaust'] as $kind){
         [$id,$op]=$seed($kind,true);
         $skips=$events('entry.cleanup_skipped');$completed=$events('dns.completed');$calls=$deleteCount();

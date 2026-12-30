@@ -64,6 +64,7 @@ try {
     check(Config::installed()&&Config::read()['key']===$originalKey,'interrupted installer recovers without rotating key');
     $db=new Database(Config::read()['db']);$crypto=new Crypto(Config::read()['key']);
     $db->migrate();check((int)$db->value('SELECT COUNT(*) FROM migrations')===count($db->migrationFiles()),'migrations are repeatable');
+    require __DIR__.'/schema-readiness.php';
     if ($driver==='sqlite') {
         $other=new Database(Config::read()['db']);
         check(is_file(Config::storage('panel.sqlite3'))&&(int)$db->value('PRAGMA foreign_keys')===1,'SQLite stores data privately and enforces foreign keys');

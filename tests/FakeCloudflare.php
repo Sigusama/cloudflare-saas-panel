@@ -53,8 +53,8 @@ final class FakeCloudflare extends CloudflareClient
                 return ['success'=>true,'result'=>$record];
             }
             if ($method==='DELETE') {
-                if ($this->failDelete) { throw new AppException('模拟删除暂时失败',503); }
-                unset($this->records[$id]);if($this->loseDnsDeleteResponse){$this->loseDnsDeleteResponse=false;throw new AppException('模拟删除响应丢失',503);}return ['success'=>true,'result'=>['id'=>$id]];
+                if ($this->failDelete) { throw new AppException('模拟删除暂时失败',503,'cloudflare_rate_limit'); }
+                unset($this->records[$id]);if($this->loseDnsDeleteResponse){$this->loseDnsDeleteResponse=false;throw new AppException('模拟删除响应丢失',503,'cloudflare_network');}return ['success'=>true,'result'=>['id'=>$id]];
             }
             if(in_array($method,['PATCH','PUT'],true)&&$id){if(!isset($this->records[$id])){throw new AppException('not found',404);}$this->records[$id]=$method==='PATCH'?array_replace($this->records[$id],$body):$body+['id'=>$id];if($this->loseDnsPatchResponse){$this->loseDnsPatchResponse=false;throw new AppException('模拟 DNS 修改响应丢失',503);}return ['success'=>true,'result'=>$this->records[$id]];}
         }

@@ -64,6 +64,8 @@ php tests/run.php
 
 PowerShell 使用 `$env:TEST_DB_NAME='cf_panel_test'` 等形式设置相同变量。测试不会删除已有表，重复运行请另建空测试库。每次安装测试的私有配置写入 work/test-storage-*。
 
+集成测试会在刚安装的空表上模拟旧版缺失入口版本字段，再执行迁移。MySQL 默认将两个空表调整为不同排序规则，覆盖旧版跨表查询。另建空库并设置 `TEST_MYSQL_UNIFORM=1` 可验证默认排序规则。删除恢复测试会主动制造一次本地事务失败，并把预期诊断写入测试专用目录。
+
 `tests/http.php` 只用于一次性的隔离安装。它会创建配置、任务、日志和 API Key，不能对日常 Demo 或生产库运行。脚本要求显式设置 `TEST_HTTP_ISOLATED=1`，数据库名以 `_test` 或 `_preview` 结尾；已安装站点的 URL 必须与 `TEST_HTTP_URL` 一致。测试前会在私有 settings 写入 `preview_mode=1`，阻止 Worker 执行模拟凭据产生的任务，同时保留健康心跳。
 
 先建立专用空数据库，再在两个终端使用相同的 `PANEL_STORAGE` 启动 Web 和测试；示例：

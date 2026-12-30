@@ -23,6 +23,27 @@ final class DnsGuard
         $this->db->run('DELETE FROM settings WHERE name=?',["dns_guard_{$zone}_".$owner]);
     }
 
+    // Unlike an optional post-delete entry check, this guard survives worker
+    // restart and can only be consumed by reconciliation of the same operation.
+    public function deleting(array $op):bool
+    {
+        return $op['action']==='delete'&&$op['write_planned']&&(bool)$this->db->value(
+            'SELECT 1 FROM settings WHERE name=? AND value=?',
+            ['dns_guard_'.$op['zone_ref'].'_del'.$op['id'],'del'.$op['id']]);
+    }
+
+    public function pendingDeletes(int $zone):array
+    {
+        $ids=[];
+        foreach($this->db->run("SELECT value FROM settings WHERE name LIKE ? ESCAPE '!'",["dns!_guard!_{$zone}!_del%"]) as $row){
+            if(preg_match('/^del([0-9]+)$/D',$row['value'],$m)){$ids[]=(int)$m[1];}
+        }
+        if(!$ids){return [];}
+        $slots=implode(',',array_fill(0,count($ids),'?'));
+        return $this->db->all("SELECT id,record_id,hostname,status FROM dns_operations
+            WHERE zone_ref=? AND id IN ($slots) AND action='delete' AND status<>'completed' ORDER BY id",[$zone,...$ids]);
+    }
+
     public function beginRead(int $zone,string $owner):string
     {
         return $this->db->transaction(function()use($zone,$owner):string{
