@@ -106,12 +106,17 @@ expectHttp(requestHttp('/api/v1/logs','GET',null,['Authorization: Bearer '.$logO
 // Query historical failures with a logs-only key. A later success must not hide an earlier error.
 $logAuth=['Authorization: Bearer '.$logOnly['key']];
 $auditReview=new \Panel\Services\Audit($database);
+// The same installation runs this suite again after restart and replacement.
+// Each run needs its own hostname because earlier audits must remain searchable.
+$recoveryHost='recovery-'.bin2hex(random_bytes(8)).'.test';
 $recoveredId=$database->insert("INSERT INTO dns_operations(zone_ref,record_id,hostname,action,actor,before_json,options_json,status,write_planned)
-    VALUES(?,'recovered-54','recovery-54.test','delete','test','[]',?,'completed',1)",[$rawZone,
+    VALUES(?,'recovered-54',?,'delete','test','[]',?,'completed',1)",[$rawZone,$recoveryHost,
         json_encode(['worker_recovery'=>['count'=>1,'reason'=>'delete_unconfirmed','at'=>'2026-12-30T14:56:41Z']])]);
-$auditReview->write('worker','dns.recovery','DNS #'.$recoveredId.' recovery-54.test · Worker 第 1 次中断恢复 · 删除结果尚未提交 · 2026-12-30T14:56:41Z · 仅核验原记录');
-$recoverLog=requestHttp('/api/v1/logs?errors_only=1&hostname=recovery-54.test&event=dns.recovery','GET',null,$logAuth,false)['json']['data'];
-expectHttp($recoverLog['total']===1&&$recoverLog['items'][0]['event']==='dns.recovery','logs-only API finds interrupted DNS operations by hostname and error filter');
+$auditReview->write('worker','dns.recovery','DNS #'.$recoveredId.' '.$recoveryHost.' · Worker 第 1 次中断恢复 · 删除结果尚未提交 · 2026-12-30T14:56:41Z · 仅核验原记录');
+$recoverLog=requestHttp('/api/v1/logs?errors_only=1&hostname='.$recoveryHost.'&event=dns.recovery','GET',null,$logAuth,false)['json']['data'];
+expectHttp($recoverLog['total']===1&&$recoverLog['items'][0]['event']==='dns.recovery'
+    &&str_starts_with($recoverLog['items'][0]['message'],'DNS #'.$recoveredId.' '.$recoveryHost.' '),
+    'logs-only API finds interrupted DNS operations by hostname and error filter');
 $stats=requestHttp('/api/v1/dns-operations/'.$recoveredId,'GET',null,$reviewAuth,false)['json']['data']['progress'];
 expectHttp($stats['recovery_count']===1&&$stats['last_recovery_reason']==='delete_unconfirmed'&&$stats['last_recovery_at']==='2026-12-30T14:56:41Z'
     &&$stats['failure_count']===0&&$stats['retry_count']===0,'public DNS detail distinguishes recovery from failure and retry');
