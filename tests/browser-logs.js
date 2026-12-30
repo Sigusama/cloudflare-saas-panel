@@ -41,7 +41,24 @@ module.exports=async function checkDomainLogs({page,url,locale}) {
     assert.equal(await errors.locator('..').textContent(),en?'Errors only':'仅查看错误');
     await one('#detail-content .actions button').filter({hasText:en?'View logs':'查看日志'}).click();
     assert.ok(await one('#detail-logs').evaluate(el=>el.clientWidth>=el.scrollWidth-1));
-    assert.ok(await rows.locator('.log-meta').first().evaluate(el=>el.clientHeight<40),'log row uses the page header layout');
+    // The timestamp, event and task link can wrap with different system fonts.
+    // Check their actual bounds, including the timestamp's anonymous flex item.
+    const layout=await rows.locator('.log-meta').first().evaluate(meta=>{
+        const box=meta.getBoundingClientRect(), style=getComputedStyle(meta);
+        const parts=Array.from(meta.childNodes,node=>{
+            const range=document.createRange();
+            range.selectNodeContents(node);
+            return node.nodeType===Node.TEXT_NODE ? range.getBoundingClientRect() : node.getBoundingClientRect();
+        });
+        return {
+            compact:parseFloat(style.paddingInlineStart)===0 && parseFloat(style.borderBottomWidth)===0,
+            visible:parts.length===3 && parts.every(r=>r.width>0 && r.height>0 &&
+                r.left>=box.left-1 && r.right<=box.right+1 && r.top>=box.top-1 && r.bottom<=box.bottom+1),
+            separated:parts.every((r,i)=>parts.slice(i+1).every(s=>r.right<=s.left+1 || r.bottom<=s.top+1)) &&
+                box.bottom<=meta.nextElementSibling.getBoundingClientRect().top+1
+        };
+    });
+    assert.deepEqual(layout,{compact:true,visible:true,separated:true},'log metadata must fit without page-header spacing, clipping or overlap');
     assert.match(await rows.textContent(),/<img src=x onerror=alert\(1\)>/);
     assert.equal(await rows.locator('img').count(),0);
     const second=page.waitForRequest(pattern);
