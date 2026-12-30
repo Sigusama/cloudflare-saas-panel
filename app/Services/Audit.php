@@ -3,7 +3,7 @@
 declare(strict_types=1);
 namespace Panel\Services;
 
-use Panel\Core\Database;
+use Panel\Core\{AppException,Database};
 
 final class Audit
 {
@@ -12,6 +12,43 @@ final class Audit
     {
         $message=self::redact($message);
         $this->db->run('INSERT INTO audit_logs(actor,event,message,domain_id,job_id) VALUES(?,?,?,?,?)', [$actor, $event, mb_substr($message, 0, 3000), $domain, $job]);
+    }
+    public function page(array $filters,int $page,int $per):array
+    {
+        $where=[];$params=[];
+        foreach (['domain_id'=>'domain_id=?','job_id'=>'job_id=?','max_id'=>'id<=?'] as $field=>$sql) {
+            if (!isset($filters[$field])||$filters[$field]==='') { continue; }
+            $id=filter_var($filters[$field],FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            if ($id===false) { throw new AppException('日志筛选编号必须是正整数'); }
+            $where[]=$sql;$params[]=$id;
+        }
+        $errorsOnly=$filters['errors_only']??'0';
+        if (!in_array($errorsOnly,['0','1'],true)) { throw new AppException('仅查看错误参数必须是 0 或 1'); }
+        // Read the original event even if the job has subsequently succeeded.
+        if ($errorsOnly==='1') { $where[]="event IN ('job.error','dns.error','change.auto_restore')"; }
+        if (!empty($filters['hostname'])) {
+            $where[]="(domain_id IN (SELECT id FROM domains WHERE hostname LIKE ?) OR (event='dns.error' AND message LIKE ?))";
+            $search='%'.mb_substr((string)$filters['hostname'],0,253).'%';$params[]=$search;$params[]=$search;
+        }
+        if (!empty($filters['event'])) { $where[]='event LIKE ?';$params[]=mb_substr((string)$filters['event'],0,100).'%'; }
+        if (!empty($filters['actor'])) { $where[]='actor=?';$params[]=mb_substr((string)$filters['actor'],0,100); }
+        foreach (['since'=>'>=','until'=>'<='] as $field=>$operator) {
+            if (empty($filters[$field])) { continue; }
+            $time=strtotime((string)$filters[$field]);
+            if ($time===false) { throw new AppException('日志时间格式不正确'); }
+            $where[]='created_at'.$operator.'?';$params[]=gmdate('Y-m-d H:i:s',$time);
+        }
+        $condition=$where?' WHERE '.implode(' AND ',$where):'';
+        $offset=($page-1)*$per;
+        $items=$this->db->all('SELECT * FROM audit_logs'.$condition.' ORDER BY id DESC LIMIT '.$per.' OFFSET '.$offset,$params);
+        // Keep the first count consistent with the first row even if a Worker appends an event.
+        if ($page===1 && $items) {
+            $condition.=($where?' AND ':' WHERE ').'id<=?';
+            $params[]=$items[0]['id'];
+        }
+        $total=$page===1 && count($items)<$per ? count($items)
+            : (int)$this->db->value('SELECT COUNT(*) FROM audit_logs'.$condition,$params);
+        return ['items'=>$items,'page'=>$page,'per_page'=>$per,'total'=>$total];
     }
     public static function redact(string $text):string
     {

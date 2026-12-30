@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+'use strict';
+const assert=require('node:assert/strict');
+
+module.exports=async function checkDomainLogs({page,url,locale}) {
+    const one=s=>page.locator(s), en=locale==='en';
+    const open=async id=>{
+        await one('#domain-rows [data-detail="'+id+'"]').click();
+        await one('#detail-dialog[open] #detail-log-job').waitFor();
+    };
+    const close=async()=>one('[data-close="detail-dialog"]').click();
+    const job=one('#detail-log-job'), errors=one('#detail-log-errors');
+    const rows=one('#detail-log-rows'), prev=one('#detail-log-prev'), next=one('#detail-log-next');
+    const pattern=url+'/api/v1/logs?*';
+    const history=async()=>{
+        const response=await page.request.get(url+'/api/v1/logs?domain_id=2&per_page=100');
+        assert.equal(response.status(),200);
+        return (await response.json()).data.items;
+    };
+    const all=await history();
+    assert.equal(all.length,65);
+    const check=async (pageNo,list)=>{
+        const pages=Math.max(1,Math.ceil(list.length/30));
+        const label=en?'Page '+pageNo+' of '+pages+' · '+list.length+' total'
+            :'第 '+pageNo+' / '+pages+' 页 · 共 '+list.length+' 条';
+        await page.waitForFunction(value=>document.querySelector('#detail-log-page')?.textContent===value,label);
+        const ids=await rows.locator('[data-log-id]').evaluateAll(lines=>lines.map(line=>Number(line.dataset.logId)));
+        assert.deepEqual(ids,list.slice((pageNo-1)*30,pageNo*30).map(r=>r.id));
+        assert.equal(await prev.isDisabled(),pageNo===1);
+        assert.equal(await next.isDisabled(),pageNo===pages);
+    };
+    const old=all.filter(item=>item.job_id===2);
+    const failed=all.filter(item=>['job.error','dns.error','change.auto_restore'].includes(item.event));
+    assert.equal(old.length,31);
+    assert.equal(failed.length,32);
+    await open(2);
+    await check(1,all);
+    assert.equal(await job.locator('[value="2"]').count(),0);
+    assert.equal(await job.inputValue(),'');
+    assert.ok(!(await errors.isChecked()));
+    assert.equal(await errors.locator('..').textContent(),en?'Errors only':'仅查看错误');
+    await one('#detail-content .actions button').filter({hasText:en?'View logs':'查看日志'}).click();
+    assert.ok(await one('#detail-logs').evaluate(el=>el.clientWidth>=el.scrollWidth-1));
+    assert.ok(await rows.locator('.log-meta').first().evaluate(el=>el.clientHeight<40),'log row uses the page header layout');
+    assert.match(await rows.textContent(),/<img src=x onerror=alert\(1\)>/);
+    assert.equal(await rows.locator('img').count(),0);
+    const second=page.waitForRequest(pattern);
+    await next.click();await check(2,all);
+    assert.equal(new URL((await second).url()).searchParams.get('max_id'),String(all[0].id));
+    await next.click();await check(3,all);
+    await prev.click();await check(2,all);
+    await errors.check();await check(1,failed);
+    assert.match(await rows.textContent(),/No associated job/);
+    await next.click();await check(2,failed);
+    await rows.locator('button').last().click();
+    await check(1,old);
+    assert.equal(await job.inputValue(),'2');
+    assert.ok(await errors.isChecked());
+    await next.click();await check(2,old);
+    assert.match(await rows.textContent(),/change\.auto_restore/);
+
+    const latest=String(all[0].job_id);
+    await job.selectOption(latest);await check(1,[]);
+    assert.equal(await rows.textContent(),en?'No matching logs':'没有符合条件的日志');
+    await errors.uncheck();await check(1,all.filter(item=>String(item.job_id)===latest));
+    const enter=async id=>{
+        await job.selectOption('other');
+        const input=one('#detail-log-search input');
+        await input.fill(id);
+        await input.press('Enter');
+    };
+    await enter('1');await check(1,[]); // Real job, different domain.
+    await enter('2');await check(1,old);
+    await job.selectOption('');await check(1,all);
+    await next.click();await check(2,all);
+    const refreshed=page.waitForRequest(pattern);
+    await one('#detail-log-refresh').click();await check(1,all);
+    assert.ok(!new URL((await refreshed).url()).searchParams.has('max_id'));
+
+    if(!en&&page.viewportSize().width===1280){
+        // A transient error must retry the same page with the same filters.
+        await errors.check();await check(1,failed);
+        await page.route(pattern,route=>route.abort(),{times:1});
+        await next.click();await one('#detail-log-retry').waitFor();
+        assert.equal(await rows.locator('[data-log-id]').count(),0);
+        await one('#detail-log-retry').click();await check(2,failed);
+
+        // Pause after the browser has read the body, when aborting fetch alone is too late.
+        await page.evaluate(()=>{
+            const original=Response.prototype.json;
+            Response.prototype.json=async function(){
+                if(new URL(this.url).pathname!=='/api/v1/logs')return original.call(this);
+                Response.prototype.json=original;
+                const body=await original.call(this);
+                await new Promise(resolve=>{window.releaseOldLogResponse=resolve;});
+                return body;
+            };
+        });
+        await errors.uncheck();
+        await page.waitForFunction(()=>typeof window.releaseOldLogResponse==='function');
+        await job.selectOption(latest);
+        await check(1,all.filter(item=>String(item.job_id)===latest));
+        await page.evaluate(()=>{window.releaseOldLogResponse();delete window.releaseOldLogResponse;});
+        await check(1,all.filter(item=>String(item.job_id)===latest));
+    }
+    await job.selectOption('2');await errors.check();
+    await check(1,old);await close();
+    await open(1);
+    await rows.getByText('Other domain failure',{exact:true}).waitFor();
+    assert.equal(await job.inputValue(),'');
+    assert.ok(!(await errors.isChecked()));
+    assert.equal(await rows.locator('[data-log-id]').count(),1);
+    await close();
+    assert.deepEqual(await history(),all,'browsing logs modified the original audit history');
+    console.log('PASS domain audit pages, task/error filters, archived history and domain isolation',locale,page.viewportSize().width);
+};

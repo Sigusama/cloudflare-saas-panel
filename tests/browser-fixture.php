@@ -119,6 +119,20 @@ if($mode==='multiple'){
     $db->run("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status)
         VALUES('linked.first.test',1,1,'zone-1',1,1,'active')");
     $db->run("INSERT INTO jobs(domain_id,status) VALUES(2,'completed')");
+    // Task 2 has fallen out of the latest 30 jobs. Its failure history is still queryable.
+    $audit=new Audit($db);
+    $audit->write('worker','job.error','Other domain failure',1,1);
+    for($i=0;$i<31;$i++){
+        $latest=$db->insert("INSERT INTO jobs(domain_id,status) VALUES(2,'completed')");
+    }
+    for($i=1;$i<=31;$i++){
+        $audit->write('worker',$i===1?'change.auto_restore':'job.error','Old failure '.$i,2,2);
+    }
+    $audit->write('worker','dns.error','No associated job',2);
+    for($i=33;$i<=65;$i++){
+        $message=$i===65?'0 errors <img src=x onerror=alert(1)>':'Completed '.$i;
+        $audit->write('worker','diagnose.success',$message,2,$latest);
+    }
     // Capture the active configuration before syncing DNS. Lazy capture on the first
     // page load could otherwise bump updated_at past synced_at on slower runners.
     (new DomainConfig($db))->applied($db->one('SELECT * FROM domains WHERE id=2'));

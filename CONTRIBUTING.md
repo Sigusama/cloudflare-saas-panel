@@ -35,6 +35,10 @@ node tests/browser-init.js
 
 `tests/dns-concurrency.php` 随 `tests/run.php` 执行。用两个模拟账号分别承载入口和目标，通过不同数据库连接执行 DNS 读取与 Worker 删除。测试在返回旧响应和写入快照两个位置安排并发，核对已占用的入口不会进入清理候选，并检查清理暂停、删除凭据、审计和旧预览确认。SQLite 还需验证提交期间的写锁。请分别使用 MySQL 与 SQLite 的独立空库运行。
 
+`tests/browser-logs.js` 随整页测试运行。在 `multiple` 站点验证 65 条日志、超过 30 个任务、同一任务的多页错误、没有任务编号的 DNS 错误、空结果、重试与切换域名。慢响应测试在浏览器已读取响应后暂停旧请求，确保更换筛选后不会被覆盖。
+
+`tests/audit-pages.php` 随 PHP 集成测试运行，使用另一数据库连接追加事件，核对同一秒写入的日志可无遗漏、无重复地翻页。`tests/http-api-review.php` 检查公开接口的组合筛选、只读密钥权限、日志脱敏及无效参数。
+
 ### 数据库与 HTTP
 
 在同一个 MySQL 实例上，请依次运行 PHP 集成测试和 HTTP 测试。即使库名不同，两个进程也会竞争实例级命名锁 `cf_panel_worker`，并行运行时管理接口可能返回 `409 operation_busy`。需要并行时可使用独立的 MySQL 实例。

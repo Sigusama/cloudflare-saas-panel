@@ -197,6 +197,27 @@ dialog::backdrop { background: #27314066; }
 #detail-content .actions { flex-wrap: wrap; }
 #detail-content .delete-failed { border-color: #d5a0a0; color: #a22424; }
 #detail-logs:focus { outline: 2px solid var(--accent); outline-offset: 3px; }
+#detail-logs { margin: 10px 0 18px; border: 1px solid var(--line); border-radius: 5px; }
+.domain-log-tools, #detail-log-search { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; }
+.domain-log-tools select, #detail-log-search input { flex: 1 1 175px; min-width: 0; margin: 0; min-height: 30px; padding: 5px 8px; }
+.domain-log-tools select { max-width: 310px; }
+.domain-log-tools .checkbox { margin: 0; }
+#detail-log-refresh { margin-left: auto; }
+#detail-log-search { padding-top: 0; }
+#detail-log-rows { max-height: min(43vh, 420px); overflow: auto; border-top: 1px solid var(--line); font-size: 13px; }
+#detail-log-rows > div { padding: 10px 12px; overflow-wrap: anywhere; }
+#detail-log-rows > div + div { border-top: 1px solid var(--line); }
+#detail-log-rows .log-meta { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+#detail-log-rows code { font-size: 11px; }
+#detail-log-rows [data-event$=".error"], #detail-log-rows [data-event="change.auto_restore"] { color: #a22424; background: #fff0ed; }
+#detail-log-rows p { margin: 4px 0 0; white-space: pre-wrap; }
+#detail-log-rows .text-button { padding: 2px 4px; }
+#detail-logs .pagination { padding: 9px 12px; flex-wrap: wrap; gap: 6px; }
+#detail-log-page { margin-right: auto; font-size: 12px; }
+@media (max-width: 520px) {
+    .domain-log-tools select, #detail-log-page { flex-basis: 100%; max-width: none; }
+    #detail-log-rows .log-meta { font-size: 11px; gap: 4px; }
+}
 .job-progress textarea { margin-top: 8px; min-height: 110px; font: 12px/1.5 monospace; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
 .dialog-head h2 { margin: 0; font-size: 20px; font-weight: 600; }

@@ -131,22 +131,8 @@ final class Kernel
                 $this->json($job);return;
             }
             if ($path==='/api/v1/logs'&&$method==='GET') {
-                [$page,$per,$offset]=$this->pagination();$where=[];$params=[];
-                foreach (['domain_id','job_id'] as $field) { if (!empty($_GET[$field])) { $where[]=$field.'=?';$params[]=(int)$_GET[$field]; } }
-                if (!empty($_GET['hostname'])) {
-                    $where[]="(domain_id IN (SELECT id FROM domains WHERE hostname LIKE ?) OR (event='dns.error' AND message LIKE ?))";
-                    $search='%'.mb_substr((string)$_GET['hostname'],0,253).'%';$params[]=$search;$params[]=$search;
-                }
-                if (!empty($_GET['event'])) { $where[]='event LIKE ?';$params[]=mb_substr((string)$_GET['event'],0,100).'%'; }
-                if (!empty($_GET['actor'])) { $where[]='actor=?';$params[]=mb_substr((string)$_GET['actor'],0,100); }
-                foreach (['since'=>'>=','until'=>'<='] as $field=>$operator) {
-                    if (empty($_GET[$field])) { continue; }
-                    $time=strtotime((string)$_GET[$field]);
-                    if ($time===false) { throw new AppException('日志时间格式不正确'); }
-                    $where[]='created_at'.$operator.'?';$params[]=gmdate('Y-m-d H:i:s',$time);
-                }
-                $condition=$where?' WHERE '.implode(' AND ',$where):'';
-                $this->json(['items'=>$db->all('SELECT * FROM audit_logs'.$condition.' ORDER BY id DESC LIMIT '.$per.' OFFSET '.$offset,$params),'page'=>$page,'per_page'=>$per,'total'=>(int)$db->value('SELECT COUNT(*) FROM audit_logs'.$condition,$params)]);return;
+                [$page,$per]=$this->pagination();
+                $this->json((new Audit($db))->page($_GET,$page,$per));return;
             }
             if ($admin) {
                 if ($method==='POST' && $path==='/api/admin/accounts/cleanup/preview') {

@@ -227,6 +227,7 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             assert.equal(await one('#breadcrumb-title').textContent(),'first.test');
             await click('#domain-rows [data-raw-edit]');
             await close('raw-dns-dialog');
+            if(mode==='multiple') await require('./browser-logs.js')({page,url,locale});
             if(mode==='single'){
                 // No Worker runs here. Both views must reflect the accepted retry immediately.
                 const row=one('#domain-rows tr').filter({has:one('[data-detail="2"]')});

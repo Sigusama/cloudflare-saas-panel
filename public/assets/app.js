@@ -1082,6 +1082,120 @@ if (document.body.hasAttribute('data-panel')) {
         });
         actions.insertAdjacentElement('afterend',panel);
     }
+    function initDomainLogs(detail) {
+        const dialog=$('#detail-dialog'), root=$('#detail-logs');
+        root.append($('#domain-log-template').content.cloneNode(true));
+        const job=$('#detail-log-job',root), errors=$('#detail-log-errors',root);
+        const search=$('#detail-log-search',root), number=$('input',search);
+        const rows=$('#detail-log-rows',root), summary=$('#detail-log-page',root);
+        const prev=$('#detail-log-prev',root), next=$('#detail-log-next',root);
+        const refresh=$('#detail-log-refresh',root), retry=$('#detail-log-retry',root);
+        const perPage=30;
+        let page=1, maxId, request;
+
+        // Details include the latest 30 jobs. Older IDs can also come from the log or manual input.
+        function addJob(id,label='#'+id) {
+            if (!Array.from(job.options).some(option=>option.value===String(id))) {
+                job.add(new Option(label,id),job.options.length-1);
+            }
+        }
+        for (const task of detail.jobs) {
+            addJob(task.id,'#'+task.id+' · '+(labels[task.stage]??task.stage)+' · '+(labels[task.status]??task.status));
+        }
+        function selectTask(id) {
+            addJob(id);
+            job.value=String(id);
+            reset();
+            job.focus();
+        }
+        function render(item) {
+            const row=document.createElement('div'), head=document.createElement('div');
+            const event=document.createElement('code'), message=document.createElement('p');
+            row.dataset.logId=item.id;
+            head.className='log-meta';
+            event.textContent=item.event;
+            event.dataset.event=item.event;
+            head.append(item.created_at+' UTC',event);
+            if (item.job_id) {
+                const link=document.createElement('button');
+                link.type='button';link.className='text-button';
+                link.textContent='#'+item.job_id;
+                link.title=L('按任务筛选');
+                link.addEventListener('click',()=>selectTask(item.job_id));
+                head.append(link);
+            }
+            message.textContent=L.message(item.message);
+            row.append(head,message);
+            return row;
+        }
+        function notice(message) {
+            const line=document.createElement('div');
+            line.className='muted';line.textContent=message;
+            rows.replaceChildren(line);
+        }
+        async function load(target) {
+            request?.abort();
+            const current=new AbortController();
+            request=current;
+            const query=new URLSearchParams({domain_id:detail.id,page:target,per_page:perPage});
+            if (job.value) query.set('job_id',job.value);
+            if (errors.checked) query.set('errors_only','1');
+            if (maxId) query.set('max_id',maxId);
+            prev.disabled=next.disabled=true;
+            retry.hidden=true;
+            rows.setAttribute('aria-busy','true');
+            summary.textContent=L('读取中');
+            try {
+                const result=await api('/api/v1/logs?'+query,'GET',undefined,{},current.signal);
+                if (current.signal.aborted || !root.isConnected || !dialog.open) return;
+                // Anchor navigation to the first result until refresh or a filter change.
+                maxId??=result.items[0]?.id;
+                page=target;
+                if (result.items.length) rows.replaceChildren(...result.items.map(render));
+                else notice(job.value || errors.checked ? L('没有符合条件的日志') : L('暂无日志'));
+                rows.scrollTop=0;
+                const pages=Math.max(1,Math.ceil(result.total/perPage));
+                summary.textContent=L.tpl`第 ${page} / ${pages} 页 · 共 ${result.total} 条`;
+                prev.disabled=page<=1;
+                next.disabled=page>=pages;
+            } catch (error) {
+                if (current.signal.aborted || !root.isConnected || !dialog.open) return;
+                notice(error.message);
+                summary.textContent=L('日志加载失败');
+                retry.hidden=false;
+                retry.onclick=()=>load(target);
+            } finally {
+                if (request===current) rows.removeAttribute('aria-busy');
+            }
+        }
+        function reset() {
+            maxId=undefined;
+            search.hidden=job.value!=='other';
+            refresh.disabled=!search.hidden;
+            rows.replaceChildren();
+            if (!search.hidden) {
+                request?.abort();
+                prev.disabled=next.disabled=true;
+                retry.hidden=true;
+                summary.textContent='';
+                number.focus();
+                return;
+            }
+            load(1);
+        }
+        job.addEventListener('change',reset);
+        errors.addEventListener('change',reset);
+        refresh.addEventListener('click',reset);
+        search.addEventListener('submit',event=>{
+            event.preventDefault();
+            selectTask(number.value);
+            number.value='';
+        });
+        prev.addEventListener('click',()=>load(page-1));
+        next.addEventListener('click',()=>load(page+1));
+        dialog.addEventListener('close',()=>request?.abort(),{once:true});
+        load(1);
+    }
     async function loadLogs() {
         const data = await api('/api/v1/logs?'+new URLSearchParams({per_page:100,page:logPage,...logFilters}));logTotal=data.total;
         $('#logs-rows').innerHTML = data.items.map(item => `<tr><td>${escapeHtml(item.created_at)}</td><td>${escapeHtml(item.actor)}</td><td><code>${escapeHtml(item.event)}</code></td><td>${escapeHtml(L.message(item.message))}</td><td>${escapeHtml(item.domain_id ?? '—')} / ${escapeHtml(item.job_id ?? '—')}</td></tr>`).join('') || L('<tr><td colspan="5" class="muted">还没有操作记录。</td></tr>');
@@ -1463,7 +1577,7 @@ if (document.body.hasAttribute('data-panel')) {
             const verificationRows = detail.verification_records.map(record => `<tr><td>${record.purpose === 'ownership' ? L('域名所有权') : L('证书验证')}</td><td>${escapeHtml(record.name)}</td><td>${Number(record.owned) ? L('面板创建') : L('原有记录')}</td><td>${escapeHtml(verificationLabels[record.status] ?? record.status)}</td></tr>`).join('');
             const validationBadge=state=>badge(detail.status==='rolled_back'&&state==='not_required'?'withdrawn':state);
             const jobRows = detail.jobs.map(job => `<tr><td>#${job.id}</td><td>${escapeHtml(labels[job.stage] ?? job.stage)}</td><td>${badge(job.status)}</td><td>${escapeHtml(job.progress?.failure_count??"—")}</td><td>${escapeHtml(job.progress?.retry_count??"—")}</td><td>${escapeHtml(L.message(job.last_error ?? '—'))}</td></tr>`).join('');
-            $('#detail-content').innerHTML = L.tpl`<div class="actions">${actions.map(a => `<button class="secondary small" data-domain-action="${a}" data-domain-id="${detail.id}">${actionNames[a]}</button>`).join('')}</div><p class="hint">回滚将恢复本面板对该域名的接入变更，并移除本面板创建的云端主机名。</p><div class="stats"><div class="stat"><span>域名</span>${badge(detail.status)}</div><div class="stat"><span>主机名验证</span>${validationBadge(detail.hostname_status)}</div><div class="stat"><span>证书</span>${validationBadge(detail.ssl_status)}</div><div class="stat"><span>TXT 清理</span>${badge(detail.cleanup_status)}</div></div>${detail.last_error ? `<p class="hint">${escapeHtml(L.message(detail.last_error))}</p>` : ''}<h3>验证记录</h3><div class="table-wrap"><table><thead><tr><th>用途</th><th>记录名称</th><th>归属</th><th>处理结果</th></tr></thead><tbody>${verificationRows || L('<tr><td colspan="4">暂无验证记录</td></tr>')}</tbody></table></div><h3>任务历史</h3><div class="table-wrap"><table><thead><tr><th>任务</th><th>步骤</th><th>状态</th><th>失败次数</th><th>自动重试</th><th>原因</th></tr></thead><tbody>${jobRows}</tbody></table></div><h3>最近日志</h3><div id="detail-logs"></div><details><summary>原始诊断与变更数据</summary><div id="detail-json"></div></details>`;
+            $('#detail-content').innerHTML = L.tpl`<div class="actions">${actions.map(a => `<button class="secondary small" data-domain-action="${a}" data-domain-id="${detail.id}">${actionNames[a]}</button>`).join('')}</div><p class="hint">回滚将恢复本面板对该域名的接入变更，并移除本面板创建的云端主机名。</p><div class="stats"><div class="stat"><span>域名</span>${badge(detail.status)}</div><div class="stat"><span>主机名验证</span>${validationBadge(detail.hostname_status)}</div><div class="stat"><span>证书</span>${validationBadge(detail.ssl_status)}</div><div class="stat"><span>TXT 清理</span>${badge(detail.cleanup_status)}</div></div>${detail.last_error ? `<p class="hint">${escapeHtml(L.message(detail.last_error))}</p>` : ''}<h3>验证记录</h3><div class="table-wrap"><table><thead><tr><th>用途</th><th>记录名称</th><th>归属</th><th>处理结果</th></tr></thead><tbody>${verificationRows || L('<tr><td colspan="4">暂无验证记录</td></tr>')}</tbody></table></div><h3>任务历史</h3><div class="table-wrap"><table><thead><tr><th>任务</th><th>步骤</th><th>状态</th><th>失败次数</th><th>自动重试</th><th>原因</th></tr></thead><tbody>${jobRows}</tbody></table></div><h3>域名日志</h3><div id="detail-logs"></div><details><summary>原始诊断与变更数据</summary><div id="detail-json"></div></details>`;
             const pre = document.createElement('pre'); pre.textContent = JSON.stringify({diagnostic: detail.diagnostic_json ? JSON.parse(detail.diagnostic_json) : null, changes: detail.changes}, null, 2); $('#detail-json').append(pre);
             const applied=detail.applied_config;
             $('.actions',$('#detail-content')).insertAdjacentHTML('afterbegin',L.tpl`<button class="primary small" data-open-change="${detail.id}" ${detail.status!=='active'?'disabled':''}>切换入口与回源</button><button class="secondary small" data-open-remove="${detail.id}">移除管理</button>`);
@@ -1472,12 +1586,8 @@ if (document.body.hasAttribute('data-panel')) {
             const changeHistory=document.createElement('section');changeHistory.innerHTML=L.tpl`<h3>当前生效配置 · 版本 ${detail.config_version}</h3><p>${escapeHtml(dnsModeNames[mode])} · ${escapeHtml(currentTarget)} → ${escapeHtml(applied.origin.source_ip??applied.origin.source_hostname??applied.origin.hostname)}</p><h3>配置变更历史</h3>`;
             const history=document.createElement('pre');history.textContent=detail.configuration_changes.map(change=>`#${change.id} ${labels[change.status]??change.status}  ${change.created_at}\n${L.message(change.last_error??'')}`).join('\n')||L('暂无配置变更');changeHistory.append(history);$('#detail-content').insertBefore(changeHistory,$('#detail-logs').previousElementSibling);
             renderTaskProgress(detail);
-            const logPre=document.createElement('pre');logPre.textContent=L('读取中');
-            $('#detail-logs').append(logPre);$('#detail-dialog').showModal();
-            try{
-                const logs=await api('/api/v1/logs?domain_id='+detail.id+'&per_page=30');
-                logPre.textContent=logs.items.map(i=>i.created_at+' UTC  '+i.event+(i.job_id?'  #'+i.job_id:'')+'\n'+L.message(i.message)).join('\n\n')||L('暂无日志');
-            }catch(error){logPre.textContent=error.message;}
+            $('#detail-dialog').showModal();
+            initDomainLogs(detail);
         });
         if (button.dataset.domainAction) busy(button, async () => {
             if (button.dataset.domainAction === 'rollback' && !window.confirm(button.dataset.cleanup?L('确认撤销本次任务并清理它创建的资源？原解析将恢复，本地记录保留。'):L('恢复最近一次配置变更？如果没有配置变更，将撤销原始接入。'))) return;

@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.47`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.48`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -269,7 +269,21 @@ entry_id 只表示优选目标，与回源地址分开。kind=cname 的目标只
 | `POST /api/v1/domains/{id}/cancel` | 取消后续步骤，保留已执行变更 | domains:write |
 | `POST /api/v1/domains/{id}/diagnose` | 提交诊断任务 | domains:write |
 | `POST /api/v1/domains/{id}/rollback` | 优先恢复最近一次配置变更；无变更时撤销原始接入 | domains:write |
-| `GET /api/v1/logs` | 分页读取日志，支持 domain_id、job_id、hostname、event、actor、since、until | logs:read |
+| `GET /api/v1/logs` | 分页读取日志，支持 domain_id、job_id、errors_only、max_id、hostname、event、actor、since、until | logs:read |
+
+## 查询域名审计日志
+
+用 `logs:read` 权限查询。以下请求读取域名 42 下任务 123 的历史错误，每页 30 条。
+
+```http
+GET /api/v1/logs?domain_id=42&job_id=123&errors_only=1&page=1&per_page=30
+Authorization: Bearer <API_KEY>
+```
+
+- `errors_only=1` 仅返回 `job.error`、`dns.error` 和 `change.auto_restore`（切换失败后自动恢复）。传 `0` 或省略时返回所有匹配事件。筛选依据是事件类型，任务重试成功后原错误仍然可查。
+- 各条件取交集。指定 `domain_id` 和 `job_id` 后，其他域名的任务或没有任务编号的日志均不匹配。省略 `job_id` 可查看该域名的全部任务和未关联任务的事件。
+- 结果按日志 ID 降序排列，`data.total` 是筛选后的总数。翻页时把第一页 `data.items[0].id` 作为 `max_id`，其余筛选条件保持不变。例如首条日志编号为 920，第二页追加 `&max_id=920` 并改为 `page=2`。上限包含 920，后来追加的更大编号不会挤动旧页。刷新时去掉上限并从第一页开始。
+- `domain_id`、`job_id` 和 `max_id` 使用正整数。无效编号或无效的 `errors_only` 值返回 HTTP 422。
 
 ## 创建接入
 

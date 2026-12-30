@@ -187,6 +187,27 @@ GET  /api/v1/logs</pre><p class="hint"><?= e(tr('完整参数与示例见仓库 
 </dialog>
 <dialog id="domain-dialog"><div class="dialog-head"><div><div class="eyebrow">ONBOARDING</div><h2><?= e(tr('添加接入域名')) ?></h2></div><button class="text-button" data-close="domain-dialog" aria-label="<?= e(tr('关闭')) ?>">×</button></div><form id="domain-form"><label><?= e(tr('域名')) ?><textarea name="hostnames" required rows="4" placeholder="app.example.com&#10;www.example.com"></textarea><small><?= e(tr('一行一个，最多 50 个。每个域名单独执行。')) ?></small></label><div class="form-grid"><label><?= e(tr('CF SaaS服务设置')) ?><select name="profile_id" class="profile-select" id="domain-profile" required></select></label><label><?= e(tr('DNS 账号')) ?><select name="dns_account_id" class="account-select" required></select></label><label><?= e(tr('优选目标')) ?><select name="entry_id" id="domain-entry" required></select></label><label><?= e(tr('回源预设')) ?><select name="origin_id" id="domain-origin" required></select></label></div><label class="checkbox"><input type="checkbox" name="replace_existing"><?= e(tr('授权替换这些域名已有的 A / AAAA / CNAME 记录')) ?></label><p class="hint"><?= e(tr('Cloudflare 接入可能先配置标准 CNAME，再切换所选入口。验证成功后清理本轮新建临时 TXT，无关记录保留。')) ?></p><div class="dialog-actions"><button type="button" class="secondary" data-close="domain-dialog"><?= e(tr('取消')) ?></button><button class="primary"><?= e(tr('提交接入任务')) ?></button></div></form></dialog>
 <dialog id="detail-dialog" class="wide-dialog"><div class="dialog-head"><h2 id="detail-title"><?= e(tr('任务详情')) ?></h2><button class="text-button" data-close="detail-dialog" aria-label="<?= e(tr('关闭')) ?>">×</button></div><div id="detail-content"></div></dialog>
+<template id="domain-log-template">
+    <div class="domain-log-tools">
+        <select id="detail-log-job" aria-label="<?= e(tr('按任务筛选')) ?>">
+            <option value=""><?= e(tr('全部任务')) ?></option>
+            <option value="other"><?= e(tr('输入任务编号…')) ?></option>
+        </select>
+        <label class="checkbox"><input type="checkbox" id="detail-log-errors"><?= e(tr('仅查看错误')) ?></label>
+        <button class="secondary small" type="button" id="detail-log-refresh"><?= e(tr('刷新')) ?></button>
+    </div>
+    <form id="detail-log-search" hidden>
+        <input inputmode="numeric" pattern="[1-9][0-9]*" maxlength="19" required aria-label="<?= e(tr('任务编号')) ?>" placeholder="<?= e(tr('任务编号')) ?>">
+        <button class="secondary small"><?= e(tr('筛选日志')) ?></button>
+    </form>
+    <div id="detail-log-rows" tabindex="0" aria-label="<?= e(tr('域名日志')) ?>"></div>
+    <div class="pagination">
+        <span id="detail-log-page" role="status"></span>
+        <button class="secondary small" type="button" id="detail-log-retry" hidden><?= e(tr('重试')) ?></button>
+        <button class="secondary small" type="button" id="detail-log-prev" disabled><?= e(tr('上一页')) ?></button>
+        <button class="secondary small" type="button" id="detail-log-next" disabled><?= e(tr('下一页')) ?></button>
+    </div>
+</template>
 <dialog id="change-dialog"><div class="dialog-head"><div><div class="eyebrow">CONFIGURATION CHANGE</div><h2><?= e(tr('切换入口与回源')) ?></h2></div><button class="text-button" data-close="change-dialog" aria-label="<?= e(tr('关闭')) ?>">×</button></div><p id="change-current" class="hint"></p><form id="change-form"><input name="domain_id" type="hidden"><input name="expected_version" type="hidden"><label><?= e(tr('优选目标')) ?><select name="entry_id" id="change-entry" required></select></label><label><?= e(tr('回源预设')) ?><select name="origin_id" id="change-origin" required></select></label><p id="change-target" class="hint"></p><div class="form-grid"><label><?= e(tr('检查路径')) ?><input name="check_path" required placeholder="/health"></label><label><?= e(tr('预期状态码')) ?><input name="check_statuses" required placeholder="200,204"></label></div><label><?= e(tr('响应关键字（可选）')) ?><input name="check_keyword" maxlength="512"></label><label class="checkbox"><input type="checkbox" name="replace_existing"><?= e(tr('允许以当前 DNS 为基线接管已偏离面板配置的入口记录')) ?></label><p class="hint"><?= e(tr('保存后由后台切换并检查访问；检查失败会恢复本次入口和回源变更。不会修改同一预设下的其他域名。')) ?></p><div class="dialog-actions"><button type="button" class="secondary" data-close="change-dialog"><?= e(tr('取消')) ?></button><button class="primary"><?= e(tr('提交切换任务')) ?></button></div></form></dialog>
 <dialog id="remove-dialog"><div class="dialog-head"><h2><?= e(tr('移除域名管理')) ?></h2><button class="text-button" data-close="remove-dialog" aria-label="<?= e(tr('关闭')) ?>">×</button></div><form id="remove-form"><input name="domain_id" type="hidden"><label><?= e(tr('处理方式')) ?><select name="mode"><option value="forget"><?= e(tr('仅移除面板管理，保留云端 DNS 与主机名')) ?></option><option value="restore"><?= e(tr('恢复原 DNS，保留云端主机名')) ?></option><option value="delete_remote"><?= e(tr('恢复原 DNS，并删除本面板创建的主机名')) ?></option></select></label><p class="hint"><?= e(tr('历史与日志保留。复用的云端主机名不会自动删除。恢复任务需要先处理该域名未结束的其他任务。')) ?></p><button class="primary"><?= e(tr('执行所选操作')) ?></button></form></dialog>
 <?php require __DIR__.'/zone-dialog.php'; ?>

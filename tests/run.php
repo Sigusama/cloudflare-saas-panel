@@ -289,5 +289,6 @@ try {
     require __DIR__.'/inventory-retry.php';
     require __DIR__.'/dns-concurrency.php';
     require __DIR__.'/dns-timeout.php';
+    require __DIR__.'/audit-pages.php';
     echo "\n$passed checks passed with $driver and simulated Cloudflare.\n";
 } catch (\Throwable $e) { fwrite(STDERR,$e->getMessage()."\n".$e->getTraceAsString()."\n");exit(1); }

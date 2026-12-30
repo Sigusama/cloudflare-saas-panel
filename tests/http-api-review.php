@@ -103,6 +103,34 @@ requestHttp($url.'/cancel','POST',[],$reviewAuth,false);
 expectHttp(requestHttp($url,'DELETE',['mode'=>'forget'],$reviewAuth,false)['status']===202,'cancelled fixture with no writes can be archived');
 $logOnly=requestHttp('/api/admin/tokens','POST',['name'=>'Public logs scope review','scopes'=>['logs:read']],$headers)['json']['data'];$issuedKeys[]=$logOnly['id'];
 expectHttp(requestHttp('/api/v1/logs','GET',null,['Authorization: Bearer '.$logOnly['key']],false)['status']===200&&requestHttp('/api/v1/domains','GET',null,['Authorization: Bearer '.$logOnly['key']],false)['status']===403,'logs-only API key reads logs but cannot read domains');
+// Query historical failures with a logs-only key. A later success must not hide an earlier error.
+$logAuth=['Authorization: Bearer '.$logOnly['key']];
+$auditReview=new \Panel\Services\Audit($database);
+$actor='audit-review-'.$reviewDomain;
+$auditReview->write($actor,'job.error','First failure token=private-test-value',$reviewDomain,$reviewJob);
+$auditReview->write($actor,'change.auto_restore','Switch failed',$reviewDomain,$reviewJob);
+$auditReview->write($actor,'dns.error','DNS failure',$reviewDomain);
+$auditReview->write($actor,'onboard.completed','Completed with 0 errors',$reviewDomain,$reviewJob);
+$auditReview->write($actor,'job.error','Another domain',$fid,$jid);
+$logPath='/api/v1/logs?domain_id='.$reviewDomain.'&actor='.$actor;
+$readAudit=static fn(string $query)=>requestHttp($logPath.$query,'GET',null,$logAuth,false)['json']['data'];
+$errorsPage=$readAudit('&errors_only=1&per_page=2');
+expectHttp($errorsPage['total']===3&&array_column($errorsPage['items'],'event')===['dns.error','change.auto_restore'],
+    'error filter runs before pagination, includes unassigned DNS errors and excludes successes');
+$anchor=$errorsPage['items'][0]['id'];
+$auditReview->write($actor,'job.error','Concurrent append',$reviewDomain,$reviewJob);
+$older=$readAudit('&errors_only=1&per_page=2&page=2&max_id='.$anchor);
+expectHttp($older['page']===2&&$older['total']===3&&count($older['items'])===1
+    &&$older['items'][0]['event']==='job.error'&&str_contains($older['items'][0]['message'],'[redacted]'),
+    'appending an audit does not shift anchored pages or reveal private data');
+$taskErrors=$readAudit('&job_id='.$reviewJob.'&errors_only=1&max_id='.$anchor);
+expectHttp($taskErrors['total']===2&&array_column($taskErrors['items'],'event')===['change.auto_restore','job.error'],
+    'task and error filters intersect and preserve historical failures');
+expectHttp($readAudit('&errors_only=1&event=job.')['total']===2&&$readAudit('&errors_only=0')['total']===5
+    &&$readAudit('&job_id='.$jid)['total']===0,'fresh reads include appends and a foreign job cannot escape domain scope');
+foreach(['errors_only=2','max_id=-1','job_id=invalid','domain_id=0'] as $invalid){
+    expectHttp(requestHttp('/api/v1/logs?'.$invalid)['status']===422,'invalid audit filters fail closed: '.$invalid);
+}
 $limit=max(10,min(1000,(int)(getenv('API_RATE_LIMIT')?:60)));$window=intdiv(time(),60);
 foreach([$window,$window+1] as $bucketWindow){$database->run('INSERT INTO api_rate_limits(bucket,hits,expires_at) VALUES(?,?,DATE_ADD(UTC_TIMESTAMP(),INTERVAL 2 MINUTE)) ON DUPLICATE KEY UPDATE hits=VALUES(hits)',['api:'.$logOnly['id'].':'.$bucketWindow,$limit]);}
 $limited=requestHttp('/api/v1/logs','GET',null,['Authorization: Bearer '.$logOnly['key']],false);
