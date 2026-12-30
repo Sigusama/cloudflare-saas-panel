@@ -510,7 +510,7 @@ if (document.body.hasAttribute('data-panel')) {
             number.textContent=value;name.textContent=label;stat.append(number,name);cleanupSummary.append(stat);
         }
         cleanupList.replaceChildren();
-        const reasons={dns_sync_pending:L('DNS 同步未完成，相关清理已暂停，请重新同步全部 DNS'),deployed:L('已部署入口的解析缺失或变化，请手动核实'),no_receipt:L('没有匹配当前入口和版本的删除凭据，已保留'),active:L('账号状态异常'),in_use:L('仍被配置、域名或未结束的任务引用'),ambiguous:L('数据归属不明确')};
+        const reasons={dns_sync_pending:L('DNS 同步未完成，相关清理已暂停，请重新同步全部 DNS'),deployed:L('已部署入口的解析缺失或变化，请手动核实'),cloud_resources:L('解除纳管后仍有云端资源或未核实的变更，已保留该入口'),no_receipt:L('没有匹配当前入口和版本的删除凭据，已保留'),active:L('账号状态异常'),in_use:L('仍被配置、域名或未结束的任务引用'),ambiguous:L('数据归属不明确')};
         for(const item of [...(plan.items??[]),...plan.skipped]){
             const row=document.createElement('div'),title=document.createElement('strong'),info=document.createElement('small');
             row.className='cleanup-account';
@@ -596,7 +596,14 @@ if (document.body.hasAttribute('data-panel')) {
         if(resource==='profiles'){discoveryRevision++;$('#profile-discover').disabled=false;$('#profile-candidate-label').hidden=true;$('#profile-candidates').required=false;$('[name="cname_target"]',form).required=false;$('#profile-manual').open=false;$('#profile-discovery-status').textContent=L('选择主域名后自动读取默认回源与标准接入域名。');}
     }
     function configActions(resource, row) {
-        return L.tpl`<div class="actions config-actions"><span class="badge">${Number(row.active)?L('启用'):L('停用')} · ${row.references} 处引用</span><button class="secondary small" data-config-edit="${resource}" data-config-id="${row.id}">编辑</button><button class="secondary small" data-config-toggle="${resource}" data-config-id="${row.id}">${Number(row.active)?L('停用'):L('启用')}</button><button class="secondary small" data-config-delete="${resource}" data-config-id="${row.id}" ${Number(row.references)?L('disabled title="先处理引用关系"'):''}>删除</button></div>`;
+        const retained=Number(row.protected_references||0),history=Number(row.history_references||0);
+        const current=Number(row.active_references??row.references);
+        const usage=resource==='entries'
+            ? L.tpl`<span class="badge entry-current">${Number(row.active)?L('启用'):L('停用')} · 当前引用 ${current}</span>`
+            : L.tpl`<span class="badge">${Number(row.active)?L('启用'):L('停用')} · ${current} 处引用</span>`;
+        const protection=retained?L.tpl`<span class="badge entry-protected" title="解除纳管后仍有云端资源或未核实的变更，已保留该入口">云端保护 ${retained}</span>`:'';
+        const past=history?L.tpl`<span class="badge entry-history" title="仅保留历史纳管记录，不占用入口">仅历史纳管 ${history}</span>`:'';
+        return L.tpl`<div class="actions config-actions">${usage}${protection}${past}<button class="secondary small" data-config-edit="${resource}" data-config-id="${row.id}">编辑</button><button class="secondary small" data-config-toggle="${resource}" data-config-id="${row.id}">${Number(row.active)?L('停用'):L('启用')}</button><button class="secondary small" data-config-delete="${resource}" data-config-id="${row.id}" ${Number(row.references)?L('disabled title="先处理引用关系"'):''}>删除</button></div>`;
     }
     function entryHealth(item){
         const labels={present:L('目标有解析'),missing:L('目标缺少解析'),unknown:L('目标待核实')};

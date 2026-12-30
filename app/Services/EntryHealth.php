@@ -10,7 +10,7 @@ final class EntryHealth
 {
     private array $zones=[];
     private array $snapshots=[];
-    private ?array $protected=null;
+    private ?EntryReferences $references=null;
 
     public function __construct(private Database $db)
     {
@@ -24,7 +24,7 @@ final class EntryHealth
 
     public static function target(array $entry):?string
     {
-        if($entry['kind']!=='cname'){return null;}
+        if(($entry['kind']??null)!=='cname'||!isset($entry['targets'])){return null;}
         $targets=is_array($entry['targets'])?$entry['targets']:json_decode($entry['targets'],true);
         return is_array($targets)&&count($targets)===1&&is_string($targets[0]??null)?self::name($targets[0]):null;
     }
@@ -99,73 +99,29 @@ final class EntryHealth
         return ObservedDns::fingerprint($saved)===ObservedDns::fingerprint($now)?'matched':'changed';
     }
 
-    /** Include frozen plans and pending writes, not just the current domains.entry_id. */
-    private function dependencies():array
+    public function references():EntryReferences
     {
-        if($this->protected!==null){return $this->protected;}
-        $ids=[(int)((new Settings($this->db))->read()['entry_id']??0)=>true];
-        $names=[];
-        $mark=static function(?string $name)use(&$names):void{if($name){$names[self::name($name)]=true;}};
-        foreach($this->db->run("SELECT entry_id,hostname FROM entry_routes") as $r){
-            $ids[(int)$r['entry_id']]=true;$mark($r['hostname']);
-        }
-        foreach($this->db->run("SELECT id,kind,targets FROM entries WHERE kind='cname' AND deleted_at IS NULL") as $r){$mark(self::target($r));}
-        foreach($this->db->run("SELECT hostname,source_hostname FROM origins WHERE deleted_at IS NULL") as $r){
-            $mark($r['hostname']);$mark($r['source_hostname']);
-        }
-        foreach($this->db->run("SELECT cname_target,fallback_origin FROM profiles WHERE deleted_at IS NULL") as $r){
-            $mark($r['cname_target']);$mark($r['fallback_origin']);
-        }
-        foreach($this->db->run("SELECT entry_id,hostname,applied_config AS cfg FROM domains
-            WHERE deleted_at IS NULL OR cf_hostname_id IS NOT NULL OR adopted=1
-            OR EXISTS(SELECT 1 FROM jobs WHERE domain_id=domains.id AND status NOT IN ('completed','cancelled'))
-            UNION ALL SELECT NULL,NULL,from_config FROM domain_changes WHERE status IN ('queued','applying','restoring','rollback_failed')
-            UNION ALL SELECT NULL,NULL,to_config FROM domain_changes WHERE status IN ('queued','applying','restoring','rollback_failed')") as $r){
-            $ids[(int)$r['entry_id']]=true;$mark($r['hostname']);
-            $cfg=json_decode($r['cfg']??'{}',true,512,JSON_THROW_ON_ERROR);
-            $ids[(int)($cfg['entry']['id']??0)]=true;
-            $mark($cfg['entry']['hostname']??null);
-            if(($cfg['entry']['kind']??null)==='cname'){$mark(self::target($cfg['entry']));}
-            $mark($cfg['origin']['source_hostname']??null);
-            foreach($cfg['observed_dns']??[] as $hop){
-                if(!is_array($hop)){continue;}
-                foreach(ObservedDns::dependencyNames($hop) as $name){$mark($name);}
-            }
-        }
-        foreach($this->db->run("SELECT hostname,options_json,after_json FROM dns_operations WHERE status<>'completed'") as $op){
-            $opts=json_decode($op['options_json'],true,512,JSON_THROW_ON_ERROR);
-            $ids[(int)($opts['entry_id']??0)]=true;
-            $mark($op['hostname']);
-            foreach(json_decode($op['after_json']??'[]',true)??[] as $r){
-                $mark($r['name']??null);
-                if(($r['type']??null)==='CNAME'){$mark($r['content']??null);}
-            }
-        }
-        // Avoid buffering all zone snapshots together on installations with many accounts.
-        foreach($this->zones as $group){
-            foreach($group as $zone){
-                $json=$this->db->value('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=?',[$zone['id']]);
-                if(!$json){continue;}
-                foreach(json_decode($json,true,512,JSON_THROW_ON_ERROR) as $r){
-                    if($r['type']==='CNAME'){$mark($r['content']);}
-                }
-            }
-        }
-        return $this->protected=compact('ids','names');
+        return $this->references??=new EntryReferences($this->db);
+    }
+
+    private function protection(array $entry):?string
+    {
+        $id=(int)$entry['id'];
+        $usage=$this->references()->usage($id);
+        if($usage['active_references']){return 'in_use';}
+        if($usage['protected_references']){return 'cloud_resources';}
+        if(!$entry['active']||$entry['deleted_at']||!self::target($entry)){return 'in_use';}
+        if($this->db->value('SELECT 1 FROM entry_routes WHERE entry_id=?',[$id])){return 'deployed';}
+        if(!$entry['hostname']){return $entry['zone_ref']?'in_use':null;}
+        $own=$this->address($entry['hostname'],(int)$entry['zone_ref']);
+        if($own['status']!=='missing'||$own['types']){return 'in_use';}
+        $entry['active']=0;$entry['deleted_at']='pending';
+        return (new UnusedResources($this->db,$this->references()))->entryPlan($entry)===[]?null:'in_use';
     }
 
     public function unused(array $entry):bool
     {
-        $id=(int)$entry['id'];$name=$entry['hostname'];
-        if(!$entry['active']||$entry['deleted_at']||!self::target($entry)){return false;}
-        $deps=$this->dependencies();
-        if(isset($deps['ids'][$id])){return false;}
-        if(!$name){return !$entry['zone_ref'];}
-        $own=$this->address($name,(int)$entry['zone_ref']);
-        if($own['status']!=='missing'||$own['types']||isset($deps['names'][$name])){return false;}
-        // Reuse the same archived-history guard as manual prefix release.
-        $entry['active']=0;$entry['deleted_at']='pending';
-        return (new UnusedResources($this->db))->entryPlan($entry)===[];
+        return $this->protection($entry)===null;
     }
 
     public function selectable(array $entry,int $zoneId):bool
@@ -251,7 +207,7 @@ final class EntryHealth
         if(!$name){return null;}
         $a=$this->address($name);
         if($a['status']!=='missing'){return null;}
-        if(!$this->unused($entry)){return ['reason'=>'in_use'];}
+        if($reason=$this->protection($entry)){return ['reason'=>$reason];}
         $zone=$a['zone'];
         if($this->db->value("SELECT 1 FROM dns_operations WHERE zone_ref=? AND hostname=? AND status<>'completed' LIMIT 1",[$zone['id'],$name])
             ||$this->db->value("SELECT 1 FROM domains WHERE hostname=? AND deleted_at IS NULL LIMIT 1",[$name])){

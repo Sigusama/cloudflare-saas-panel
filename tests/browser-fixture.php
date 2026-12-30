@@ -145,11 +145,16 @@ if($mode==='multiple'){
     $db->run("INSERT INTO entries(name,kind,targets) VALUES('Draft <b>edge</b>','cname',?)",[json_encode(['www.first.test'])]);
     $db->run("INSERT INTO entries(name,kind,targets) VALUES('Removed <i>draft</i>','cname',?)",[json_encode(['removed.first.test'])]);
     $db->run("INSERT INTO entries(name,kind,targets) VALUES('Replacement draft','cname',?)",[json_encode(['removed.first.test'])]);
+    $db->run("INSERT INTO entries(name,kind,targets) VALUES('Protected draft','cname',?)",[json_encode(['removed.first.test'])]);
+    foreach([4=>null,6=>'external-host'] as $entry=>$remote){
+        $db->run("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status,adopted,cf_hostname_id,deleted_at)
+            VALUES(?,1,1,'zone-1',?,1,'unmanaged',1,?,UTC_TIMESTAMP())",["archive-$entry.first.test",$entry,$remote]);
+    }
     $now++;
     if($db->driver==='mysql'){$db->run('SET TIMESTAMP = '.$now);}
     $db->run("INSERT INTO dns_operations(zone_ref,record_id,hostname,action,actor,before_json,options_json,status,write_planned)
         VALUES(1,'gone','removed.first.test','delete','test',?,?,'completed',1)",[
-        json_encode([['id'=>'gone','name'=>'removed.first.test','type'=>'A','content'=>'192.0.2.37']]),json_encode(['entry_versions'=>[4=>1]])]);
+        json_encode([['id'=>'gone','name'=>'removed.first.test','type'=>'A','content'=>'192.0.2.37']]),json_encode(['entry_versions'=>[4=>1,6=>1]])]);
     $receipt=$db->value("SELECT created_at FROM dns_operations WHERE record_id='gone'");
     $previous=$cache->snapshot(1)['synced_at'];
     $session=[];

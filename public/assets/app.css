@@ -97,6 +97,7 @@ footer { display: flex; justify-content: space-between; gap: 16px; padding: 15px
 .list-item strong { font-weight: 600; font-size: 13px; }
 .list-item p { margin: 6px 0 10px; color: var(--muted); font-size: 12px; }
 .config-actions { gap: 6px; }
+.config-actions .entry-protected { background: #fff0db; color: #834100; }
 .empty { padding: 42px 20px; text-align: center; color: var(--muted); }
 .empty h3 { color: #41464f; margin-bottom: 6px; }
 .empty p { font-size: 12px; line-height: 1.8; }

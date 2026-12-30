@@ -54,7 +54,8 @@ final class LocalCleanup
 
     private function resources():void
     {
-        $unused=new UnusedResources($this->db);
+        $health=new EntryHealth($this->db);
+        $unused=new UnusedResources($this->db,$health->references());
         $blocked=[];
         foreach($this->paused as $z){$blocked[$z['account_id']][$z['cf_id']]=true;}
         foreach($unused->origins(null,$this->lock!=='',$blocked) as $row){
@@ -66,7 +67,6 @@ final class LocalCleanup
             $plan=$unused->entryPlan($entry,$this->lock!=='');
             if($plan!==null){$this->add('entries',(int)$entry['id'],$entry['hostname'],$entry,1,$plan);}
         }
-        $health=new EntryHealth($this->db);
         foreach($this->db->all("SELECT * FROM entries WHERE deleted_at IS NULL AND (kind='cname' OR hostname IS NOT NULL) ORDER BY id".$this->lock) as $entry){
             if($entry['zone_ref']!==null&&isset($this->paused[$entry['zone_ref']])){continue;}
             if($entry['hostname']){

@@ -1,0 +1,164 @@
+<?php
+// SPDX-License-Identifier: AGPL-3.0-only
+declare(strict_types=1);
+namespace Panel\Services;
+
+use Panel\Core\Database;
+
+/** Request-local reverse index. Build afresh inside every destructive transaction.
+ * A domain can name its entry by ID, by an old snapshot and by alias at once. */
+final class EntryReferences
+{
+    private array $aliases=[];
+    private array $sources=[];
+    private array $routes=[];
+    private array $historyOnly=[];
+
+    public function __construct(private Database $db)
+    {
+        foreach($db->run('SELECT id,hostname,zone_ref FROM entries WHERE hostname IS NOT NULL') as $entry){
+            $this->aliases[self::name($entry['hostname'])]=$entry;
+        }
+        foreach($db->run('SELECT entry_id FROM entry_routes') as $r){$this->routes[(int)$r['entry_id']]=true;}
+        $this->add((int)((new Settings($db))->read()['entry_id']??0),'default');
+        $this->domains();
+        foreach($db->run("SELECT id,from_config,to_config FROM domain_changes WHERE status IN ('queued','applying','restoring','rollback_failed')") as $change){
+            foreach(['from_config','to_config'] as $field){
+                $this->configuration(json_decode($change[$field],true,512,JSON_THROW_ON_ERROR),'change:'.$change['id'],'active');
+            }
+        }
+        foreach($db->run("SELECT id,hostname,options_json,after_json FROM dns_operations WHERE status<>'completed'") as $op){
+            $source='operation:'.$op['id'];
+            $opts=json_decode($op['options_json'],true,512,JSON_THROW_ON_ERROR);
+            $this->add((int)($opts['entry_id']??0),$source);
+            $this->alias($op['hostname'],$source);
+            foreach(json_decode($op['after_json']??'[]',true)??[] as $r){
+                $this->alias($r['name']??null,$source);
+                if(($r['type']??null)==='CNAME'){$this->alias($r['content']??null,$source);}
+            }
+        }
+        if(!$this->aliases){return;}
+        foreach($db->run("SELECT id,kind,targets FROM entries WHERE kind='cname' AND deleted_at IS NULL") as $e){
+            $this->alias(EntryHealth::target($e),'entry:'.$e['id']);
+        }
+        foreach(['origins'=>['hostname','source_hostname'],'profiles'=>['cname_target','fallback_origin']] as $table=>$fields){
+            foreach($db->run('SELECT id,'.implode(',',$fields).' FROM '.$table.' WHERE deleted_at IS NULL') as $r){
+                foreach($fields as $field){$this->alias($r[$field],$table.':'.$r['id']);}
+            }
+        }
+    }
+
+    private static function name(string $name):string{return strtolower(rtrim(trim($name),'.'));}
+
+    private function add(int $id,string $source,string $kind='active'):void
+    {
+        if($id>0){$this->sources[$id][$source]=$kind;}
+    }
+
+    private function alias(?string $name,string $source,string $kind='active'):void
+    {
+        if($name){$this->add((int)($this->aliases[self::name($name)]['id']??0),$source,$kind);}
+    }
+
+    private function configuration(array $cfg,string $source,string $kind):void
+    {
+        $entry=$cfg['entry']??[];
+        $this->add((int)($entry['id']??0),$source,$kind);
+        $this->alias($entry['hostname']??null,$source,$kind);
+        if(($entry['kind']??null)==='cname'){$this->alias(EntryHealth::target($entry),$source,$kind);}
+        $this->alias($cfg['origin']['source_hostname']??null,$source,$kind);
+        foreach($cfg['observed_dns']??[] as $hop){
+            if(!is_array($hop)){continue;}
+            foreach(ObservedDns::dependencyNames($hop) as $name){$this->alias($name,$source,$kind);}
+        }
+    }
+
+    private function domains():void
+    {
+        $db=$this->db;
+        $busy=[];
+        foreach($db->run("SELECT DISTINCT domain_id FROM jobs WHERE status NOT IN ('completed','cancelled')
+            UNION SELECT domain_id FROM dns_operations WHERE domain_id IS NOT NULL AND status<>'completed'") as $r){
+            $busy[(int)$r['domain_id']]=true;
+        }
+        $resources=[];
+        foreach($db->run("SELECT domain_id FROM managed_sources WHERE state<>'deleted'
+            UNION SELECT domain_id FROM verification_records WHERE status='present'
+            UNION SELECT domain_id FROM dns_changes WHERE state='planned'") as $r){
+            $resources[(int)$r['domain_id']]=true;
+        }
+        // An interrupted provider create may not have returned a hostname ID.
+        foreach($db->run("SELECT d.id,j.context_json FROM domains d JOIN jobs j ON j.id=(
+                SELECT MAX(last_job.id) FROM jobs last_job WHERE last_job.domain_id=d.id)
+            WHERE d.deleted_at IS NOT NULL AND j.status='cancelled'") as $job){
+            if(!empty(JobPolicy::context($job)['creation_pending'])){$resources[(int)$job['id']]=true;}
+        }
+        // Do not count a cached CNAME and its owning domain twice. Old
+        // observations alone do not establish a live deployment.
+        $owners=[];
+        foreach($db->run("SELECT id,hostname,dns_account_id,dns_zone_id,deleted_at FROM domains
+            WHERE deleted_at IS NULL OR adopted=1") as $d){
+            $owners[$d['dns_account_id']][$d['dns_zone_id']][self::name($d['hostname'])]=$d;
+        }
+        if($owners||$this->aliases){
+            foreach($db->run("SELECT z.id,z.account_id,z.cf_id FROM zones z JOIN accounts a ON a.id=z.account_id
+                WHERE z.status<>'archived' AND a.deleted_at IS NULL") as $z){
+                $business=$owners[$z['account_id']][$z['cf_id']]??[];
+                if(!$business&&!$this->aliases){continue;}
+                $json=$db->value('SELECT records_json FROM zone_dns_snapshots WHERE zone_ref=?',[$z['id']]);
+                if(!$json){continue;}
+                foreach(json_decode($json,true,512,JSON_THROW_ON_ERROR) as $r){
+                    if(!in_array($r['type'],['A','AAAA','CNAME','NS'],true)){continue;}
+                    $name=self::name($r['name']);
+                    // Old imports may have an alias without an entry_routes row.
+                    $alias=$this->aliases[$name]??null;
+                    if($alias&&(int)$alias['zone_ref']===(int)$z['id']){$this->routes[(int)$alias['id']]=true;}
+                    $owner=$business[$name]??null;
+                    $retained=$owner&&$owner['deleted_at']!==null;
+                    if($retained){$resources[(int)$owner['id']]=true;}
+                    if($r['type']==='CNAME'){
+                        $source=$owner?'domain:'.$owner['id']:'dns:'.$z['id'].':'.$name;
+                        $this->alias($r['content']??null,$source,$retained?'protected':'active');
+                    }
+                }
+            }
+        }
+        foreach($db->run("SELECT id,entry_id,hostname,status,deleted_at,adopted,cf_hostname_id,hostname_created,remote_json,applied_config
+            FROM domains") as $d){
+            $id=(int)$d['id'];
+            $source='domain:'.$id;
+            $kind='active';
+            if($d['deleted_at']!==null&&!isset($busy[$id])){
+                $remote=json_decode($d['remote_json']??'{}',true);
+                if($d['cf_hostname_id']||$d['hostname_created']||!empty($remote['id'])||isset($resources[$id])||$d['status']!=='unmanaged'){
+                    $kind='protected';
+                }elseif($d['adopted']){
+                    $kind='history';
+                    $this->historyOnly[$id]=true;
+                }else{continue;}
+            }
+            $this->add((int)$d['entry_id'],$source,$kind);
+            $this->alias($d['hostname'],$source,$kind);
+            $this->configuration(json_decode($d['applied_config']??'{}',true,512,JSON_THROW_ON_ERROR),$source,$kind);
+        }
+    }
+
+    public function historicalAdoption(int $domain):bool
+    {
+        return isset($this->historyOnly[$domain]);
+    }
+
+    /** references remains the total number of blockers for older clients. */
+    public function usage(int $id):array
+    {
+        $counts=array_count_values($this->sources[$id]??[]);
+        $active=$counts['active']??0;
+        $protected=$counts['protected']??0;
+        $history=$counts['history']??0;
+        // An adopted deployment can be an externally owned route. Its presence
+        // bars even local archival. A panel deployment still uses EntryWithdrawal.
+        if(isset($this->routes[$id])){$protected+=$history;$history=0;}
+        return ['references'=>$active+$protected,'active_references'=>$active,
+            'protected_references'=>$protected,'history_references'=>$history];
+    }
+}

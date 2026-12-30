@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.49`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.50`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -76,7 +76,16 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 
 ## 优选入口检查与清理
 
-`GET /api/v1/config` 的 `entries[]` 返回入口版本和两个可空的状态字段。状态来自本地快照，不发起外部网络请求。
+`GET /api/v1/config` 的 `entries[]` 返回入口版本、引用统计和两个可空的状态字段。状态来自本地快照，不发起外部网络请求。
+
+| 字段 | 含义 |
+|---|---|
+| `references` | 阻止删除的引用总数，等于 `active_references` 与 `protected_references` 之和 |
+| `active_references` | 在用域名、配置、DNS 引用及未完成操作，同一来源重复命中只计一次 |
+| `protected_references` | 解除纳管后仍有关联云端资源或未核实变更的数量 |
+| `history_references` | 仅保留纳管历史的数量，不计入阻止删除的引用 |
+
+引用数为零并不授权自动清理。历史清理仍需核对最新 DNS 快照、入口编号、目标版本与删除凭据。预览中 `cloud_resources` 表示仍有云端保护，`in_use` 表示其他在用依赖。确认前若状态变化，应重新预览。
 
 - `target_version` 是从 1 开始的只读整数，每次成功保存入口后递增。删除预览中的 `entry_target` 引用也包含该字段，服务端将入口 ID 与版本纳入 `expected_references`。请原样传回指纹，无需自行提交版本号。
 - `target_status` 对 CNAME 的直接目标返回 `present`（存在 A、AAAA 或 CNAME）、`missing`（没有对应地址）或 `unknown`（无法可靠判断）。标准入口与 IP 组返回 null。

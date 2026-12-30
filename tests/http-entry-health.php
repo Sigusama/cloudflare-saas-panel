@@ -4,7 +4,7 @@ declare(strict_types=1);
 use Panel\Core\Validator;
 
 // Add one real row to the isolated provider fixture. No live worker runs in preview mode.
-(function()use($rawZoneName,$rawZone,$rawFixture,$database,$headers,$rawSyncPath,$rawListPath,$actionAuth,$actionPath){
+(function()use($rawZoneName,$rawZone,$rawFixture,$database,$headers,$rawSyncPath,$rawListPath,$actionAuth,$actionPath,$rawDomainId){
     $name='unused.'.$rawZoneName;
     $record=['id'=>'cleanup-edge','name'=>$name,'type'=>'CNAME','content'=>'edge.other.test','ttl'=>60,'proxied'=>false];
     $sync=function($rows)use($database,$rawSyncPath,$headers){
@@ -13,6 +13,17 @@ use Panel\Core\Validator;
     };
     $live=$rawFixture;$live[(string)$rawZone]['dns'][]=$record;$sync($live);
     $id=(int)requestHttp('/api/admin/entries','POST',['name'=>'Health '.$rawZoneName,'kind'=>'cname','targets'=>[$name]],$headers)['json']['data']['id'];
+    $entries=fn()=>array_column(requestHttp('/api/v1/config','GET',null,$actionAuth,false)['json']['data']['entries'],null,'id');
+    $adopted=$database->one('SELECT * FROM domains WHERE id=?',[$rawDomainId]);
+    $held=$entries()[$adopted['entry_id']];
+    expectHttp($adopted['deleted_at']&&$adopted['cf_hostname_id']&&$held['protected_references']>0
+        &&$held['references']===$held['active_references']+$held['protected_references'],'HTTP forgotten cloud hostname is protected separately from current references');
+    $conflict=requestHttp('/api/admin/entries/'.$held['id'],'DELETE',[],$headers);
+    expectHttp($conflict['status']===409&&$conflict['json']['error']['code']==='config_in_use','HTTP manual entry removal cannot bypass retained cloud resources');
+    $archive=$database->insert("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status,adopted,deleted_at)
+        VALUES(?,?,?,?,?,?,'unmanaged',1,UTC_TIMESTAMP())",['former.'.$rawZoneName,$adopted['profile_id'],$adopted['dns_account_id'],$adopted['dns_zone_id'],$id,$adopted['origin_id']]);
+    $past=$entries()[$id];
+    expectHttp($past['references']===0&&$past['history_references']===1&&$past['protected_references']===0,'HTTP adoption marker alone does not reserve a target');
     $status=fn()=>array_column(requestHttp('/api/v1/config','GET',null,$actionAuth,false)['json']['data']['entries'],'target_status','id')[$id]??null;
     expectHttp($status()==='present','HTTP config labels a synchronized CNAME target');
     $row=requestHttp($rawListPath.'&search='.$name)['json']['data']['items'][0];
@@ -72,6 +83,8 @@ use Panel\Core\Validator;
     $before=(int)$database->value('SELECT COUNT(*) FROM audit_logs');
     $result=requestHttp($cleanup.'confirm','POST',$confirm,$headers);
     expectHttp($result['status']===200&&$status()===null&&(int)$database->value('SELECT COUNT(*) FROM audit_logs')>=$before+2,'HTTP confirmation archives the local entry and appends audit events');
+    expectHttp((int)$database->value("SELECT COUNT(*) FROM domains WHERE id=? AND entry_id=? AND adopted=1 AND deleted_at IS NOT NULL",[$archive,$id])===1
+        &&$entries()[$held['id']]['protected_references']>0,'HTTP confirmation preserves historical adoption and unrelated retained hostname');
     $replacement=(int)requestHttp('/api/admin/entries','POST',['name'=>'Health '.$rawZoneName,'kind'=>'cname','targets'=>[$name]],$headers)['json']['data']['id'];
     $entries=requestHttp('/api/v1/config','GET',null,$actionAuth,false)['json']['data']['entries'];
     $current=array_column($entries,null,'id')[$replacement];

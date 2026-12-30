@@ -91,13 +91,13 @@ final class Configuration
     {
         $health=$resource==='entries'?new EntryHealth($this->db):null;
         foreach($rows as &$row){
-            $row['references']=$this->references($resource,(int)$row['id']);
             if($health){
+                $row+=$health->references()->usage((int)$row['id']);
                 $route=$this->db->one('SELECT * FROM entry_routes WHERE entry_id=?',[$row['id']]);
                 $row['route_state']=$route['state']??null;
                 $row['route_status']=$health->routeStatus($row,$route);
                 $row['target_status']=$health->status($row);
-            }
+            }else{$row['references']=$this->references($resource,(int)$row['id']);}
         }
         return $rows;
     }
@@ -105,11 +105,12 @@ final class Configuration
     {
         $this->table($resource);
         if ($resource==='accounts') { return (new AccountCleanupPlan($this->db))->references($id); }
-        $field=['profiles'=>'profile_id','entries'=>'entry_id','origins'=>'origin_id'][$resource];
+        if ($resource==='entries') { return (new EntryReferences($this->db))->usage($id)['references']; }
+        $field=['profiles'=>'profile_id','origins'=>'origin_id'][$resource];
         $count=(int)$this->db->value('SELECT COUNT(*) FROM domains WHERE '.$field.'=? AND deleted_at IS NULL',[$id]);
         if ($resource==='profiles') { $count+=(int)$this->db->value('SELECT COUNT(*) FROM origins WHERE profile_id=? AND deleted_at IS NULL',[$id]); }
-        if (in_array($resource,['entries','origins'],true)) {
-            $path=$resource==='entries'?'$.entry.id':'$.origin.id';
+        if ($resource==='origins') {
+            $path='$.origin.id';
             $count+=(int)$this->db->value("SELECT COUNT(*) FROM domain_changes WHERE status IN ('queued','applying','restoring','rollback_failed') AND (CAST(JSON_UNQUOTE(JSON_EXTRACT(to_config,?)) AS UNSIGNED)=? OR CAST(JSON_UNQUOTE(JSON_EXTRACT(from_config,?)) AS UNSIGNED)=?)",[$path,$id,$path,$id]);
         }
         return $count;
@@ -193,7 +194,11 @@ final class Configuration
             $old=$this->db->one('SELECT * FROM '.$resource.' WHERE id=? AND deleted_at IS NULL FOR UPDATE',[$id]);
             if (!$old) { throw new AppException('配置不存在或已删除',404); }
             if ($resource==='origins'&&empty($old['external_dns_json'])&&(!empty($old['source_ip'])||!empty($old['source_hostname']))) { throw new AppException('自动回源由所属域名的接入和移除任务管理',409); }
-            $references=$this->references($resource,$id);
+            $usage=$resource==='entries'?(new EntryReferences($this->db))->usage($id):null;
+            if(!empty($usage['protected_references'])){
+                throw new AppException('解除纳管后仍有云端资源或未核实的变更，已保留该入口',409,'config_in_use');
+            }
+            $references=$usage['references']??$this->references($resource,$id);
             if ($references>0) { throw new AppException('配置仍有 '.$references.' 处引用，请先切换域名、处理任务或删除依赖配置',409,'config_in_use'); }
             (new Settings($this->db))->clearReference($resource,$id);
         };

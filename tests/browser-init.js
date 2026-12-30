@@ -429,10 +429,17 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             }
             await go('entries');
             await one('#entries-list .list-item').first().waitFor({state:'visible'});
-            assert.equal(await one('#entries-list .list-item').count(),5);
+            assert.equal(await one('#entries-list .list-item').count(),6);
             assert.equal(await one('.entry-health.present').count(),2);
             assert.equal(await one('.entry-health.unknown').count(),1);
-            assert.equal(await one('.entry-health.missing').count(),2);
+            assert.equal(await one('.entry-health.missing').count(),3);
+            const entryRow=id=>one('#entries-list .list-item').filter({has:one('[data-config-delete="entries"][data-config-id="'+id+'"]')});
+            assert.ok(await entryRow(1).locator('[data-config-delete]').isDisabled());
+            assert.match(await entryRow(4).locator('.entry-current').textContent(),locale==='en'?/Current references 0/:/当前引用 0/);
+            assert.match(await entryRow(4).locator('.entry-history').textContent(),locale==='en'?/Past adoptions 1/:/仅历史纳管 1/);
+            assert.ok(await entryRow(4).locator('[data-config-delete]').isEnabled());
+            assert.match(await entryRow(6).locator('.entry-protected').textContent(),locale==='en'?/Cloud protection 1/:/云端保护 1/);
+            assert.ok(await entryRow(6).locator('[data-config-delete]').isDisabled());
             assert.match(await one('.entry-health.missing').first().textContent(),locale==='en'?/Target record missing/:/目标缺少解析/);
             const cleanupResponse=page.waitForResponse(url+'/api/admin/accounts/cleanup/preview');
             await click('#preview-entry-cleanup');
@@ -446,6 +453,9 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             assert.match(await one('#account-cleanup-list').textContent(),/Removed <i>draft<\/i>.*removed\.first\.test/);
             const skippedDraft=one('#account-cleanup-list .cleanup-account').filter({hasText:'Replacement draft'});
             assert.match(await skippedDraft.locator('.cleanup-skip').textContent(),locale==='en'?/matches this entry and revision/:/当前入口和版本/);
+            const held=one('#account-cleanup-list .cleanup-account').filter({hasText:'Protected draft'});
+            assert.match(await held.locator('.cleanup-skip').textContent(),locale==='en'?/Cloud resources or unresolved changes/:/解除纳管后仍有云端资源/);
+            console.log('PASS current, historical and cloud-protected entry references agree with cleanup '+locale+' '+page.viewportSize().width);
             assert.equal(await one('#account-cleanup-list i').count(),0);
             await click('#cancel-account-cleanup');
             console.log('PASS cross-second entry cleanup preview and scoped consent '+locale+' '+page.viewportSize().width);

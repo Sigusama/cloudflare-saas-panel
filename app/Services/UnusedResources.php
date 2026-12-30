@@ -8,15 +8,15 @@ use Panel\Core\{AppException,Database};
 /** Local only. Never infer permission to remove provider records from a missing reference. */
 final class UnusedResources
 {
-    public function __construct(private Database $db) {}
+    public function __construct(private Database $db,private ?EntryReferences $references=null) {}
 
     /** Null means protected, an empty array means no deployment ever existed. */
     public function entryPlan(array $entry,bool $lock=false):?array
     {
         $id=(int)$entry['id'];
         if(!$entry['hostname']||!$entry['deleted_at']||$entry['active']){return null;}
-        if($this->db->value("SELECT 1 FROM dns_operations WHERE action='preferred' AND status<>'completed'
-            AND CAST(JSON_UNQUOTE(JSON_EXTRACT(options_json,'$.entry_id')) AS UNSIGNED)=? LIMIT 1",[$id])){return null;}
+        $references=$this->references??new EntryReferences($this->db);
+        if($references->usage($id)['references']){return null;}
         $routes=$this->db->all('SELECT * FROM entry_routes WHERE entry_id=? OR hostname=?'.($lock?' FOR UPDATE':''),
             [$id,$entry['hostname']]);
         $proof=[];
@@ -29,7 +29,7 @@ final class UnusedResources
         // Keep archived foreign keys and immutable snapshots. A preferred
         // reference needs both a completed withdrawal and deployment receipts.
         foreach($this->db->run('SELECT * FROM domains WHERE entry_id=?',[$id]) as $domain){
-            if(!$this->retiredReference($domain,$domain['applied_config'],(bool)$proof)){return null;}
+            if(!$this->retiredReference($domain,$domain['applied_config'],(bool)$proof,$references)){return null;}
         }
         foreach($this->db->run("SELECT d.*,c.status AS change_state,c.from_config,c.to_config
             FROM domain_changes c JOIN domains d ON d.id=c.domain_id WHERE
@@ -43,18 +43,23 @@ final class UnusedResources
                 &&!$this->db->value("SELECT 1 FROM jobs WHERE domain_id=? AND status NOT IN ('completed','cancelled') LIMIT 1",[$change['id']])){continue;}
             foreach(['from_config','to_config'] as $field){
                 $config=json_decode($change[$field],true,512,JSON_THROW_ON_ERROR);
-                if((int)($config['entry']['id']??0)===$id&&!$this->retiredReference($change,$change[$field],(bool)$proof)){return null;}
+                if((int)($config['entry']['id']??0)===$id&&!$this->retiredReference($change,$change[$field],(bool)$proof,$references)){return null;}
             }
         }
         return $proof;
     }
 
-    private function retiredReference(array $domain,?string $json,bool $withdrawn):bool
+    private function retiredReference(array $domain,?string $json,bool $withdrawn,EntryReferences $references):bool
     {
+        // The shared reference index already excluded retained resources and
+        // unfinished work. History alone can release only an undeployed alias.
+        if($domain['adopted']){
+            return !$withdrawn&&$references->historicalAdoption((int)$domain['id']);
+        }
         $config=json_decode($json??'{}',true,512,JSON_THROW_ON_ERROR);
         $mode=$config['dns_mode']??null;
         return $domain['deleted_at']!==null&&$domain['status']==='unmanaged'
-            &&!$domain['adopted']&&!$domain['cf_hostname_id']&&!$domain['hostname_created']
+            &&!$domain['cf_hostname_id']&&!$domain['hostname_created']
             &&empty($config['observed_dns'])&&empty($config['origin']['external_dns'])
             &&(in_array($mode,['dns_only','proxied'],true)
                 ||($withdrawn&&$mode==='preferred'&&DomainService::canRebuild($this->db,$domain)))
