@@ -67,13 +67,13 @@
 <label><?= e(tr('指向的优选域名或 IP')) ?><textarea name="targets" rows="3" placeholder="<?= e(tr('例如 edge.example.com，或每行一个 IP')) ?>"></textarea></label><p class="hint"><?= e(tr('业务域名统一 CNAME 到自定义入口；入口再指向这个 CNAME 或 IP 组。IP 每行一个，最多 10 个。')) ?></p><p class="hint" id="entry-shared-help" hidden><?= e(tr('已引用或部署的共享入口解析受保护。需要改前缀、主域名或目标时，新建入口后切换业务记录。')) ?></p>
 <label class="checkbox"><input type="checkbox" name="make_default" checked><?= e(tr('设为新记录的默认优选目标')) ?></label>
 <details><summary><?= e(tr('高级选项')) ?></summary><label><?= e(tr('备注名称（可选）')) ?><input name="name" placeholder="<?= e(tr('留空使用自定义入口域名')) ?>"></label><label><?= e(tr('入口类型')) ?><select name="kind" id="entry-kind"><option value="auto"><?= e(tr('自动识别')) ?></option><option value="cname"><?= e(tr('CNAME 域名')) ?></option><option value="ip">IPv4 / IPv6</option><option value="standard"><?= e(tr('使用 CF 标准接入')) ?></option></select></label></details>
-<button class="primary"><?= e(tr('保存优选目标')) ?></button></form><div class="card"><div class="actions"><h2><?= e(tr('可选优选目标')) ?></h2><button type="button" class="secondary small" id="preview-entry-cleanup"><?= e(tr('预览闲置资源')) ?></button></div>
+<button class="primary"><?= e(tr('保存优选目标')) ?></button></form><div class="card"><div class="actions"><h2><?= e(tr('可选优选目标')) ?></h2><button type="button" class="secondary small" id="entry-recheck"><?= e(tr('重新核验云端资源')) ?></button><button type="button" class="secondary small" id="preview-entry-cleanup"><?= e(tr('预览闲置资源')) ?></button></div>
     <p class="hint"><?= e(tr('根据已同步的 DNS 判断 CNAME 目标是否有解析。外部域名或数据过期时请手动核实。')) ?></p>
     <div id="entries-list"></div></div></div></section>
 <section id="page-origins" class="page-section" hidden><div class="split"><form class="card" data-resource="origins"><h2><?= e(tr('添加回源预设')) ?></h2><label><?= e(tr('名称')) ?><input name="name" required placeholder="<?= e(tr('例如：国内源站')) ?>"></label><label><?= e(tr('所属 CF SaaS服务设置')) ?><select name="profile_id" class="profile-select" required></select></label><label><?= e(tr('回源模式')) ?><select name="mode"><option value="fallback"><?= e(tr('使用 SaaS 默认回源')) ?></option><option value="custom"><?= e(tr('为域名指定独立回源')) ?></option></select></label><label><?= e(tr('独立回源域名')) ?><input name="hostname" placeholder="<?= e(tr('dns.xxx.com 或 cn.xxx.com')) ?>"></label><p class="hint"><?= e(tr('可把 dns.xxx.com、cn.xxx.com 保存为共享回源。记录填写源站 IP 时会自动生成独立回源。手动独立回源需为 SaaS 账号中有效的代理主机名。')) ?></p><button class="primary"><?= e(tr('保存回源')) ?></button></form><div class="card"><h2><?= e(tr('可选回源')) ?></h2><div id="origins-list"></div></div></div></section>
 <section id="page-inventory" class="page-section" hidden>
   <div class="card inventory-intro"><div><h2><?= e(tr('读取已有 SaaS 与解析')) ?></h2><p class="hint"><?= e(tr('从已授权账号读取 SaaS 域名、入口链路和回源。已确定的信息自动填好，优选用途或多个匹配项需要确认。')) ?></p></div><div class="actions"><button class="primary" id="inventory-start"><?= e(tr('重新读取全部')) ?></button><button class="secondary" data-goto="profiles"><?= e(tr('配置 SaaS 服务')) ?></button><button class="secondary" id="inventory-resume" hidden><?= e(tr('继续读取')) ?></button><button class="secondary" id="inventory-pause" hidden><?= e(tr('暂停读取')) ?></button></div></div>
-  <div class="card"><p id="inventory-progress" role="status"><?= e(tr('尚未读取。添加账号并同步主域名后，会自动读取已有 SaaS。')) ?></p><p class="hint" id="inventory-source"></p><details><summary><?= e(tr('各主域名的读取结果')) ?></summary><div id="inventory-zones"></div></details></div>
+  <div class="card"><p id="inventory-progress" role="status"><?= e(tr('尚未读取。添加账号并同步主域名后，会自动读取已有 SaaS。')) ?></p><p class="hint" id="inventory-source"></p><button type="button" class="secondary small" id="inventory-recheck" hidden></button><details><summary><?= e(tr('各主域名的读取结果')) ?></summary><div id="inventory-zones"></div></details></div>
   <div class="card table-card"><div class="card-heading"><div><h2><?= e(tr('已有 SaaS 域名')) ?></h2><p class="hint"><?= e(tr('解析关系来自 CF 配置；“优选”用途的确认不代表测速结果。')) ?></p></div>
     <div class="actions">
       <button type="button" class="text-button" id="inventory-clear" hidden><?= e(tr('清空选择')) ?></button>
@@ -93,6 +93,19 @@ GET  /api/v1/jobs/{id}
 GET  /api/v1/logs</pre><p class="hint"><?= e(tr('完整参数与示例见仓库 docs/API.md。')) ?></p></div></div></div></section>
 <section id="page-settings" class="page-section" hidden><div class="split"><?php require __DIR__.'/panel-settings.php'; ?><form class="card" id="defaults-form"><h2><?= e(tr('新任务默认配置')) ?></h2><label><?= e(tr('CF SaaS服务设置')) ?><select name="profile_id" id="default-profile"></select></label><label><?= e(tr('DNS 账号')) ?><select name="dns_account_id" id="default-account"></select></label><label><?= e(tr('优选目标')) ?><select name="entry_id" id="default-entry"></select></label><label><?= e(tr('回源预设')) ?><select name="origin_id" id="default-origin"></select></label><label><?= e(tr('默认检查路径')) ?><input name="check_path" value="/" placeholder="/health"></label><label><?= e(tr('预期状态码')) ?><input name="check_statuses" placeholder="200,204"></label><label><?= e(tr('响应关键字（可选）')) ?><input name="check_keyword" maxlength="512"></label><p class="hint"><?= e(tr('默认值用于新任务，已有域名保持当前生效配置。')) ?></p><button class="primary"><?= e(tr('保存默认配置')) ?></button></form><form class="card" data-endpoint="/api/admin/password"><h2><?= e(tr('修改管理员密码')) ?></h2><label><?= e(tr('当前密码')) ?><input type="password" name="current_password" required autocomplete="current-password"></label><label><?= e(tr('新密码')) ?><input type="password" name="password" required minlength="12" maxlength="72" autocomplete="new-password"></label><button class="primary"><?= e(tr('保存新密码')) ?></button></form></div></section>
 </main><footer><?= e(tr('Cloudflare SaaS自动接入面板 · v')) ?><?= e(\Panel\Core\Version::current()) ?> <a href="https://github.com/Sigusama/cloudflare-saas-panel/tree/v<?= e(rawurlencode(\Panel\Core\Version::current())) ?>"><?= e(tr('源码')) ?> · AGPLv3</a><span><?= e(tr('所有检测以实际执行结果为准')) ?></span></footer></div>
+<dialog id="recheck-dialog" aria-labelledby="recheck-title">
+  <div class="dialog-head"><h2 id="recheck-title"><?= e(tr('重新核验云端资源')) ?></h2>
+    <button type="button" class="text-button" data-close="recheck-dialog" aria-label="<?= e(tr('关闭')) ?>">×</button>
+  </div>
+  <p class="hint"><?= e(tr('仅检查已解除纳管的域名。确认后只解除这条历史引用的保护，保留入口、快照和审计日志，不修改 Cloudflare。')) ?></p>
+  <label><?= e(tr('域名与优选目标')) ?><select id="recheck-domain"></select></label>
+  <p id="recheck-status" role="status"></p>
+  <div class="dialog-actions">
+    <button type="button" class="secondary" data-close="recheck-dialog"><?= e(tr('取消')) ?></button>
+    <button type="button" class="secondary" id="recheck-preview" disabled><?= e(tr('核验并预览')) ?></button>
+    <button type="button" class="primary" id="recheck-confirm" disabled><?= e(tr('确认解除保护')) ?></button>
+  </div>
+</dialog>
 <dialog id="account-cleanup-dialog" aria-labelledby="account-cleanup-title" aria-describedby="account-cleanup-note">
   <div class="dialog-head">
     <h2 id="account-cleanup-title"><?= e(tr('清理历史残留')) ?></h2>

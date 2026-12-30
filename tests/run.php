@@ -293,5 +293,6 @@ try {
     require __DIR__.'/audit-pages.php';
     require __DIR__.'/legacy-dns.php';
     require __DIR__.'/entry-references.php';
+    require __DIR__.'/hostname-recheck.php';
     echo "\n$passed checks passed with $driver and simulated Cloudflare.\n";
 } catch (\Throwable $e) { fwrite(STDERR,$e->getMessage()."\n".$e->getTraceAsString()."\n");exit(1); }

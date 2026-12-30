@@ -30,7 +30,7 @@ final class EntryHealth
     }
 
     /** Prefer the most specific zone. A disabled or ambiguous child never falls through to its parent. */
-    private function owner(string $name):?array
+    public function owner(string $name):?array
     {
         for($suffix=$name;$suffix!=='';$suffix=explode('.',$suffix,2)[1]??''){
             $zones=$this->zones[$suffix]??[];
@@ -83,6 +83,12 @@ final class EntryHealth
         return $target?$this->address($target)['status']:null;
     }
 
+    public function vacant(string $name,int $zone):bool
+    {
+        $state=$this->address($name,$zone);
+        return $state['status']==='missing'&&!$state['types'];
+    }
+
     /** Compare a deployed CNAME or address pool with its last verified provider receipt. */
     public function routeStatus(array $entry,?array $route):?string
     {
@@ -129,13 +135,15 @@ final class EntryHealth
         $target=self::target($entry);
         if(!$target){return false;}
         $a=$this->address($target,$zoneId);
-        return $a['status']==='present'&&!$a['wildcard']&&$this->unused($entry);
+        return $a['status']==='present'&&!$a['wildcard']&&$this->unused($entry)
+            &&!$this->references()->releasedFor((int)$entry['id']);
     }
 
     /** Once an address has reappeared, a later absence cannot be attributed
      * to a previous panel deletion. Keep the receipts and their audit trail. */
     public static function observed(Database $db,int $zone,array $records):void
     {
+        HostnameRecheck::observed($db,$records,$zone);
         $present=[];
         foreach($records as $r){
             if(in_array($r['type'],['A','AAAA','CNAME'],true)){$present[self::name($r['name'])]=true;}
@@ -257,7 +265,7 @@ final class EntryHealth
                     $id=$item['entry_id'];
                     $entry=$db->one('SELECT * FROM entries WHERE id=? AND deleted_at IS NULL FOR UPDATE',[$id]);
                     $proof=$entry?$health->missing($entry):null;
-                    if(($proof['target']??null)!==$name||($item['target_version']??null)!==(int)$entry['target_version']
+                    if($health->references()->releasedFor($id)||($proof['target']??null)!==$name||($item['target_version']??null)!==(int)$entry['target_version']
                         ||$entry['name']!==$item['name']||$entry['hostname']!==$item['hostname']
                         ||(int)$entry['zone_ref']!==$item['zone_ref']){
                         (new Audit($db))->write('worker','entry.cleanup_skipped',$source.' 保留入口 #'.$id.'，配置或引用已变化，或缺少删除凭据');

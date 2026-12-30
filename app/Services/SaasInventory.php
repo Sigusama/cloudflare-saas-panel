@@ -58,7 +58,9 @@ final class SaasInventory
         foreach($zones as &$zone){$zone['errors']=json_decode($zone['errors_json'],true);unset($zone['errors_json']);}unset($zone);
         $cursor=json_decode($run['cursor_json'],true);
         $remaining=$this->remainingMs($cursor);
-        return ['run'=>['id'=>(int)$run['id'],'state'=>$run['state'],'source'=>$run['demo']?'demo':'cloudflare','created_at'=>$run['created_at'],'updated_at'=>$run['updated_at'],'steps'=>(int)$run['steps'],'cursor'=>$cursor,'retry_after_ms'=>$remaining,'retry_after'=>intdiv($remaining+999,1000),'total'=>(int)$this->db->value('SELECT COUNT(*) FROM discovery_items WHERE run_id=?',[$run['id']])],'zones'=>$zones];
+        $run['recheck_count']=$run['state']==='completed'&&empty($cursor['sync_errors'])&&(bool)$run['demo']===$this->demo()
+            ?count((new HostnameRecheck($this->db))->candidates((int)$run['id'])):0;
+        return ['run'=>['recheck_count'=>$run['recheck_count'],'id'=>(int)$run['id'],'state'=>$run['state'],'source'=>$run['demo']?'demo':'cloudflare','created_at'=>$run['created_at'],'updated_at'=>$run['updated_at'],'steps'=>(int)$run['steps'],'cursor'=>$cursor,'retry_after_ms'=>$remaining,'retry_after'=>intdiv($remaining+999,1000),'total'=>(int)$this->db->value('SELECT COUNT(*) FROM discovery_items WHERE run_id=?',[$run['id']])],'zones'=>$zones];
     }
     public function assertMode(array $run):void
     {
@@ -142,6 +144,7 @@ final class SaasInventory
                 }else{
                     if(!is_array($response['result']??null)||!array_is_list($response['result'])||array_filter($response['result'],fn($row)=>!is_array($row))){throw new AppException('Cloudflare 返回的列表格式不正确',503);}
                     $rows=array_map(self::hostname(...),$response['result']);
+                    HostnameRecheck::observed($this->db,$rows);
                     $byId=[];
                     foreach(array_merge($page===1?[]:$existing,$rows) as $host){
                         $key=$host['id']!==''?'id:'.$host['id']:'name:'.$host['hostname'];

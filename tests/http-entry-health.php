@@ -93,4 +93,39 @@ use Panel\Core\Validator;
     expectHttp(!in_array($replacement,array_column($p['items'],'id'),true)&&
         in_array($replacement,array_column(array_filter($p['skipped'],fn($r)=>$r['reason']==='no_receipt'),'id'),true),
         'HTTP same-name replacement is skipped without matching evidence');
+    $path='/api/admin/entries/recheck';
+    $hostname='remote-gone.'.$rawZoneName;
+    $config=(new \Panel\Services\DomainConfig($database))->capture(['profile_id'=>$adopted['profile_id'],
+        'origin_id'=>$adopted['origin_id'],'entry_id'=>$replacement]);
+    $cfg=Validator::json($config);
+    $domain=$database->insert("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status,adopted,remote_json,applied_config,deleted_at)
+        VALUES(?,?,?,?,?,?,'unmanaged',1,?,?,UTC_TIMESTAMP())",[$hostname,$adopted['profile_id'],$adopted['dns_account_id'],$adopted['dns_zone_id'],
+        $replacement,$adopted['origin_id'],Validator::json(['id'=>'http-gone','hostname'=>$hostname]),$cfg]);
+    $input=['domain_id'=>$domain];
+    expectHttp(requestHttp($path,'GET',null,[],false)['status']===401
+        &&requestHttp($path,'GET',null,$actionAuth,false)['status']===403,'recheck discovery requires admin session');
+    expectHttp(requestHttp($path.'/preview','POST',$input)['status']===403
+        &&requestHttp($path.'/confirm','POST',[],$actionAuth,false)['status']===403,'recheck writes require CSRF and reject API keys');
+    $candidates=requestHttp($path)['json']['data']['items'];
+    expectHttp(in_array($domain,array_column($candidates,'domain_id'),true)&&!str_contains(Validator::json($candidates),'http-gone'),
+        'admin recheck list includes the remote-snapshot-only archive without exposing its payload');
+    $read=fn()=>requestHttp($path.'/preview','POST',$input,$headers)['json']['data'];
+    $confirm=fn($p)=>requestHttp($path.'/confirm','POST',['preview_token'=>$p['preview_token'],'confirm'=>true],$headers);
+    $p=$read();
+    $entryState=fn()=>array_column(requestHttp('/api/v1/config')['json']['data']['entries'],null,'id')[$replacement];
+    expectHttp($p['demo']&&$p['hostname_id']==='http-gone'&&$entryState()['protected_references']===1,
+        'demo preview does not release or contact a provider');
+    $swapped=$rawFixture;
+    $swapped[$rawZone]['hosts'][]=['id'=>'different-id','hostname'=>$hostname];
+    $database->run("UPDATE settings SET value=? WHERE name='demo_inventory_json'",[Validator::json($swapped)]);
+    expectHttp($confirm($p)['status']===409&&$entryState()['protected_references']===1,'HTTP same-name replacement blocks confirmation');
+    $database->run("UPDATE settings SET value=? WHERE name='demo_inventory_json'",[Validator::json($rawFixture)]);
+    $p=$read();
+    expectHttp($confirm($p)['status']===200&&$entryState()['history_references']===1&&$entryState()['references']===0,
+        'HTTP confirmation downgrades just the past adoption and keeps the entry');
+    expectHttp($confirm($p)['status']===409&&$database->value('SELECT applied_config FROM domains WHERE id=?',[$domain])===$cfg
+        &&(int)$database->value("SELECT COUNT(*) FROM audit_logs WHERE event='entry.protection_released' AND domain_id=?",[$domain])===1,
+        'HTTP recheck preserves snapshots and replay does not duplicate audit events');
+    expectHttp(requestHttp('/api/admin/entries/'.$replacement,'DELETE',[],$headers)['status']===200,
+        'HTTP manual removal makes a final read-only check');
 })();

@@ -135,12 +135,20 @@ final class Kernel
                 $this->json((new Audit($db))->page($_GET,$page,$per));return;
             }
             if ($admin) {
+                if($path==='/api/admin/entries/recheck'&&$method==='GET'){
+                    $scan=isset($_GET['scan_id'])?(int)$_GET['scan_id']:null;
+                    $this->json(['items'=>(new \Panel\Services\HostnameRecheck($db))->candidates($scan)]);return;
+                }
+                if($method==='POST'&&preg_match('#^/api/admin/entries/recheck/(preview|confirm)$#D',$path,$match)){
+                    $recheck=new \Panel\Services\HostnameRecheck($db,$cloud);
+                    $this->json($match[1]==='preview'?$recheck->preview($actor,$input,$_SESSION):$recheck->confirm($actor,$input,$_SESSION));return;
+                }
                 if ($method==='POST' && $path==='/api/admin/accounts/cleanup/preview') {
                     $this->json((new \Panel\Services\AccountCleanup($db))->previewHistory($actor,$_SESSION,$input));
                     return;
                 }
                 if ($method==='POST' && $path==='/api/admin/accounts/cleanup/confirm') {
-                    $this->json((new \Panel\Services\AccountCleanup($db))->confirmHistory($actor,$input,$_SESSION));
+                    $this->json((new \Panel\Services\AccountCleanup($db,$cloud))->confirmHistory($actor,$input,$_SESSION));
                     return;
                 }
                 if($path==='/api/admin/panel-settings'){

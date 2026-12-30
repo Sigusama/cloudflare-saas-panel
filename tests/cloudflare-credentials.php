@@ -23,7 +23,8 @@ class CredentialTransport extends CloudflareClient
 {
     public array $sent=[];
     public array $reply=['success'=>true,'result'=>[]];
-    protected function send(string $method,string $url,array $headers,?array $body):array { $this->sent=compact('method','url','headers','body');return [json_encode($this->reply),empty($this->reply['success'])?403:200,0,null]; }
+    public ?int $status=null;
+    protected function send(string $method,string $url,array $headers,?array $body):array { $this->sent=compact('method','url','headers','body');return [json_encode($this->reply),$this->status??(empty($this->reply['success'])?403:200),0,null]; }
 }
 $transport=new CredentialTransport($globalKey,$globalEmail);$transport->request('GET','/zones',null,['page'=>1]);
 check(in_array('X-Auth-Email: '.$globalEmail,$transport->sent['headers'],true)&&in_array('X-Auth-Key: '.$globalKey,$transport->sent['headers'],true)&&!array_filter($transport->sent['headers'],fn($h)=>str_starts_with($h,'Authorization:')),'Global Key requests send both legacy headers without Bearer');

@@ -104,6 +104,8 @@ if (document.body.hasAttribute('data-panel')) {
     }
     function renderInventoryState(data){
         inventoryState=data;const run=data.run,reading=run&&run.state!=='completed';
+        $('#inventory-recheck').hidden=!run?.recheck_count;
+        if(run?.recheck_count)$('#inventory-recheck').textContent=L.tpl`本次未找到 ${run.recheck_count} 条历史主机名，重新核验云端资源`;
         const issues=(run?.cursor?.sync_errors?.length??0)+(data.zones??[]).reduce((count,zone)=>count+Object.keys(zone.errors).length,0);
         $('#inventory-start').disabled=inventoryBusy;$('#inventory-resume').hidden=!reading||inventoryBusy;$('#inventory-pause').hidden=!inventoryBusy;
         $('#inventory-source').textContent=run?L.tpl`${run.source==='demo'?L('本地演示数据（未连接 Cloudflare）'):'Cloudflare API'} · 批次 #${run.id} · ${run.created_at} UTC`:'';
@@ -557,6 +559,67 @@ if (document.body.hasAttribute('data-panel')) {
         }catch(error){if(cleanupDialog.open&&revision===cleanupRevision)cleanupError(error);}
         finally{if(revision===cleanupRevision)cleanupScope.disabled=cleanupDays.disabled=false;}
     }
+    const recheckPath='/api/admin/entries/recheck',recheckDialog=$('#recheck-dialog'),recheckDomain=$('#recheck-domain');
+    const recheckPreview=$('#recheck-preview'),recheckConfirm=$('#recheck-confirm'),recheckStatus=$('#recheck-status');
+    let recheckToken=null,recheckRevision=0,recheckSaving=false;
+    function resetRecheck(){
+        recheckToken=null;recheckConfirm.disabled=true;recheckStatus.textContent='';
+        recheckPreview.disabled=!recheckDomain.value;
+        return ++recheckRevision;
+    }
+    async function openRecheck(scan){
+        recheckDomain.replaceChildren();recheckDomain.disabled=true;
+        const revision=resetRecheck();
+        recheckStatus.textContent=L('正在读取');
+        recheckDialog.showModal();
+        try{
+            const {items}=await api(recheckPath+(scan?'?scan_id='+scan:''));
+            if(revision!==recheckRevision)return;
+            for(const row of items)recheckDomain.add(new Option(`${row.hostname} → ${row.entry_name} (#${row.entry_id}) · ${row.saas_zone}`,row.domain_id));
+            recheckDomain.disabled=recheckPreview.disabled=!items.length;
+            recheckStatus.textContent=items.length?L('请先同步业务域名的 DNS，再核验原主机名和同名资源。'):L('暂无可核验的历史引用。仍有解析、部署或未完成任务时会保留保护。');
+        }catch(error){if(revision===recheckRevision)recheckStatus.textContent=L.message(error.message);}
+    }
+    $('#entry-recheck').addEventListener('click',()=>openRecheck());
+    $('#inventory-recheck').addEventListener('click',()=>openRecheck(inventoryState?.run?.id));
+    recheckDomain.addEventListener('change',resetRecheck);
+    recheckDialog.addEventListener('close',resetRecheck);
+    recheckDialog.addEventListener('cancel',event=>{if(recheckSaving)event.preventDefault();});
+    recheckPreview.addEventListener('click',async()=>{
+        if(!recheckDomain.value||recheckSaving)return;
+        const revision=resetRecheck();
+        recheckPreview.disabled=recheckDomain.disabled=true;
+        recheckStatus.textContent=L('正在核验云端资源…');
+        try{
+            const p=await api(recheckPath+'/preview','POST',{domain_id:Number(recheckDomain.value)});
+            if(revision!==recheckRevision)return;
+            recheckStatus.textContent=(p.demo?L('本地演示数据（未连接 Cloudflare）')+' · ':'')+
+                L.tpl`${p.hostname} 的原主机名（${p.saas_zone} / ${p.hostname_id}）、同名 SaaS 和业务 DNS（${p.dns_zone}）均未找到。确认时会再次核验，预览 5 分钟内有效。`;
+            recheckToken=p.preview_token;recheckConfirm.disabled=!recheckToken;
+        }catch(error){if(revision===recheckRevision)recheckStatus.textContent=L.message(error.message);}
+        finally{if(revision===recheckRevision)recheckPreview.disabled=recheckDomain.disabled=false;}
+    });
+    recheckConfirm.addEventListener('click',async()=>{
+        if(!recheckToken||recheckSaving)return;
+        const token=recheckToken;
+        resetRecheck();
+        recheckSaving=recheckPreview.disabled=recheckDomain.disabled=true;
+        for(const b of $$('[data-close]',recheckDialog))b.disabled=true;
+        recheckStatus.textContent=L('正在核验云端资源…');
+        try{
+            await api(recheckPath+'/confirm','POST',{confirm:true,preview_token:token});
+            recheckDialog.close();
+            toast(L('已解除这条历史引用的保护。入口仍保留，可另行预览闲置资源。'));
+            await loadConfig();
+            if(currentPage==='inventory')await loadInventory();
+        }catch(error){
+            if(recheckDialog.open)recheckStatus.textContent=L.message(error.message);
+            else toast(error.message,true);
+        }finally{
+            recheckSaving=recheckPreview.disabled=recheckDomain.disabled=false;
+            for(const b of $$('[data-close]',recheckDialog))b.disabled=false;
+        }
+    });
     $('#preview-account-cleanup').addEventListener('click',()=>{cleanupScope.value='accounts';cleanupDays.value='30';previewCleanup();});
     $('#preview-entry-cleanup').addEventListener('click',()=>{cleanupScope.value='resources';cleanupDays.value='30';previewCleanup();});
     cleanupScope.addEventListener('change',previewCleanup);

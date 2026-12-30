@@ -25,6 +25,7 @@ final class FakeCloudflare extends CloudflareClient
     public ?array $fallbackOrigin=null;
     public bool $failFallbackRead=false;
     public array $readFailures=[];
+    public ?array $listOverride=null;
     public ?Closure $dnsPage=null;
     public ?Closure $beforeRead=null;
     public bool $preserveHostStatus=false;
@@ -59,6 +60,7 @@ final class FakeCloudflare extends CloudflareClient
         }
         if (preg_match('#/custom_hostnames(?:/([^/]+))?$#',$path,$m)) {
             $id=$m[1]??null;
+            if ($method==='GET'&&!$id&&$this->listOverride!==null) { return $this->listOverride; }
             if ($method==='GET'&&!$id) { return $this->page(array_values(array_filter($this->hostnames,static fn($r):bool=>!isset($query['hostname'])||$r['hostname']===$query['hostname'])),$query); }
             if ($method==='POST') {
                 if($this->rejectBusinessCname&&array_filter($this->records,fn($r)=>$r['type']==='CNAME'&&$r['name']===$body['hostname'])){
@@ -71,7 +73,7 @@ final class FakeCloudflare extends CloudflareClient
                 if ($this->loseHostnameResponse) { $this->loseHostnameResponse=false;throw new AppException('模拟主机名创建响应丢失',503); }
                 return ['success'=>true,'result'=>$this->host($id)];
             }
-            if ($method==='GET'&&$id) { if (!isset($this->hostnames[$id])) { throw new AppException('not found',404); }return ['success'=>true,'result'=>$this->host($id)]; }
+            if ($method==='GET'&&$id) { if (!isset($this->hostnames[$id])) { throw new AppException('not found',404,'cloudflare_not_found'); }return ['success'=>true,'result'=>$this->host($id)]; }
             if ($method==='PATCH'&&$id) {
                 if (!isset($this->hostnames[$id])) { throw new AppException('not found',404); }
                 if(isset($body['ssl'])){

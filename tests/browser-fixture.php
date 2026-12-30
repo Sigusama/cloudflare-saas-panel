@@ -149,6 +149,11 @@ if($mode==='multiple'){
     foreach([4=>null,6=>'external-host'] as $entry=>$remote){
         $db->run("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status,adopted,cf_hostname_id,deleted_at)
             VALUES(?,1,1,'zone-1',?,1,'unmanaged',1,?,UTC_TIMESTAMP())",["archive-$entry.first.test",$entry,$remote]);
+        if($remote){
+            $cfg=(new DomainConfig($db))->capture(['profile_id'=>1,'origin_id'=>1,'entry_id'=>$entry]);
+            $db->run('UPDATE domains SET applied_config=?,remote_json=? WHERE entry_id=?',
+                [json_encode($cfg),json_encode(['id'=>$remote,'hostname'=>"archive-$entry.first.test"]),$entry]);
+        }
     }
     $now++;
     if($db->driver==='mysql'){$db->run('SET TIMESTAMP = '.$now);}
@@ -171,5 +176,5 @@ if($mode==='multiple'){
         throw new RuntimeException('The browser must exercise a snapshot from a later second than the deletion');
     }
     $db->run("INSERT INTO settings(name,value) VALUES('demo_inventory_json',?)",[json_encode([
-        '1'=>['dns'=>$cache->snapshot(1)['records']]])]);
+        '1'=>['dns'=>$cache->snapshot(1)['records'],'hosts'=>[]]])]);
 }

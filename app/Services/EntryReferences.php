@@ -13,6 +13,8 @@ final class EntryReferences
     private array $sources=[];
     private array $routes=[];
     private array $historyOnly=[];
+    private array $reviewable=[];
+    private array $released=[];
 
     public function __construct(private Database $db)
     {
@@ -123,14 +125,25 @@ final class EntryReferences
                 }
             }
         }
-        foreach($db->run("SELECT id,entry_id,hostname,status,deleted_at,adopted,cf_hostname_id,hostname_created,remote_json,applied_config
-            FROM domains") as $d){
+        $receipts=HostnameRecheck::receipts($db);
+        foreach($db->run("SELECT d.id,d.entry_id,d.hostname,d.status,d.deleted_at,d.adopted,d.cf_hostname_id,d.hostname_created,
+            d.remote_json,d.applied_config,d.profile_id,d.dns_account_id,d.dns_zone_id,e.target_version
+            FROM domains d LEFT JOIN entries e ON e.id=d.entry_id") as $d){
             $id=(int)$d['id'];
             $source='domain:'.$id;
             $kind='active';
             if($d['deleted_at']!==null&&!isset($busy[$id])){
                 $remote=json_decode($d['remote_json']??'{}',true);
-                if($d['cf_hostname_id']||$d['hostname_created']||!empty($remote['id'])||isset($resources[$id])||$d['status']!=='unmanaged'){
+                $host=$d['cf_hostname_id']||!empty($remote['id']);
+                $other=$d['hostname_created']||isset($resources[$id])||$d['status']!=='unmanaged';
+                if($host&&!$other&&$d['adopted']&&!isset($this->routes[(int)$d['entry_id']])){
+                    $this->reviewable[$id]=true;
+                    if(isset($receipts[$id])&&($receipts[$id]['binding']??null)===HostnameRecheck::binding($d)){
+                        $this->released[$source]=$id;
+                        $host=false;
+                    }
+                }
+                if($host||$other){
                     $kind='protected';
                 }elseif($d['adopted']){
                     $kind='history';
@@ -141,6 +154,17 @@ final class EntryReferences
             $this->alias($d['hostname'],$source,$kind);
             $this->configuration(json_decode($d['applied_config']??'{}',true,512,JSON_THROW_ON_ERROR),$source,$kind);
         }
+    }
+
+    public function reviewable(int $domain):bool
+    {
+        return isset($this->reviewable[$domain]);
+    }
+
+    /** Include indirect alias dependencies as well as the original entry. */
+    public function releasedFor(int $entry):array
+    {
+        return array_values(array_intersect_key($this->released,$this->sources[$entry]??[]));
     }
 
     public function historicalAdoption(int $domain):bool

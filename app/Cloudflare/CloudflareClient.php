@@ -20,11 +20,13 @@ class CloudflareClient
         [$response,$http,$errno,$retryAfter]=$this->send($method,$url,[...$headers,'Content-Type: application/json','User-Agent: Cloudflare-SaaS-Panel/0.1'],$body);
         if ($response === false || $errno) { throw new AppException('Cloudflare 请求失败或超时，稍后会对账重试', 503, 'cloudflare_network'); }
         $decoded = json_decode($response, true);
-        if (!is_array($decoded) || empty($decoded['success'])) {
+        if ($http<200 || $http>=300 || !is_array($decoded) || empty($decoded['success'])) {
             $messages = array_map(static fn(array $e): string => (string)($e['code'] ?? '') . ' ' . (string)($e['message'] ?? ''), (array)($decoded['errors'] ?? []));
             $message = implode('; ', $messages) ?: 'Cloudflare 返回非预期响应';
             $message = str_replace(array_filter([$this->token,$this->email]), '[redacted]', $message);
-            $notFound=$http===404||in_array(1551,array_map(static fn($e)=>(int)($e['code']??0),(array)($decoded['errors']??[])),true);
+            // An access denial, gateway page or ambiguous error is never proof of absence.
+            $notFound=($decoded['success']??null)===false&&!empty($decoded['errors'])
+                &&($http===404||($http===400&&count($decoded['errors'])===1&&(int)($decoded['errors'][0]['code']??0)===1551));
             throw new AppException('Cloudflare：' . mb_substr($message, 0, 1000), $http === 429 || $http >= 500 ? 503 : ($notFound ? 404 : 422), $http === 429 ? 'cloudflare_rate_limit' : ($notFound?'cloudflare_not_found':'cloudflare_error'), $retryAfter);
         }
         return $decoded;

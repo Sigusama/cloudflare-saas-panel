@@ -5,10 +5,10 @@ namespace Panel\Services;
 
 use Panel\Core\{AppException, Database, Validator};
 
-/** Local account removal only. No Cloudflare client, task dispatch or DNS provider. */
+/** Local removal only. Released hostname protections require fresh read-only checks. */
 final class AccountCleanup
 {
-    public function __construct(private Database $db) {}
+    public function __construct(private Database $db,private ?Cloud $cloud=null) {}
 
     public function delete(int $account,string $actor,callable $prepare): array
     {
@@ -36,6 +36,7 @@ final class AccountCleanup
         if ($plan['items']) {
             $token=bin2hex(random_bytes(24));
             $session['account_cleanup']=['actor'=>$actor,'token'=>$token,'expires'=>time()+300,
+                'entries'=>$scope==='resources'?array_column(array_filter($plan['items'],fn($item)=>in_array($item['kind'],['entries','invalid_entries'],true)),'id'):[],
                 'ids'=>$scope==='accounts'?array_column($plan['items'],'id'):[],
                 'scope'=>$scope,'cutoff'=>$cutoff,'signature'=>$plan['signature']];
         }
@@ -56,7 +57,15 @@ final class AccountCleanup
         }
         unset($session['account_cleanup']);
         if(($plan['scope']??'accounts')!=='accounts'){
-            return $this->db->operationalLock(fn()=>$this->db->transaction(function()use($actor,$plan):array{
+            try{
+                $guard=(new HostnameRecheck($this->db,$this->cloud))->guard($plan['entries']??[],true);
+            }catch(AppException $e){
+                if($e->errorCode!=='recheck_changed'){throw $e;}
+                throw new AppException('待清理的数据已变化，请重新预览',409,'cleanup_preview_changed');
+            }
+            return $this->db->operationalLock(fn()=>$this->db->transaction(function()use($actor,$plan,$guard):array{
+                $guard();
+                if($plan['expires']<=time()){throw new AppException('预览已失效，请重新预览',409,'cleanup_preview_expired');}
                 $cleanup=new LocalCleanup($this->db);
                 $current=$cleanup->build($plan['scope'],$plan['cutoff'],true);
                 if(!$current['items']||!hash_equals($plan['signature'],$current['signature'])){

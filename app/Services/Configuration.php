@@ -205,7 +205,9 @@ final class Configuration
         if ($resource==='accounts') {
             return $this->db->operationalLock(fn():array=>(new AccountCleanup($this->db))->delete($id,$actor,$prepare));
         }
-        return $this->db->operationalLock(fn():array=>$this->db->transaction(function()use($resource,$id,$actor,$prepare):array{
+        $guard=(new HostnameRecheck($this->db,$this->cloud))->guard($resource==='entries'?[$id]:[]);
+        return $this->db->operationalLock(fn():array=>$this->db->transaction(function()use($resource,$id,$actor,$prepare,$guard):array{
+            $guard();
             $prepare();
             $this->db->run('UPDATE '.$resource.' SET active=0,deleted_at=UTC_TIMESTAMP() WHERE id=?',[$id]);
             if($resource==='entries'){(new UnusedResources($this->db))->releaseEntry($id);}

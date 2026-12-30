@@ -56,6 +56,7 @@ final class LocalCleanup
     {
         $health=new EntryHealth($this->db);
         $unused=new UnusedResources($this->db,$health->references());
+        $releases=HostnameRecheck::receipts($this->db);
         $blocked=[];
         foreach($this->paused as $z){$blocked[$z['account_id']][$z['cf_id']]=true;}
         foreach($unused->origins(null,$this->lock!=='',$blocked) as $row){
@@ -84,6 +85,9 @@ final class LocalCleanup
                 continue;
             }
             $this->add('invalid_entries',(int)$entry['id'],$name,$entry,1,$proof);
+            foreach($health->references()->releasedFor((int)$entry['id']) as $domain){
+                hash_update($this->digest,serialize([$domain,$releases[$domain]['nonce']??null]));
+            }
         }
         // Old successful deletes could leave the exact former record in the
         // current snapshot. Never match by hostname alone or remove a different ID.

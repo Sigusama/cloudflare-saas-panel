@@ -162,7 +162,7 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             }
         }
         if (target.origin === url && (request.method()==='GET' ||
-            (request.method()==='POST' && ['/login','/logout','/api/admin/accounts/cleanup/preview'].includes(target.pathname)))) return route.continue();
+            (request.method()==='POST' && ['/login','/logout','/api/admin/accounts/cleanup/preview','/api/admin/entries/recheck/preview'].includes(target.pathname)))) return route.continue();
         errors.push('Unexpected request '+request.method()+' '+target.pathname);
         return route.abort();
     });
@@ -440,6 +440,17 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             assert.ok(await entryRow(4).locator('[data-config-delete]').isEnabled());
             assert.match(await entryRow(6).locator('.entry-protected').textContent(),locale==='en'?/Cloud protection 1/:/云端保护 1/);
             assert.ok(await entryRow(6).locator('[data-config-delete]').isDisabled());
+            await click('#entry-recheck');
+            await visible('#recheck-preview:enabled');
+            assert.ok(await one('#recheck-confirm').isDisabled());
+            assert.match(await one('#recheck-domain').textContent(),/archive-6\.first\.test.*Protected draft/);
+            await click('#recheck-preview');
+            await visible('#recheck-confirm:enabled');
+            assert.match(await one('#recheck-status').textContent(),locale==='en'?/external-host.*5 minutes/:/external-host.*5 分钟/);
+            assert.ok(await one('#recheck-dialog').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+            await click('#recheck-dialog .dialog-actions [data-close]');
+            assert.ok(await entryRow(6).locator('[data-config-delete]').isDisabled());
+            console.log('PASS preview and cancel hostname recheck '+locale+' '+page.viewportSize().width);
             assert.match(await one('.entry-health.missing').first().textContent(),locale==='en'?/Target record missing/:/目标缺少解析/);
             const cleanupResponse=page.waitForResponse(url+'/api/admin/accounts/cleanup/preview');
             await click('#preview-entry-cleanup');

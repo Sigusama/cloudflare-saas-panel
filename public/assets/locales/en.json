@@ -1474,5 +1474,21 @@
   "自动重连已达上限。请检查连接后点击「继续读取」。": "Reconnect limit reached. Check the connection and resume discovery.",
   "暂时无法获取进度，请稍后点击「继续读取」。": "Progress unavailable. Resume discovery later.",
   "扫描批次不匹配，请重新读取。": "Discovery batch mismatch. Start a new scan.",
-  "扫描步数必须是非负整数": "The expected step count must be a non-negative integer"
+  "扫描步数必须是非负整数": "The expected step count must be a non-negative integer",
+  "重新核验云端资源": "Recheck cloud resources",
+  "原账号、主域名、入口或引用已变化，请同步 DNS 并重新核验": "The original account, zone, entry or references changed. Sync DNS and check again.",
+  "存在同名 SaaS 或 DNS，或云端结果不完整，已保留入口": "A matching SaaS hostname or DNS record exists, or the results are incomplete. The entry is still protected.",
+  "原 SaaS 主机名仍存在，已保留入口": "The original SaaS hostname still exists. The entry is still protected.",
+  "请选择解除纳管的域名": "Select a formerly managed domain.",
+  "请先预览并确认解除保护": "Preview the change and confirm removal of protection.",
+  "仅检查已解除纳管的域名。确认后只解除这条历史引用的保护，保留入口、快照和审计日志，不修改 Cloudflare。": "Only formerly managed domains are checked. Confirmation releases this reference only. The entry, snapshots and audit logs are kept. Cloudflare stays unchanged.",
+  "域名与优选目标": "Domain and preferred entry",
+  "核验并预览": "Check and preview",
+  "确认解除保护": "Confirm release",
+  "本次未找到 {0} 条历史主机名，重新核验云端资源": "{0} past hostnames missing from this scan. Recheck cloud resources",
+  "请先同步业务域名的 DNS，再核验原主机名和同名资源。": "Sync DNS for the business domain before checking the original hostname and resources with the same name.",
+  "暂无可核验的历史引用。仍有解析、部署或未完成任务时会保留保护。": "No eligible past references. Entries with records, deployments or pending tasks stay protected.",
+  "正在核验云端资源…": "Checking cloud resources…",
+  "{0} 的原主机名（{1} / {2}）、同名 SaaS 和业务 DNS（{3}）均未找到。确认时会再次核验，预览 5 分钟内有效。": "No original hostname ({1} / {2}), matching SaaS hostname or business DNS record ({3}) was found for {0}. Confirmation checks again. This preview expires in 5 minutes.",
+  "已解除这条历史引用的保护。入口仍保留，可另行预览闲置资源。": "Past reference released. The entry remains available. Preview unused resources separately."
 }
