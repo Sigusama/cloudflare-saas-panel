@@ -1101,8 +1101,16 @@ if (document.body.hasAttribute('data-panel')) {
         if(progress.next_run)add(meta,'span',L('下次执行')+' '+progress.next_run+' UTC');
         if(progress.validation_deadline)add(meta,'span',L('验证截止')+' '+new Date(progress.validation_deadline).toLocaleString());
         // The API retains the previous failure for diagnostics after a retry.
-        if(failure && detail.status!=='removing'){
-            add(panel,'p',L('最近失败')+' · '+stage(failure.stage)+' · '+failure.code+' · '+L.message(failure.message),'record-error');
+        if(detail.status!=='removing'){
+            const showFailure=(label,item)=>{
+                if(!item)return;
+                const parts=[label,item.stage&&stage(item.stage),item.code,L.message(item.message)];
+                add(panel,'p',parts.filter(Boolean).join(' · '),'record-error');
+            };
+            if(progress.change_failure||progress.restore_failure){
+                showFailure(L('切换失败原因'),progress.change_failure);
+                showFailure(L('最近一次回滚失败'),progress.restore_failure);
+            }else showFailure(L('最近失败'),failure);
         }
         const lastHttps=progress.last_https_failure;
         if(lastHttps){
@@ -1188,6 +1196,8 @@ if (document.body.hasAttribute('data-panel')) {
                 retry_pending:progress.retry_pending,next_run_utc:progress.next_run,
                 deadline:progress.validation_deadline,failed_stage:failure?.stage,error_code:failure?.code,
                 provider_code:failure?.provider_code,failed_at:failure?.at,attempt:failure?.attempt,
+                change_error_code:progress.change_failure?.code,restore_error_code:progress.restore_failure?.code,
+                restore_provider_code:progress.restore_failure?.provider_code,
                 last_https_failure:lastHttps,https_attempts:attempts,
                 hostname_status:detail.hostname_status,ssl_status:detail.ssl_status,cleanup:detail.cleanup_status},null,2);
             try{await navigator.clipboard.writeText(diagnostic);copy.textContent=L('已复制');}

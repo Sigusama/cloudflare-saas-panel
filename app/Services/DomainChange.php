@@ -198,6 +198,7 @@ final class DomainChange
             ||$this->db->value("SELECT id FROM dns_changes WHERE job_id=? AND state IN ('planned','applied')",[$job['id']]);
         if (!$mutated) { $this->db->run("UPDATE domain_changes SET status='failed',last_error=? WHERE id=?",[$message,$change['id']]);return false; }
         $context['restore_source_job']=(int)$job['id'];$context['automatic']=true;
+        $context['change_failure']=$context['last_failure'];
         $this->db->run("UPDATE jobs SET stage='change_restore',status='queued',attempts=0,last_error=?,context_json=?,run_at=UTC_TIMESTAMP() WHERE id=?",[$message,Validator::json($context),$job['id']]);
         $this->db->run("UPDATE domain_changes SET status='restoring',last_error=? WHERE id=?",[$message,$change['id']]);
         $this->audit->write('worker','change.auto_restore','切换失败，自动恢复本次变更：'.$message,(int)$domain['id'],(int)$job['id']);
@@ -258,10 +259,12 @@ final class DomainChange
         $this->dnsChanges->assertRoutingBaseline($source,json_decode($change['baseline_dns_json']??'[]',true),$verified);
         $this->db->transaction(function()use($domain,$job,$change,$from,$context,$result,$verified):void {
             (new RemovalDns($this->db))->remember((int)$job['id'],$verified,$domain['hostname']);
-            $message=!empty($context['automatic'])?'切换失败，已自动恢复：'.$change['last_error']:null;
+            $cause=$context['change_failure']['message']??null;
+            $message=!empty($context['automatic'])?'切换失败，已自动恢复：'.($cause??'原始切换失败原因不可用，请查看历史审计'):null;
             $this->db->run("UPDATE domains SET entry_id=?,origin_id=?,applied_config=?,config_version=config_version+1,status='active',diagnostic_json=?,last_error=?,next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 MINUTE) WHERE id=?",[$from['entry']['id'],$from['origin']['id'],Validator::json($from),Validator::json($result),$message,$domain['id']]);
             if (!DnsMode::preferred($from)) { $this->db->run("UPDATE domains SET hostname_status='not_required',ssl_status='not_required',cleanup_status='not_required',next_check_at=NULL WHERE id=?",[$domain['id']]); }
-            $this->db->run("UPDATE domain_changes SET status='rolled_back' WHERE id=?",[$change['id']]);
+            $this->db->run("UPDATE domain_changes SET status='rolled_back',last_error=? WHERE id=?",
+                [!empty($context['automatic'])?$cause:$change['last_error'],$change['id']]);
             $this->db->run("UPDATE jobs SET status='completed',last_error=? WHERE id=?",[$message,$job['id']]);
             $this->audit->write('worker','change.restored','本次变更已恢复；原接入和其他变更保留',(int)$domain['id'],(int)$job['id']);
         });

@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.56",
+    "version": "0.1.0-beta.57",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -3738,6 +3738,32 @@
         ],
         "additionalProperties": true
       },
+      "JobFailure": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "stage": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          },
+          "provider_code": {
+            "type": "string"
+          }
+        }
+      },
       "Job": {
         "type": "object",
         "properties": {
@@ -3814,31 +3840,14 @@
                   "null"
                 ]
               },
-              "failure": {
-                "type": [
-                  "object",
-                  "null"
-                ],
-                "properties": {
-                  "stage": {
-                    "type": "string"
-                  },
-                  "attempt": {
-                    "type": "integer"
-                  },
-                  "code": {
-                    "type": "string"
-                  },
-                  "message": {
-                    "type": "string"
-                  },
-                  "at": {
-                    "type": "string"
-                  },
-                  "provider_code": {
-                    "type": "string"
-                  }
-                }
+              "failure": { "$ref": "#/components/schemas/JobFailure" },
+              "change_failure": {
+                "$ref": "#/components/schemas/JobFailure",
+                "description": "Failure that triggered automatic rollback. Older jobs may have only an audit message."
+              },
+              "restore_failure": {
+                "$ref": "#/components/schemas/JobFailure",
+                "description": "Most recent rollback error, retained after a successful retry."
               },
               "delete_after_cleanup": {
                 "type": "boolean"
@@ -3859,6 +3868,8 @@
                     "checked_at": { "type": "string", "format": "date-time" },
                     "timeout_seconds": { "type": "integer", "minimum": 3, "maximum": 30 },
                     "retry": { "type": "boolean" },
+                    "headers_received": { "type": "boolean" },
+                    "retryable": { "type": "boolean" },
                     "http_status": { "type": "integer" },
                     "curl_errno": { "type": "integer" },
                     "cf_ray": { "type": ["string", "null"] },

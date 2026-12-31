@@ -22,6 +22,9 @@ final class JobPolicy
     {
         $context=self::context($job);
         $before=$context;
+        if($job['stage']==='change_restore'&&!empty($context['automatic'])&&!isset($context['change_failure'])){
+            self::recoverChangeFailure($db,$job,$context);
+        }
         // Only a worker actually picking up the retry consumes it. A pause or timer does not.
         if((int)$job['attempts']>0){
             $context['retry_series']=self::series((int)$job['attempts'],true);
@@ -34,6 +37,24 @@ final class JobPolicy
             $db->run('UPDATE jobs SET context_json=? WHERE id=?',[$job['context_json'],$job['id']]);
         }
         return $job;
+    }
+
+    // A pre-beta.57 restore may already have replaced domain_changes.last_error.
+    // Recover only from this job's original failure or its own automatic-restore event.
+    private static function recoverChangeFailure(Database $db,array $job,array &$context):void
+    {
+        $last=$context['last_failure']??null;
+        if(isset($last['stage'],$last['message'])&&$last['stage']!=='change_restore'){
+            $context['change_failure']=$last;
+            return;
+        }
+        if(($last['stage']??null)==='change_restore'){$context['restore_failure']=$last;}
+        $notice=$db->value("SELECT message FROM audit_logs WHERE domain_id=? AND job_id=? AND event='change.auto_restore' ORDER BY id DESC LIMIT 1",
+            [$job['domain_id'],$job['id']]);
+        $prefix='切换失败，自动恢复本次变更：';
+        if(is_string($notice)&&str_starts_with($notice,$prefix)&&strlen($notice)>strlen($prefix)){
+            $context['change_failure']=['message'=>substr($notice,strlen($prefix))];
+        }
     }
 
     public static function remaining(array $job):int
@@ -97,6 +118,8 @@ final class JobPolicy
             'next_run'=>$running?$job['run_at']:null,
             'validation_deadline'=>isset($context['validation_deadline'])&&in_array($job['stage'],self::VERIFY,true)?gmdate('c',$context['validation_deadline']):null,
             'failure'=>$context['last_failure']??null,
+            'change_failure'=>$context['change_failure']??null,
+            'restore_failure'=>$context['restore_failure']??null,
             'https_attempts'=>$context['https_attempts']??[],
             'last_https_failure'=>$context['last_https_failure']??null,
             'delete_after_cleanup'=>!empty($context['delete_after_cleanup']),

@@ -17,6 +17,15 @@ class CloudflareClient
         if ((!preg_match('#^/(zones|user)(/|$)#', $path)&&!($method==='GET'&&$path==='/accounts')) || str_contains($path, '..')) { throw new AppException('不支持的 Cloudflare API 路径', 500); }
         $url = 'https://api.cloudflare.com/client/v4' . $path . ($query ? '?' . http_build_query($query) : '');
         $headers=$this->email===null?['Authorization: Bearer '.$this->token]:['X-Auth-Email: '.$this->email,'X-Auth-Key: '.$this->token];
+        // Associative decoding loses the difference between {} and []. Restore
+        // only DNS object fields at the transport boundary, leaving tags and
+        // the snapshots used for approval and ownership checks unchanged.
+        if ($body!==null && in_array($method,['POST','PUT','PATCH'],true)
+            && preg_match('#^/zones/[^/]+/dns_records(?:/[^/]+)?$#D',$path)) {
+            foreach (['settings','data'] as $field) {
+                if (($body[$field]??null)===[]) { $body[$field]=(object)[]; }
+            }
+        }
         [$response,$http,$errno,$retryAfter]=$this->send($method,$url,[...$headers,'Content-Type: application/json','User-Agent: Cloudflare-SaaS-Panel/0.1'],$body);
         if ($response === false || $errno) { throw new AppException('Cloudflare 请求失败或超时，稍后会对账重试', 503, 'cloudflare_network'); }
         $decoded = json_decode($response, true);

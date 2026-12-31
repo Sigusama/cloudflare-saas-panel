@@ -137,5 +137,11 @@ use Panel\Services\{BulkRecords,DnsOperations,JobPolicy,ObservedDns,ZoneDns};
     $before=$writes();$worker->once();
     check($job($id)['status']==='needs_attention'&&JobPolicy::context($job($id))['last_failure']['code']==='version_conflict'
         &&$before===$writes(),'legacy child missing approval cannot infer it from identical contents');
+    // Finish the parent's delayed poll here. Otherwise its legitimate error
+    // can arrive during another suite's idle-worker audit comparison.
+    $due($parent);$worker->once();
+    check($ops->detail($parent)['status']==='needs_attention'&&$errors($id)===1
+        &&(int)$db->value("SELECT COUNT(*) FROM audit_logs WHERE event='dns.error' AND job_id=?",[$id])===1
+        &&$before===$writes(),'legacy parent records the same refusal once before the next scenario');
     check($initial===array_slice($audit(),0,count($initial)),'all historical audit entries survive routing and activation changes');
 })();

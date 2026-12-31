@@ -60,13 +60,14 @@ class Diagnostics
     protected function transfer(string $hostname,string $ip,array $options,bool $retry):array
     {
         $curl=curl_init('https://'.$hostname.$options['path']);
-        $bytes=0;$body='';$ray=null;$headers=false;
+        $bytes=0;$body='';$ray=null;$headers=false;$received=false;
         curl_setopt_array($curl,[
             CURLOPT_RETURNTRANSFER=>false,CURLOPT_CONNECTTIMEOUT=>$retry?3:6,CURLOPT_TIMEOUT=>self::timeout($options,$retry),
             CURLOPT_FOLLOWLOCATION=>false,CURLOPT_PROXY=>'',CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,
             CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,
             CURLOPT_RESOLVE=>[$hostname.':443:'.(str_contains($ip,':')?'['.$ip.']':$ip)],
-            CURLOPT_HEADERFUNCTION=>static function($handle,string $line)use(&$ray,&$headers):int{
+            CURLOPT_HEADERFUNCTION=>static function($handle,string $line)use(&$ray,&$headers,&$received):int{
+                $received=true;
                 if(str_starts_with($line,'HTTP/')){$ray=null;$headers=false;}
                 elseif(trim($line)===''){$headers=true;}
                 elseif(preg_match('/^cf-ray:\s*([a-f0-9]{8,32}(?:-[a-z0-9]{3,8})?)\s*$/iD',$line,$match)){$ray=$match[1];}
@@ -84,7 +85,7 @@ class Diagnostics
         $info=curl_getinfo($curl);
         $tls=curl_getinfo($curl,CURLINFO_APPCONNECT_TIME);
         $errno=curl_errno($curl);
-        return ['ok'=>$ok!==false,'cf_ray'=>$ray,'headers_complete'=>$headers,'curl_errno'=>$errno,'http_status'=>(int)$info['http_code'],
+        return ['ok'=>$ok!==false,'cf_ray'=>$ray,'headers_received'=>$received,'headers_complete'=>$headers,'curl_errno'=>$errno,'http_status'=>(int)$info['http_code'],
             'connect_ms'=>round($info['connect_time']*1000,2),'tls_ms'=>round($tls*1000,2),
             'ttfb_ms'=>round($info['starttransfer_time']*1000,2),'total_ms'=>round($info['total_time']*1000,2),
             'too_large'=>$bytes>1048576,'keyword_matched'=>$options['keyword']===''?null:str_contains($body,$options['keyword'])];
@@ -94,10 +95,14 @@ class Diagnostics
     {
         $result=$this->transfer($hostname,$ip,$options,$retry);
         $status=$result['http_status'];$errno=$result['curl_errno'];
+        // STARTTRANSFER_TIME can equal the timeout even when connect and TLS
+        // never completed. Only an HTTP status or a header callback is evidence.
+        $received=$status>0||!empty($result['headers_received'])||!empty($result['headers_complete']);
+        if(!$received){$result['ttfb_ms']=0;}
         [$code,$message]=match(true){
             $result['too_large']=>['response_too_large','HTTPS 响应正文超过 1 MiB 检查上限'],
             $errno===28&&$status>=200&&($result['headers_complete']??true)=>['body_timeout','已收到 HTTP 响应，读取正文超时'],
-            $errno===28&&($status||$result['ttfb_ms']>0)=>['header_timeout','读取 HTTP 响应头超时'],
+            $errno===28&&$received=>['header_timeout','读取 HTTP 响应头超时'],
             $errno===28&&$result['tls_ms']>0=>['response_timeout','TLS 已连接，等待 HTTP 首字节超时'],
             $errno===28&&$result['connect_ms']>0=>['tls_timeout','TLS 握手超时'],
             $errno===28=>['connect_timeout','连接入口超时'],
@@ -124,7 +129,7 @@ class Diagnostics
         return $result+['phase'=>$phase,'timeout_seconds'=>self::timeout($options,$retry),'hostname'=>$hostname,'ip'=>$ip,'path'=>explode('?',$options['path'],2)[0],
             'checked_at'=>gmdate('c'),'source'=>'面板服务器','content_assertion'=>$options['keyword']!=='',
             'success'=>$code===null,'failure_code'=>$code,'error'=>$message,'retry'=>$retry,
-            'retryable'=>!$status&&$code!=='header_timeout'&&in_array($errno,[7,16,28,35,52,55,56,92],true)];
+            'retryable'=>!$received&&in_array($errno,[7,16,28,35,52,55,56,92],true)];
     }
 
     /** Keep the most recent failure even if a fallback address, retry or rollback succeeds. */
@@ -146,7 +151,7 @@ class Diagnostics
     private function remember(Database $db,array $job,array $attempts):void
     {
         $context=JobPolicy::context($db->one('SELECT context_json FROM jobs WHERE id=?',[$job['id']]));
-        $allowed=array_flip(['success','phase','failure_code','error','curl_errno','http_status','connect_ms',
+        $allowed=array_flip(['success','phase','failure_code','error','curl_errno','http_status','connect_ms','headers_received','retryable',
             'tls_ms','ttfb_ms','total_ms','timeout_seconds','cf_ray','checked_at','retry']);
         foreach($attempts as $index=>$attempt){
             $safe=['stage'=>$job['stage'],'attempt'=>$index+1]+array_intersect_key($attempt,$allowed);

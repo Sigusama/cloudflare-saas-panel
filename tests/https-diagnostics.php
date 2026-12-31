@@ -37,6 +37,25 @@ use Panel\Services\{Diagnostics,ZoneRecords};
         return $probe->check('probe.tls.test',$extra+$options);
     };
     $transport=fn($errno)=>['curl_errno'=>$errno,'http_status'=>0,'ok'=>false,'ttfb_ms'=>0];
+    // Some cURL builds report a nonzero start-transfer time even though
+    // neither the TCP connection nor the TLS handshake completed.
+    $timeout=['ok'=>false,'http_status'=>0,'curl_errno'=>28,'connect_ms'=>0,'tls_ms'=>0,
+        'ttfb_ms'=>6014.64,'total_ms'=>6014.64,'headers_complete'=>false];
+    foreach(['connect_timeout'=>[0,0],'tls_timeout'=>[8,0],'response_timeout'=>[8,17]] as $code=>[$tcp,$tls]){
+        $failure=['connect_ms'=>$tcp,'tls_ms'=>$tls]+$timeout;
+        $result=$test([$failure,[]]);
+        $first=$result['results'][0];
+        check($first['failure_code']===$code&&$first['retryable']&&$first['ttfb_ms']==0&&$result['success']
+            &&$result['retry']&&count($result['results'])===2,'no HTTP response despite nonzero cURL timer: '.$code);
+    }
+    $four=['_connect_ips'=>['192.0.2.1','192.0.2.2','192.0.2.3','192.0.2.4'],'timeout_seconds'=>16];
+    $result=$test(array_fill(0,5,$timeout),$four);
+    check($result['transient']&&array_column($result['results'],'timeout_seconds')===[16,16,16,16,6]
+        &&array_column($result['results'],'retry')===[false,false,false,false,true],
+        'four unreachable addresses get one bounded short retry in total');
+    $partial=$test([['headers_received'=>true]+$timeout]);
+    check($partial['failure_code']==='header_timeout'&&!$partial['retryable']&&!$partial['transient'],
+        'actual partial headers prevent retries even before a status code is available');
     foreach([
         'connect_timeout'=>$transport(28)+['connect_ms'=>0,'tls_ms'=>0],
         'tls_timeout'=>$transport(28)+['tls_ms'=>0],

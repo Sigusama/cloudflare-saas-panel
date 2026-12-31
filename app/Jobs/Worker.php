@@ -64,13 +64,18 @@ final class Worker
                     $context['retry_series']=JobPolicy::series($attempts);
                     $context['last_failure']=['stage'=>$job['stage'],'attempt'=>$attempts,'code'=>$code,'message'=>$message,'at'=>gmdate('c')];
                     if(preg_match('/Cloudflare[：:]\s*([0-9]{3,10})\b/u',$message,$match)){$context['last_failure']['provider_code']=$match[1];}
+                    if($job['stage']==='change_restore'){$context['restore_failure']=$context['last_failure'];}
                     $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
                     $job['context_json']=Validator::json($context);
                     $this->audit->write('worker','job.error',$job['stage'].' #'.$attempts.' ['.$code.'] '.$message,(int)$domain['id'],(int)$job['id']);
                     if ($status!=='waiting'&&(new DomainChange($this->db,$this->cloud,$this->diagnostics))->onFailure($domain,$job,$message)) { return; }
                     $this->db->run('UPDATE jobs SET status=?,attempts=?,last_error=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?',[$status,$attempts,$message,$delay,$job['id']]);
                     $domainStatus=in_array($job['kind'],['diagnose','change','renew'],true)&&$job['stage']!=='change_restore'?($job['kind']==='change'?'active':$domain['status']):($job['stage']==='cleanup'?'active':(in_array($job['kind'],['rollback','change_rollback'],true)||$job['stage']==='change_restore'?'rollback_failed':$status));
-                    if ($job['stage']==='change_restore') { $context=json_decode($job['context_json']??'{}',true);$this->db->run('UPDATE domain_changes SET status=?,last_error=? WHERE id=?',[$status==='waiting'?'restoring':'rollback_failed',$message,$context['change_id']??0]); }
+                    if ($job['stage']==='change_restore') {
+                        // The job and domain show the current error. The change keeps the trigger.
+                        $this->db->run('UPDATE domain_changes SET status=? WHERE id=?',
+                            [$status==='waiting'?'restoring':'rollback_failed',$context['change_id']??0]);
+                    }
                     $this->db->run('UPDATE domains SET status=?,last_error=?,cleanup_status=IF(?=\'cleanup\',\'cleanup_pending\',cleanup_status) WHERE id=?',[$domainStatus,$message,$job['stage'],$domain['id']]);
                 });
             }

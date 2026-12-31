@@ -352,6 +352,10 @@ async function checkPanel(browser, mode, locale, width, url, password) {
                 assert.match(await one('#detail-content').textContent(),/TTFB 40 ms.*CF-Ray abcdefab12345678-TST/);
                 assert.match(await one('#detail-content').textContent(),locale==='en'?/Timed out reading the response body/:/读取正文超时/);
                 assert.match(await one('.https-failure').textContent(),locale==='en'?/TLS handshake timed out.*cURL 28/:/TLS 握手超时.*cURL 28/);
+                const failures=await one('.job-progress').locator('.record-error').allTextContents();
+                assert.equal(failures.length,2);
+                assert.match(failures[0],locale==='en'?/Original switch failure.*change_diagnostic_failed.*TLS handshake timed out/:/切换失败原因.*change_diagnostic_failed.*TLS 握手超时/);
+                assert.match(failures[1],locale==='en'?/Last rollback failure.*cloudflare_error.*9207/:/最近一次回滚失败.*cloudflare_error.*9207/);
                 if(mode==='single'){
                     // Confirm the very first cleanup request, before any retry or Worker run.
                     const row=one('#domain-rows tr').filter({has:one('[data-detail="1"]')});

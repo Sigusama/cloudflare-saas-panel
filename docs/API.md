@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.56`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.57`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -408,9 +408,10 @@ Idempotency-Key: switch-domain-12-001
 清理或普通删除失败后，`POST /api/v1/domains/{id}/retry` 重新排队原任务，立即清除域名和当前任务的错误，保留任务 ID、批次 ID、`progress.failure` 和历史审计。清理任务的 `progress.delete_after_cleanup` 标明完成后是否移除本地记录。若再次失败，`last_error` 返回本次失败原因。
 
 - `GET /api/v1/jobs/{id}` 和域名详情的 `jobs[]` 返回 `progress`。`next_run` 为 UTC 时间，`validation_deadline`、`retry_available_at` 为带时区的时间。无排期或截止时间时为 null。`failure` 保留最近的失败阶段、尝试次数、错误码、时间和经过脱敏的消息，能够识别时附带 `provider_code`。
+- `progress.change_failure` 保留触发自动回滚的切换失败，`progress.restore_failure` 保留最近一次回滚失败。没有对应失败时为 null。旧任务只能从审计找回消息时，`change_failure` 仅含 `message`。重试回滚期间可用 `last_error` 查看当前错误。回滚已完成但切换未成功时，子任务为 `completed`、`stage=change_restore`，父任务仍需处理，并提示原始切换原因。
 - `progress.last_https_failure` 记录本任务最近一次 HTTPS 失败，任务恢复后仍可查看。包含 `failure_code`、`error`、`checked_at`。已尝试连接时还包含 `curl_errno`、`http_status`、`retry` 及从开始到连接、TLS 握手、首字节、结束的累计毫秒数 `connect_ms`、`tls_ms`、`ttfb_ms`、`total_ms`。未到达的阶段可为 0。DNS 尚未就绪时没有 cURL 数据。一次探测内的额外尝试不会增加任务重试计数。
 - `check.timeout_seconds` 为每个地址的请求总时限，整数 3 至 30，默认 12。短重试最多 6 秒，且不超过该设置。`progress.https_attempts` 按时间顺序保留最近 32 次尝试，含 `stage`、本轮序号 `attempt`、`phase`、累计毫秒数、超时预算、是否为短重试和可用的 `cf_ray`。`response_timeout` 表示 TLS 连接后未收到首字节，`header_timeout` 和 `body_timeout` 分别表示响应头或正文未读完。
-- 日志中的 `ttfb_ms` 为 0 且 `tls_ms` 大于 0 时，说明已完成 TLS 握手，面板尚未收到首字节。收到状态码后正文超时仍会记录该状态码。只有收到格式有效的 CF-Ray 响应头才会提供 `cf_ray`。可结合检查时间和该值查阅 Cloudflare 或源站日志。单次超时无法独立定位是哪一段网络或服务出现延迟。
+- `headers_received` 表示 cURL 已触发响应头回调。未收到响应头且 HTTP 状态为 0 时，`ttfb_ms` 记为 0。连接尚未建立、正在 TLS 握手、TLS 完成后等待响应分别记录为 `connect_timeout`、`tls_timeout`、`response_timeout`。`retryable` 表示该次传输能否短重试，每轮最多额外尝试一次。收到状态码或部分响应头后不再短重试。只有收到格式有效的 CF-Ray 响应头才会提供 `cf_ray`。单次超时无法独立定位是哪一段网络或服务出现延迟。
 - `change_https_retry` 表示切换碰到暂时性无响应，延迟复查一次。`dns_external_change` 表示发现外部改动，请同步并核对。重试复查任务不会恢复或覆盖业务解析。
 - 临时故障最多自动重试 8 次，验证最多等 30 分钟。显式重试失败任务会重置验证窗口和计数。10 秒内再次重试同一失败任务可返回 `429 retry_cooldown`。暂停后继续沿用原验证窗口。配置切换自动恢复后，重试会新建任务，请跟踪返回的 `job_id`。
 - `GET /api/v1/domains/{id}` 的 `recovery` 含原任务编号 `cleanup_job_id`、是否可重建 `can_rebuild`、变更统计 `writes` 和主机名归属 `owned_hostname`。用 `GET /api/v1/logs?job_id=123` 查任务日志，或按 `domain_id`、`hostname`、事件前缀 `job.error`、`dns.error` 查询。
