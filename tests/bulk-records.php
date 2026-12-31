@@ -30,6 +30,12 @@ $service->action($foreign,'cancel','test');$service->action($queued,'cancel','te
 check($service->detail($bulkIds['a'])['dns_mode']==='proxied'&&$service->detail($bulkIds['c'])['dns_mode']==='proxied'&&(int)$service->detail($bulkIds['b'])['config_version']===1,'accepted bulk mode jobs execute independently and unchanged records keep their revision');
 $jobId=array_values(array_filter($submitted['items'],fn($r)=>isset($r['job_id'])))[0]['job_id'];
 check(json_decode($db->value('SELECT context_json FROM jobs WHERE id=?',[$jobId]),true)['batch_id']===$submitted['batch_id']&&(int)$db->value("SELECT COUNT(*) FROM audit_logs WHERE event='bulk.submitted'")===1,'bulk jobs and audit records share a batch identifier');
+$summaries=fn($filters)=>(new Audit($db))->page(['event'=>'bulk.submitted']+$filters,1,10);
+check($summaries(['domain_id'=>$bulkIds['a'],'job_id'=>$jobId])['total']===1
+    &&$summaries(['domain_id'=>$bulkIds['c'],'job_id'=>$jobId])['total']===0
+    &&$summaries(['domain_id'=>$foreign])['total']===0,'managed batch filters cannot combine different members or expose a foreign Zone');
+check($summaries(['domain_id'=>$bulkIds['b']])['total']===1&&$summaries([])['items'][0]['domain_id']===null,
+    'unchanged managed record participates without assigning the entire batch to one domain');
 $partial=$bulk->execute($customerZone,['action'=>'set_mode','dns_mode'=>'dns_only','preview'=>false,'records'=>[['id'=>$bulkIds['a'],'expected_version'=>1],['id'=>$bulkIds['c'],'expected_version'=>2]]],'test');
 check($partial['summary']['failed']===1&&$partial['summary']['queued']===1&&$partial['items'][0]['error']['code']==='version_conflict','bulk optimistic versions reject stale rows while current rows still queue');tick($worker,$db,3);
 rejects(fn()=>$bulk->execute($customerZone,[...$bulkInput,'records'=>array_fill(0,51,['id'=>1,'expected_version'=>1])],'test'),422,'bulk limit is fifty explicit records');

@@ -32,6 +32,13 @@ expectHttp($disabledRetry['status']===422&&$database->value('SELECT status FROM 
 expectHttp(requestHttp('/api/admin/accounts/'.$rawAccount,'PATCH',['active'=>true],$headers)['status']===200,'restore fixture DNS access before the authorized retry');
 $retryDns=requestHttp('/api/v1/dns-operations/'.$operationId.'/retry','POST',[],$reviewAuth,false);
 expectHttp($retryDns['status']===202&&(int)$retryDns['json']['data']['operation_id']===$operationId,'public API retries failed DNS operations using the original baseline');
+$dnsHost=$database->value('SELECT hostname FROM dns_operations WHERE id=?',[$operationId]);
+$submittedBatch=$updateQueued['json']['data']['batch_id'];
+foreach(['dns.submitted'=>'任务 #'.$operationId.'；','dns.retry'=>'任务 #'.$operationId.'，','bulk.submitted'=>$submittedBatch] as $event=>$needle){
+    $read=requestHttp('/api/v1/logs?hostname='.rawurlencode($dnsHost).'&event='.$event.'&per_page=100','GET',null,$reviewAuth,false);
+    expectHttp($read['status']===200&&count(array_filter($read['json']['data']['items'],
+        fn($item)=>$item['event']===$event&&str_contains($item['message'],$needle)))===1,'hostname filter includes one original '.$event);
+}
 expectHttp(requestHttp('/api/v1/dns-operations/'.$operationId.'/retry','POST',[],$reviewAuth,false)['status']===409,'DNS retry rejects a second transition while already queued');
 requestHttp('/api/admin/accounts/'.$rawAccount,'PATCH',['active'=>false],$headers);
 requestHttp('/api/v1/domains/'.$reviewDomain,'DELETE',['mode'=>'forget'],$reviewAuth,false);

@@ -80,6 +80,11 @@ module.exports=async function checkDomainLogs({page,url,locale}) {
     await job.selectOption(latest);await check(1,[]);
     assert.equal(await rows.textContent(),en?'No matching logs':'没有符合条件的日志');
     await errors.uncheck();await check(1,all.filter(item=>String(item.job_id)===latest));
+    for(const event of ['dns.submitted','dns.retry','bulk.submitted']){
+        const entry=rows.locator('[data-log-id]').filter({has:page.locator('[data-event="'+event+'"]')});
+        assert.equal(await entry.count(),1);
+        assert.equal(await entry.locator('button').textContent(),'#'+latest);
+    }
     const enter=async id=>{
         await job.selectOption('other');
         const input=one('#detail-log-search input');
@@ -126,7 +131,9 @@ module.exports=async function checkDomainLogs({page,url,locale}) {
     await rows.getByText('Other domain failure',{exact:true}).waitFor();
     assert.equal(await job.inputValue(),'');
     assert.ok(!(await errors.isChecked()));
-    assert.equal(await rows.locator('[data-log-id]').count(),1);
+    assert.equal(await rows.locator('[data-log-id]').count(),2);
+    assert.equal(await rows.locator('[data-event="bulk.submitted"]').count(),1);
+    assert.equal(await rows.locator('[data-event="dns.retry"],[data-event="dns.submitted"]').count(),0);
     await close();
     assert.deepEqual(await history(),all,'browsing logs modified the original audit history');
     console.log('PASS domain audit pages, task/error filters, archived history and domain isolation',locale,page.viewportSize().width);

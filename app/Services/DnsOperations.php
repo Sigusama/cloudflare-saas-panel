@@ -8,7 +8,7 @@ use Panel\Core\{Database,Validator,AppException};
 final class DnsOperations
 {
     public function __construct(private Database $db,private Cloud $cloud) {}
-    public function plan(int $zoneId,array $reference,string $action,array $input,string $actor,bool $preview,?DnsReferences $reviewer=null):array
+    public function plan(int $zoneId,array $reference,string $action,array $input,string $actor,bool $preview,?DnsReferences $reviewer=null,?string $batchId=null):array
     {
         $zone=(new ZoneRecords($this->db))->zone($zoneId,true);
         $id=substr($reference['id'],3);$records=(new ZoneDns($this->db))->snapshot($zoneId)['records'];$matches=array_values(array_filter($records,fn($r)=>$r['id']===$id));
@@ -51,9 +51,13 @@ final class DnsOperations
         if(!$preview&&!$unchanged){
             if($action==='preferred'){$options['approved_dns']=$beforeSet;}
             $options['selected_record']=$before;
-            $operation=$this->db->insert('INSERT INTO dns_operations(zone_ref,record_id,hostname,action,actor,before_json,after_json,options_json) VALUES(?,?,?,?,?,?,?,?)',[$zoneId,$id,$before['name'],$action,$actor,Validator::json($beforeSet),$after===null?null:Validator::json($after),Validator::json($options)]);
-            $result['operation_id']=$operation;
-            (new Audit($this->db))->write($actor,'dns.submitted','提交原 DNS '.$action.'：'.$before['name'].' / '.$id.'，任务 #'.$operation.'；后台执行前再次核对原记录');
+            if($batchId!==null){$options['batch_id']=$batchId;}
+            $result['operation_id']=$this->db->transaction(function()use($zoneId,$id,$before,$action,$actor,$beforeSet,$after,$options){
+                $operation=$this->db->insert('INSERT INTO dns_operations(zone_ref,record_id,hostname,action,actor,before_json,after_json,options_json) VALUES(?,?,?,?,?,?,?,?)',[$zoneId,$id,$before['name'],$action,$actor,Validator::json($beforeSet),$after===null?null:Validator::json($after),Validator::json($options)]);
+                (new Audit($this->db))->write($actor,'dns.submitted','提交原 DNS '.$action.'：'.$before['name'].' / '.$id.'，任务 #'.$operation.'；后台执行前再次核对原记录',
+                    null,null,[['operation_id'=>$operation,'hostname'=>$before['name']]]);
+                return $operation;
+            });
         }
         return $result;
     }
@@ -120,7 +124,12 @@ final class DnsOperations
             if($readback&&!$guard->deleting($row)){
                 $guard->protect('del'.$id,(int)$row['zone_ref'],$options['entry_cleanup']??[]);
             }
-            (new Audit($this->db))->write($actor,'dns.retry','重试 DNS 修改任务 #'.$id.'，仍核对原始基线');
+            $domain=$row['domain_id']?(int)$row['domain_id']:null;
+            $job=$row['job_id']?(int)$row['job_id']:null;
+            $links=new AuditLinks($this->db);
+            if($domain){$links->assign($id,$domain,$job);}
+            (new Audit($this->db))->write($actor,'dns.retry','重试 DNS 修改任务 #'.$id.'，仍核对原始基线',
+                $domain,$job,[['operation_id'=>$id,'hostname'=>$row['hostname'],'domain_id'=>$domain,'job_id'=>$job]]);
             return ['operation_id'=>$id];
         });
     }
@@ -339,6 +348,7 @@ final class DnsOperations
                 $options['prepared_version']=(int)$this->db->value('SELECT config_version FROM domains WHERE id=?',[$result['domain_id']]);
                 $this->db->run("UPDATE dns_operations SET domain_id=?,job_id=?,options_json=?,status='waiting_domain',run_at=UTC_TIMESTAMP() WHERE id=?",
                     [$result['domain_id'],$result['job_id'],Validator::json($options),$op['id']]);
+                (new AuditLinks($this->db))->assign((int)$op['id'],(int)$result['domain_id'],$result['job_id']?(int)$result['job_id']:null);
             });
             return true;
         }
@@ -361,6 +371,7 @@ final class DnsOperations
                 $changed=$preference->configure((int)$domain['id'],$options,$op['actor']);
                 if(empty($changed['job_id'])){return false;}
                 $this->db->run("UPDATE dns_operations SET job_id=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 3 SECOND) WHERE id=?",[$changed['job_id'],$op['id']]);
+                (new AuditLinks($this->db))->assign((int)$op['id'],(int)$op['domain_id'],(int)$changed['job_id']);
                 return true;
             });
             if($delegated){return true;}

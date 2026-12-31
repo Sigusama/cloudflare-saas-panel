@@ -236,11 +236,12 @@ final class Database
         // A restored migration ledger alone cannot prove entry versions survived.
         try{
             $this->run('SELECT target_version,routing_version,activation_version FROM entries WHERE 1=0');
+            $this->run('SELECT audit_id,member_no,operation_id,domain_id,job_id,hostname FROM audit_links WHERE 1=0');
             if($this->driver==='mysql'){$this->run('SELECT legacy_ci FROM idempotency_requests WHERE 1=0');}
         }
         catch(\PDOException $e){
             if(!in_array((int)($e->errorInfo[1]??0),[1054,1146],true)
-                &&!($this->driver==='sqlite'&&preg_match('/no such (column|table): (target_version|routing_version|activation_version|entries)/',$e->getMessage()))){throw $e;}
+                &&!($this->driver==='sqlite'&&preg_match('/no such (column|table): (target_version|routing_version|activation_version|entries|audit_links|audit_id|member_no|operation_id|domain_id|job_id|hostname)/',$e->getMessage()))){throw $e;}
             throw new AppException('数据库字段与迁移记录不一致，请核对数据库备份后恢复',503,'schema_mismatch');
         }
     }
@@ -261,7 +262,7 @@ final class Database
                                 static fn($match)=>in_array($match[1],$columns,true)?'':$match[0],$sql);
                         }
                         if(trim($sql)!==''){$this->pdo->exec($sql);}
-                        $this->run('INSERT INTO migrations(name) VALUES(?)', [$name]);
+                        $this->recordMigration($name);
                     }
                 });
                 continue;
@@ -273,8 +274,16 @@ final class Database
                     catch (\PDOException $e) { if (($e->errorInfo[1]??0)!==1060||!preg_match('/^\s*ALTER TABLE \w+ ADD COLUMN /i',$statement)) { throw $e; } }
                 }
             }
-            $this->run('INSERT INTO migrations(name) VALUES(?)', [$name]);
+            $this->transaction(fn()=>$this->recordMigration($name));
         }
         $this->requireCurrentSchema();
+    }
+
+    private function recordMigration(string $name):void
+    {
+        if(in_array($name,['004_audit_links.sql','013_audit_links.sql'],true)){
+            (new \Panel\Services\AuditLinkMigration($this))->run();
+        }
+        $this->run('INSERT INTO migrations(name) VALUES(?)',[$name]);
     }
 }

@@ -11,9 +11,15 @@ final class BulkRecords
 
     public function execute(int $zoneId,array $input,string $actor):array
     {
+        if(!Validator::boolean($input['preview']??true)){
+            return $this->db->transaction(fn()=>$this->process($zoneId,$input,$actor,false));
+        }
+        return $this->process($zoneId,$input,$actor,true);
+    }
+    private function process(int $zoneId,array $input,string $actor,bool $preview):array
+    {
         $action=$input['action']??'';
         if (!in_array($action,['set_mode','delete','update'],true)) { throw new AppException('操作请选择 set_mode、delete 或 update'); }
-        $preview=Validator::boolean($input['preview']??true);
         $mode=$action==='set_mode'?DnsMode::validate($input['dns_mode']??null):($input['mode']??'delete_records');
         if ($action==='delete'&&!in_array($mode,['delete_records','forget','restore','delete_remote'],true)) { throw new AppException('批量删除方式不正确'); }
         $records=$input['records']??null;
@@ -49,7 +55,7 @@ final class BulkRecords
                         }
                     }
                     if($action==='set_mode'&&$mode==='preferred'&&isset($preferredNames[$name??''])){$result=['id'=>$record['id'],'hostname'=>$name,'status'=>'unchanged','message'=>'同名地址已合并到本批次的优选任务'];}
-                    else{$result=(new DnsOperations($this->db,$this->cloud))->plan($zoneId,$record,$action,$input,$actor,$preview,$reviewer);if($action==='set_mode'&&$mode==='preferred'&&in_array($result['status'],['ready','queued'],true)){$preferredNames[$name]=true;}}
+                    else{$result=(new DnsOperations($this->db,$this->cloud))->plan($zoneId,$record,$action,$input,$actor,$preview,$reviewer,$batchId);if($action==='set_mode'&&$mode==='preferred'&&in_array($result['status'],['ready','queued'],true)){$preferredNames[$name]=true;}}
                 }catch(AppException $error){$result=['id'=>$record['id'],'hostname'=>$name??null,'expected_fingerprint'=>$record['expected_fingerprint'],'status'=>'failed','error'=>['code'=>$error->errorCode,'message'=>$error->getMessage(),'status'=>$error->status]];}
                 $items[]=$review+$result;continue;
             }
@@ -83,7 +89,16 @@ final class BulkRecords
         }
         $summary=['total'=>count($items),'ready'=>0,'queued'=>0,'removed'=>0,'unchanged'=>0,'failed'=>0];
         foreach ($items as $item) { $summary[$item['status']]++; }
-        if (!$preview) { (new Audit($this->db))->write($actor,'bulk.submitted',$batchId.' Zone #'.$zoneId.' '.$action.' '.$mode.'：排队 '.$summary['queued'].'、移除管理 '.$summary['removed'].'、无变化 '.$summary['unchanged'].'、失败 '.$summary['failed']); }
+        if (!$preview) {
+            $members=[];
+            foreach($items as $item){
+                // Only names read from this Zone are eligible. Never link a rejected foreign ID.
+                if(empty($item['hostname'])){continue;}
+                $members[]=['hostname'=>$item['hostname'],'domain_id'=>is_int($item['id'])?$item['id']:null,
+                    'job_id'=>$item['job_id']??null,'operation_id'=>$item['operation_id']??null];
+            }
+            (new Audit($this->db))->write($actor,'bulk.submitted',$batchId.' Zone #'.$zoneId.' '.$action.' '.$mode.'：排队 '.$summary['queued'].'、移除管理 '.$summary['removed'].'、无变化 '.$summary['unchanged'].'、失败 '.$summary['failed'],null,null,$members);
+        }
         return ['batch_id'=>$preview?null:$batchId,'zone_id'=>$zoneId,'action'=>$action,'mode'=>$mode,'preview'=>$preview,'summary'=>$summary,'items'=>$items];
     }
 }

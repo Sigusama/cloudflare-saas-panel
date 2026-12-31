@@ -144,7 +144,12 @@ if($mode==='multiple'){
     $audit->write('worker','dns.error','No associated job',2);
     for($i=33;$i<=65;$i++){
         $message=$i===65?'0 errors <img src=x onerror=alert(1)>':'Completed '.$i;
-        $audit->write('worker','diagnose.success',$message,2,$latest);
+        if($i>=62&&$i<=64){
+            $event=[62=>'dns.submitted',63=>'bulk.submitted',64=>'dns.retry'][$i];
+            $members=[['domain_id'=>2,'job_id'=>$latest,'hostname'=>'linked.first.test']];
+            if($i===63){$members[]=['domain_id'=>1,'job_id'=>1,'hostname'=>'app.first.test'];}
+            $audit->write('browser-test',$event,$message,null,null,$members);
+        }else{$audit->write('worker','diagnose.success',$message,2,$latest);}
     }
     // Capture the active configuration before syncing DNS. Lazy capture on the first
     // page load could otherwise bump updated_at past synced_at on slower runners.

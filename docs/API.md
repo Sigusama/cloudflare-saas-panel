@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.57`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.58`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -313,7 +313,9 @@ Authorization: Bearer <API_KEY>
 ```
 
 - `errors_only=1` 返回 `job.error`、`dns.error`、`dns.recovery`（接手中断的 DNS 删除）、`worker.timeout` 和 `change.auto_restore`。传 `0` 或省略时返回所有匹配事件。任务成功后仍可查历史事件。可用 `GET /api/v1/logs?errors_only=1&event=dns.recovery&hostname=app.example.com` 查找某个域名的中断恢复记录。
-- 各条件取交集。指定 `domain_id` 和 `job_id` 后，其他域名的任务或没有任务编号的日志均不匹配。省略 `job_id` 可查看该域名的全部任务和未关联任务的事件。
+- 按 `hostname` 可查原 DNS 首次提交（`dns.submitted`）、父任务重试（`dns.retry`）和批次汇总（`bulk.submitted`）。Worker 创建域名或子任务后，同一条日志也能按 `domain_id` 或 `job_id` 查到。`job_id` 指域名任务编号，DNS 父任务的 `operation_id` 属于另一套编号。这三类事件不计入仅错误筛选。
+- 筛选条件取交集。一次批量操作只返回一条汇总，域名、任务和名称必须匹配同一成员。结果中的 `domain_id`、`job_id` 仅在匹配范围内可唯一确定时补全。多域名批次在全局查询时可为 `null`。日志原文、ID、时间不变。
+- 升级会为能核实归属的旧事件建立关联。原任务已清理且只剩明文域名时，首次提交仍可按名称查找。无法核实的旧记录保留在全局日志中，不按同名新记录推断归属。
 - 结果按日志 ID 降序排列，`data.total` 是筛选后的总数。翻页时把第一页 `data.items[0].id` 作为 `max_id`，其余筛选条件保持不变。例如首条日志编号为 920，第二页追加 `&max_id=920` 并改为 `page=2`。上限包含 920，后来追加的更大编号不会挤动旧页。刷新时去掉上限并从第一页开始。
 - `domain_id`、`job_id` 和 `max_id` 使用正整数。无效编号或无效的 `errors_only` 值返回 HTTP 422。
 

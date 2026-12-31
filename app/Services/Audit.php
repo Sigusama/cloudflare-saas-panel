@@ -8,19 +8,26 @@ use Panel\Core\{AppException,Database};
 final class Audit
 {
     public function __construct(private Database $db) {}
-    public function write(string $actor, string $event, string $message, ?int $domain = null, ?int $job = null): void
+    public function write(string $actor, string $event, string $message, ?int $domain = null, ?int $job = null, array $members=[]): void
     {
         $message=self::redact($message);
-        $this->db->run('INSERT INTO audit_logs(actor,event,message,domain_id,job_id) VALUES(?,?,?,?,?)', [$actor, $event, mb_substr($message, 0, 3000), $domain, $job]);
+        $sql='INSERT INTO audit_logs(actor,event,message,domain_id,job_id) VALUES(?,?,?,?,?)';
+        $args=[$actor,$event,mb_substr($message,0,3000),$domain,$job];
+        if(!$members){$this->db->run($sql,$args);return;}
+        $this->db->transaction(function()use($sql,$args,$members){
+            $id=$this->db->insert($sql,$args);
+            (new AuditLinks($this->db))->add($id,$members);
+        });
     }
     public function page(array $filters,int $page,int $per):array
     {
-        $where=[];$params=[];
-        foreach (['domain_id'=>'domain_id=?','job_id'=>'job_id=?','max_id'=>'id<=?'] as $field=>$sql) {
+        $where=[];$params=[];$direct=[];$directParams=[];$ids=[];$search=null;
+        foreach (['domain_id','job_id','max_id'] as $field) {
             if (!isset($filters[$field])||$filters[$field]==='') { continue; }
             $id=filter_var($filters[$field],FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
             if ($id===false) { throw new AppException('日志筛选编号必须是正整数'); }
-            $where[]=$sql;$params[]=$id;
+            if($field==='max_id'){$where[]='id<=?';$params[]=$id;continue;}
+            $ids[$field]=$id;$direct[]=$field.'=?';$directParams[]=$id;
         }
         $errorsOnly=$filters['errors_only']??'0';
         if (!in_array($errorsOnly,['0','1'],true)) { throw new AppException('仅查看错误参数必须是 0 或 1'); }
@@ -32,12 +39,17 @@ final class Audit
             $operationId=$this->db->driver==='sqlite'
                 ? "CAST(substr(message,6,instr(substr(message,6),' ')-1) AS INTEGER)"
                 : "CAST(SUBSTRING_INDEX(SUBSTRING(message,6),' ',1) AS UNSIGNED)";
-            $where[]="(domain_id IN (SELECT id FROM domains WHERE hostname LIKE ?)
-                OR (event IN ('dns.error','dns.recovery') AND (message LIKE ?
+            $direct[]="(domain_id IN (SELECT id FROM domains WHERE hostname LIKE ? ESCAPE '!')
+                OR (event IN ('dns.error','dns.recovery') AND (message LIKE ? ESCAPE '!'
                     OR (message LIKE 'DNS #% %' AND EXISTS (SELECT 1 FROM dns_operations op
-                        WHERE op.id=$operationId AND op.hostname LIKE ?)))))";
-            $search='%'.mb_substr((string)$filters['hostname'],0,253).'%';
-            array_push($params,$search,$search,$search);
+                        WHERE op.id=$operationId AND op.hostname LIKE ? ESCAPE '!')))))";
+            $search='%'.strtr(mb_substr((string)$filters['hostname'],0,253),['!'=>'!!','%'=>'!%','_'=>'!_']).'%';
+            array_push($directParams,$search,$search,$search);
+        }
+        [$scope,$linkParams]=AuditLinks::scope($ids,$search);
+        if($direct){
+            $where[]='(('.implode(' AND ',$direct).') OR id IN (SELECT l.audit_id'.$scope.'))';
+            array_push($params,...$directParams,...$linkParams);
         }
         if (!empty($filters['event'])) { $where[]='event LIKE ?';$params[]=mb_substr((string)$filters['event'],0,100).'%'; }
         if (!empty($filters['actor'])) { $where[]='actor=?';$params[]=mb_substr((string)$filters['actor'],0,100); }
@@ -57,6 +69,7 @@ final class Audit
         }
         $total=$page===1 && count($items)<$per ? count($items)
             : (int)$this->db->value('SELECT COUNT(*) FROM audit_logs'.$condition,$params);
+        (new AuditLinks($this->db))->resolve($items,$scope,$linkParams);
         return ['items'=>$items,'page'=>$page,'per_page'=>$per,'total'=>$total];
     }
     public static function redact(string $text):string
