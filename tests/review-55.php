@@ -150,6 +150,16 @@ use Panel\Services\{Audit,BulkRecords,DnsOperations,ObservedDns,RemovalDns,ZoneD
     $service->action($did,'resume',$actor);
     $setTarget('newer.edge.test');$due();tick($worker,$db);$due();tick($worker,$db);
     check($job($child)['status']==='needs_attention'&&$ops->detail($id)['status']==='needs_attention'&&$writes()===$before,'resumed child rechecks target revision before any write');
+    rejects(fn()=>$ops->retry($id,$actor),409,'retry does not approve an edited target');
+
+    // Exercise atomic retry with an unchanged target and a retryable operator action.
+    $id=$prepare('read-failure')()['operation_id'];tick($worker,$db,2);
+    $child=$ops->detail($id)['job_id'];
+    $fake->failFallbackRead=true;
+    tick($worker,$db);
+    $fake->failFallbackRead=false;
+    $db->run("UPDATE dns_operations SET run_at=UTC_TIMESTAMP() WHERE id=?",[$id]);
+    tick($worker,$db);
     $failAudit('dns.retry',fn()=>$expectAbort(fn()=>$ops->retry($id,$actor)));
     check($job($child)['status']==='needs_attention'&&$ops->detail($id)['status']==='needs_attention','parent retry failure does not enqueue a child');
     $ops->retry($id,$actor);

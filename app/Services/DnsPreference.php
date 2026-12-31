@@ -46,7 +46,7 @@ final class DnsPreference
             (new ManagedOrigin($this->db))->checkSource($profile,$host,$options['source_ip']??null,$options['source_hostname']??null,$prefix);
         }
         $options['profile_guard']=array_intersect_key($profile,array_flip(['id','account_id','zone_id','zone_name','cname_target','fallback_origin']));$options['entry_guard']=$entryConfig;
-        $options['entry_version']=(int)$entry['target_version'];
+        $options['entry_version']=(int)$entry['routing_version'];
         $target=!empty($entry['hostname'])?$entry['hostname']:($entry['kind']==='standard'?$profile['cname_target']:($entryTargets[0]??''));
         $desired=!empty($entry['hostname'])||$entry['kind']!=='ip'?[['name'=>$host,'type'=>'CNAME','content'=>$target,'ttl'=>60,'proxied'=>false]]:array_map(fn($ip)=>['name'=>$host,'type'=>str_contains($ip,':')?'AAAA':'A','content'=>$ip,'ttl'=>60,'proxied'=>false],$entryTargets);
         return ['options'=>$options,'after'=>[...array_values(array_filter($rrset,fn($r)=>!in_array($r['type'],['A','AAAA','CNAME'],true))),...$desired],'message'=>'确认后自动处理冲突的 CNAME、SaaS 与 TXT 验证，保留无关 DNS'];
@@ -56,7 +56,7 @@ final class DnsPreference
         $profile=$this->db->one('SELECT * FROM profiles WHERE id=? AND active=1 AND deleted_at IS NULL',[$options['profile_id']]);
         $entry=$this->db->one('SELECT * FROM entries WHERE id=? AND active=1 AND deleted_at IS NULL',[$options['entry_id']]);
         if(!$profile||!$entry||!isset($options['profile_guard'],$options['entry_guard'],$options['entry_version'])
-            ||(int)$entry['target_version']!==$options['entry_version']
+            ||(int)$entry['routing_version']!==$options['entry_version']
             ||array_intersect_key($profile,$options['profile_guard'])!==$options['profile_guard']
             ||(new EntryAlias($this->db))->capture($entry)!==$options['entry_guard']){
             throw new AppException('SaaS 服务或优选目标已改变，请重新预览',409,'version_conflict');

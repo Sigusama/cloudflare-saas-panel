@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.55`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.56`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -108,6 +108,8 @@ CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP �
 引用数为零并不授权自动清理。历史清理仍需核对最新 DNS 快照、入口编号、目标版本与删除凭据。预览中 `cloud_resources` 表示仍有云端保护，`in_use` 表示其他在用依赖。确认前若状态变化，应重新预览。
 
 - `target_version` 是从 1 开始的只读整数，每次成功保存入口后递增。删除预览中的 `entry_target` 引用也包含该字段，服务端将入口 ID 与版本纳入 `expected_references`。请原样传回指纹，无需自行提交版本号。
+- `routing_version` 是优选切换使用的只读目标版本。类型、CNAME、IP 组、入口主域名或主机名变化时递增。改回原值仍会递增。遇到 `version_conflict` 时，重新获取当前记录并预览，使用新的确认值和幂等键提交。已转为纳管的记录使用域名 ID 和当前 `expected_version`。
+- `activation_version` 是只读启停版本。停用后再启用会递增两次。若目标未变，可继续暂停的任务。两次确认之间的编辑记录保留在审计中。
 - `target_status` 对 CNAME 的直接目标返回 `present`（存在 A、AAAA 或 CNAME）、`missing`（没有对应地址）或 `unknown`（无法可靠判断）。标准入口与 IP 组返回 null。
 - `route_status` 将已部署的入口与其部署回执比对，返回 `matched`、`missing`、`changed` 或 `unknown`。未部署时为 null。解析匹配不保证业务 HTTPS 正常。
 - 用管理员会话预览 `scope=resources`。可归档的入口以 `kind=invalid_entries` 列出。每项都有入口名称和目标，`totals.invalid_entries` 是可归档数量。确认会处理同一预览内的全部资源，请核对完整清单。

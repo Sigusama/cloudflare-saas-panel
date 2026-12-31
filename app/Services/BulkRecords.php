@@ -62,7 +62,7 @@ final class BulkRecords
                     if($action==='update'){throw new AppException('已纳管地址请使用记录编辑接口修改回源或优选目标');}
                     if ((int)$domain['config_version']!==$record['expected_version']) { throw new AppException('记录版本已更新，请重新选择后预览',409,'version_conflict'); }
                     if($reviewer){$review=$reviewer->review($hostname);}
-                    $result=$action==='set_mode'?$service->configure($record['id'],['dns_mode'=>$mode,'expected_version'=>$record['expected_version'],'expected_rrset'=>$record['expected_rrset']??null,'source_prefix'=>$prefix]+($mode==='preferred'&&isset($input['entry_id'])?['entry_id'=>(int)$input['entry_id']]:[]),$actor):$service->remove($record['id'],['mode'=>$mode,'expected_version'=>$record['expected_version'],'expected_rrset'=>$record['expected_rrset']??null,
+                    $result=$action==='set_mode'?$service->configure($record['id'],['dns_mode'=>$mode,'expected_version'=>$record['expected_version'],'expected_rrset'=>$record['expected_rrset']??null,'source_prefix'=>$prefix]+($mode==='preferred'&&isset($input['entry_id'])?['entry_id'=>(int)$input['entry_id']]:[]),$actor,$preview):$service->remove($record['id'],['mode'=>$mode,'expected_version'=>$record['expected_version'],'expected_rrset'=>$record['expected_rrset']??null,
                         'remove_entry_ids'=>$record['remove_entry_ids']??[],
                         'expected_references'=>$preview?($review['expected_references']??null):($record['expected_references']??null)],$actor,$reviewer);
                     $status=$action==='set_mode'&&empty($result['changed'])?'unchanged':($preview?'ready':(!empty($result['removed'])?'removed':'queued'));

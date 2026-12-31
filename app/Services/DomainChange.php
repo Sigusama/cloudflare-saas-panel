@@ -47,6 +47,11 @@ final class DomainChange
         $change=$this->db->one('SELECT * FROM domain_changes WHERE id=? AND domain_id=?',[$context['change_id']??0,$domain['id']]);
         if (!$change) { throw new AppException('配置变更记录不存在',404); }
         $from=json_decode($change['from_config'],true);$to=json_decode($change['to_config'],true);
+        // Check every forward step before even reconciling a planned DNS write.
+        // Restoration uses the previous applied snapshot and must stay available.
+        if($job['stage']!=='change_restore'&&DnsMode::preferred($to)){
+            (new EntryAlias($this->db))->assertRoutingVersion((int)$to['entry']['id'],$context['entry_version']??null);
+        }
         $dns=$this->cloud->dns((int)$domain['dns_account_id']);
         if ($job['stage']==='change_restore') { $this->restore($domain,$job,$change,$from,$to,$context);return; }
         if($job['stage']==='change_diagnose'&&(
@@ -58,15 +63,6 @@ final class DomainChange
         $this->dnsChanges->reconcile($domain,$job,$dns,true,(int)$job['id']);
         switch ($job['stage']) {
             case 'change_precheck':
-                if(isset($context['entry_version'])){
-                    $entry=$this->db->one('SELECT * FROM entries WHERE id=? AND active=1 AND deleted_at IS NULL',[$to['entry']['id']]);
-                    // Disabling and re-enabling also increments the deletion receipt
-                    // version. A frozen change can resume only with its exact target.
-                    if(!$entry||((int)$entry['target_version']!==$context['entry_version']
-                        &&(new EntryAlias($this->db))->capture($entry)!==$to['entry'])){
-                        throw new AppException('SaaS 服务或优选目标已改变，请重新预览',409,'version_conflict');
-                    }
-                }
                 $records=$dns->records($domain['dns_zone_id'],$domain['hostname']);
                 $known=(new RemovalDns($this->db))->baseline($domain);
                 RemovalDns::assertCurrent($context['approved_routing']??$known,$records,$domain['hostname']);

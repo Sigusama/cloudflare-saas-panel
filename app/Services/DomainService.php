@@ -228,9 +228,28 @@ final class DomainService
         ];
         return $domain;
     }
-    public function configure(int $id,array $input,string $actor):array
+    /** Only a newly previewed plan may replace an unstarted, expired switch. */
+    private function supersedeExpiredSwitch(int $id,string $actor):void
     {
-        return $this->db->transaction(function()use($id,$input,$actor):array {
+        $job=$this->db->one("SELECT j.id,j.context_json,c.to_config FROM jobs j JOIN domain_changes c ON c.job_id=j.id AND c.domain_id=j.domain_id
+            WHERE j.domain_id=? AND j.kind='change' AND j.stage='change_precheck' AND j.status IN ('needs_attention','failed')
+            AND c.status='failed' AND c.remote_write_planned=0
+            AND NOT EXISTS(SELECT 1 FROM dns_changes w WHERE w.job_id=j.id)
+            ORDER BY j.id DESC LIMIT 1 FOR UPDATE",[$id]);
+        if(!$job){return;}
+        $ctx=JobPolicy::context($job);
+        $target=json_decode($job['to_config'],true,512,JSON_THROW_ON_ERROR);
+        if(!DnsMode::preferred($target)||isset($ctx['had_hostname'])||!empty($ctx['creation_pending'])){return;}
+        // A target can also expire while a failed read is waiting for manual retry.
+        $version=$this->db->value('SELECT routing_version FROM entries WHERE id=?',[$target['entry']['id']]);
+        if($version&&(int)$version===($ctx['entry_version']??null)){return;}
+        $this->db->run("UPDATE jobs SET status='cancelled' WHERE id=?",[$job['id']]);
+        $this->db->run("UPDATE domain_changes SET status='abandoned' WHERE job_id=?",[$job['id']]);
+        (new Audit($this->db))->write($actor,'change.superseded','优选目标已变更，已重新确认切换方案',$id,(int)$job['id']);
+    }
+    public function configure(int $id,array $input,string $actor,bool $preview=false):array
+    {
+        return $this->db->transaction(function()use($id,$input,$actor,$preview):array {
             $domain=$this->db->one('SELECT * FROM domains WHERE id=? AND deleted_at IS NULL FOR UPDATE',[$id]);
             if (!$domain) { throw new AppException('域名不存在',404); }
             if ($domain['status']!=='active') { throw new AppException('只有已接入的域名可以切换配置',409); }
@@ -275,11 +294,13 @@ final class DomainService
             $configs->assertAvailable($target,(int)$domain['dns_account_id']);
             if (DomainConfig::equivalent($before,$target)) { return ['changed'=>false,'domain_id'=>$id,'config_version'=>(int)$domain['config_version']]; }
             $routing=(new RemovalDns($this->db))->baseline($domain);
-            $entryVersion=(int)$this->db->value('SELECT target_version FROM entries WHERE id=?',[$target['entry']['id']]);
+            $entryVersion=(int)$this->db->value('SELECT routing_version FROM entries WHERE id=?',[$target['entry']['id']]);
             $signature=hash('sha256',Validator::json([$routing,$target['profile'],$target['entry'],$entryVersion,$target['dns_mode'],$prefix]));
             if(isset($input['expected_rrset'])&&$signature!==$input['expected_rrset']){
                 throw new AppException('域名配置已更新，请刷新后重试',409,'version_conflict');
             }
+            // BulkRecords rolls back the entire per-item transaction during preview.
+            if($preview||isset($input['expected_rrset'])){$this->supersedeExpiredSwitch($id,$actor);}
             $job=$this->queue($id,'change','change_precheck');
             $change=$this->db->insert('INSERT INTO domain_changes(domain_id,job_id,from_config,to_config) VALUES(?,?,?,?)',[$id,$job,Validator::json($before),Validator::json($target)]);
             $context=['change_id'=>$change,'approved_routing'=>$routing,'source_config_version'=>(int)$domain['config_version'],'replace_existing'=>Validator::boolean($input['replace_existing']??false),'preserve_dns_until_ready'=>Validator::boolean($input['preserve_dns_until_ready']??false)];
@@ -325,6 +346,9 @@ final class DomainService
             throw new AppException('当前配置已变化，请重新预览切换方案',409);
         }
         $to=json_decode($change['to_config'],true);
+        if(DnsMode::preferred($to)){
+            (new EntryAlias($this->db))->assertRoutingVersion((int)$to['entry']['id'],$context['entry_version']??null);
+        }
         $plan=['entry_id'=>$to['entry']['id'],'origin_id'=>$to['origin']['id'],'dns_mode'=>DnsMode::of($to),'check'=>$to['check']];
         if(isset($context['approved_dns'])){$plan['approved_dns']=$context['approved_dns'];}
         $next=$this->configure((int)$domain['id'],$plan,$actor);
@@ -369,6 +393,15 @@ final class DomainService
                 // Explicit retries can also repair imports that failed on versions with inspect-only jobs.
                 $context=json_decode($job['context_json']??'{}',true);
                 $restart=$job['status']!=='paused';
+                if($restart&&$job['kind']==='change'&&$job['stage']!=='change_restore'){
+                    $to=$this->db->value('SELECT to_config FROM domain_changes WHERE job_id=? AND domain_id=?',[$job['id'],$id]);
+                    if($to){
+                        $target=json_decode($to,true,512,JSON_THROW_ON_ERROR);
+                        if(DnsMode::preferred($target)){
+                            (new EntryAlias($this->db))->assertRoutingVersion((int)$target['entry']['id'],$context['entry_version']??null);
+                        }
+                    }
+                }
                 if($restart){$context=JobPolicy::manualRetry($context);}
                 if($restart&&!empty($domain['adopted'])&&!empty($context['inventory_run_id'])
                     &&in_array($job['kind'],['inspect','revalidate'],true)){

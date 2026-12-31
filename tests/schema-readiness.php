@@ -40,6 +40,27 @@ use Panel\Services\{AccountCleanup,Cloud};
     check($blocked(fn()=>$worker->once(),'migration_required',$last),'legacy schema is stopped before the missing field can be read');
     $db->migrate();
     $fresh->requireCurrentSchema();
+    // Upgrade a beta.55 entry with nontrivial in-flight and deletion revisions.
+    $revision=$db->driver==='sqlite'?'003_entry_routing_version.sql':'012_entry_routing_version.sql';
+    $db->run('DELETE FROM migrations WHERE name=?',[$revision]);
+    $db->run('ALTER TABLE entries DROP COLUMN routing_version');
+    $db->run('ALTER TABLE entries DROP COLUMN activation_version');
+    $id=$db->insert("INSERT INTO entries(name,kind,targets,target_version) VALUES('upgrade56','standard','[]',17)");
+    check($blocked(fn()=>$worker->once(),'migration_required',$revision),'beta.55 cannot run a worker before upgrading entry revisions');
+    $db->migrate();
+    $readVersions=fn()=>array_map('intval',$fresh->one('SELECT target_version,routing_version,activation_version FROM entries WHERE id=?',[$id]));
+    check(array_values($readVersions())===[17,17,1],'legacy approvals keep their exact revision after upgrade');
+    $db->run('UPDATE entries SET target_version=23,routing_version=19,activation_version=4 WHERE id=?',[$id]);
+    $db->run('DELETE FROM migrations WHERE name=?',[$revision]);
+    $db->migrate();
+    check(array_values($readVersions())===[23,19,4],'restoring only the migration ledger cannot collapse independent revisions');
+    foreach(['routing_version','activation_version'] as $column){
+        $db->run("ALTER TABLE entries RENAME COLUMN $column TO fixture_version");
+        try{
+            check($blocked(fn()=>$fresh->requireCurrentSchema(),'schema_mismatch'),"missing $column prevents execution");
+        }finally{$db->run("ALTER TABLE entries RENAME COLUMN fixture_version TO $column");}
+    }
+    $db->run('DELETE FROM entries WHERE id=?',[$id]);
     check($history===$db->all('SELECT * FROM audit_logs ORDER BY id'),'readiness checks and migration preserve audit history');
 
     if($db->driver==='mysql'&&getenv('TEST_MYSQL_UNIFORM')!=='1'){

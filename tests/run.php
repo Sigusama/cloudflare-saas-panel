@@ -312,6 +312,7 @@ try {
     require __DIR__.'/entry-references.php';
     require __DIR__.'/hostname-recheck.php';
     require __DIR__.'/review-55.php';
+    require __DIR__.'/entry-revisions.php';
     require __DIR__.'/worker-watchdog.php';
     echo "\n$passed checks passed with $driver and simulated Cloudflare.\n";
 } catch (\Throwable $e) { fwrite(STDERR,$e->getMessage()."\n".$e->getTraceAsString()."\n");exit(1); }

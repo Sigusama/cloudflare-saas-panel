@@ -122,6 +122,17 @@ try {
     $temporaryEntry=requestHttp('/api/admin/entries','POST',['name'=>'Temporary HTTP entry','kind'=>'cname','targets'=>['edge.example.test']],$headers)['json']['data']['id'];
     expectHttp(requestHttp('/api/admin/entries/'.$temporaryEntry,'PATCH',['name'=>'Edited HTTP entry','targets'=>['updated.example.test']],$headers)['status']===200,'config editing works over HTTP');
     expectHttp(requestHttp('/api/admin/entries/'.$temporaryEntry,'PATCH',['active'=>false],$headers)['status']===200,'config disabling works over HTTP');
+    // Keep these reads in the editing session, independent of the API key rate-limit fixture.
+    $versionsForEntry=static function()use($temporaryEntry):array{
+        $items=requestHttp('/api/v1/config')['json']['data']['entries'];
+        $row=array_column($items,null,'id')[$temporaryEntry];
+        return [$row['target_version'],$row['routing_version'],$row['activation_version']];
+    };
+    expectHttp($versionsForEntry()===[3,2,2],'public configuration distinguishes edits, routing and activation');
+    expectHttp(requestHttp('/api/admin/entries/'.$temporaryEntry,'PATCH',['active'=>true,'routing_version'=>99],$headers)['status']===200
+        &&$versionsForEntry()===[4,2,3],'reactivation cannot forge the routing revision');
+    expectHttp(requestHttp('/api/admin/entries/'.$temporaryEntry,'PATCH',['targets'=>['edge.example.test']],$headers)['status']===200
+        &&$versionsForEntry()===[5,3,3],'restoring the original target does not restore its earlier revision');
     expectHttp(requestHttp('/api/admin/entries/'.$temporaryEntry,'DELETE',[],$headers)['status']===200,'unused config deletion works over HTTP');
     expectHttp(requestHttp('/api/admin/entries/'.$temporaryEntry,'PATCH',['active'=>true],$headers)['status']===404,'deleted config cannot be edited');
     $accountResult=requestHttp('/api/admin/accounts','POST',['name'=>'HTTP fixture account','token'=>str_repeat('t',40)],$headers);

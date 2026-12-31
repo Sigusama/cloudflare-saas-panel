@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.55",
+    "version": "0.1.0-beta.56",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -5096,6 +5096,14 @@
                   "minimum": 1,
                   "readOnly": true,
                   "description": "Server-managed entry revision. A save invalidates earlier DNS deletion receipts for this entry."
+                },
+                "routing_version": {
+                  "type": "integer", "minimum": 1, "readOnly": true,
+                  "description": "Revision bound to preferred switches. Editing a destination and then restoring it invalidates the original approval."
+                },
+                "activation_version": {
+                  "type": "integer", "minimum": 1, "readOnly": true,
+                  "description": "Revision of the enabled state. Disabling and re-enabling alone preserves the approved destination."
                 },
                 "route_status": {
                   "type": ["string", "null"],

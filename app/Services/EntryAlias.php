@@ -9,6 +9,15 @@ final class EntryAlias
 {
     public function __construct(private Database $db) {}
 
+    /** A target edited back to its previous value still needs new approval. */
+    public function assertRoutingVersion(int $entryId,?int $approved):void
+    {
+        $current=$this->db->value('SELECT routing_version FROM entries WHERE id=? AND active=1 AND deleted_at IS NULL',[$entryId]);
+        if(!$current||(int)$current!==$approved){
+            throw new AppException('SaaS 服务或优选目标已改变，请重新预览',409,'version_conflict');
+        }
+    }
+
     public function fields(array $input,string $kind,array $targets,?array $old=null):array
     {
         $zoneRef=(int)($input['zone_id']??$input['zone_ref']??$old['zone_ref']??0);

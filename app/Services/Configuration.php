@@ -53,7 +53,7 @@ final class Configuration
                 $this->assertNotEntry([$cname,$fallback]);
                 $id = $this->db->insert('INSERT INTO profiles(name,account_id,zone_id,zone_name,cname_target,fallback_origin) VALUES(?,?,?,?,?,?)', [$name, $account, $zone['cf_id'], $zone['name'], $cname, $fallback]);
                 $this->db->run("INSERT INTO origins(name,profile_id,mode,hostname) VALUES(?,?,'fallback',?)",[mb_substr($name.' · 默认回源',0,100),$id,$fallback]);
-                if (!(int)$this->db->value('SELECT COUNT(*) FROM entries')) { $this->db->run("INSERT INTO entries(name,kind,targets) VALUES('SaaS 标准接入','standard','[]')"); }
+                if (!(int)$this->db->value('SELECT COUNT(*) FROM entries')) { $this->db->run("INSERT INTO entries(name,kind,targets,routing_version) VALUES('SaaS 标准接入','standard','[]',1)"); }
                 break;
             case 'entries':
                 $kind = (string)($input['kind'] ?? '');
@@ -62,7 +62,7 @@ final class Configuration
                 $targets = $kind === 'standard' ? [] : array_values(array_unique(array_map($kind === 'ip' ? Validator::publicIp(...) : Validator::hostname(...), $targets)));
                 if (($kind === 'cname' && count($targets) !== 1) || ($kind === 'ip' && (count($targets) < 1 || count($targets) > 10))) { throw new AppException('CNAME 入口填写一个域名，IP 入口填写 1 至 10 个 IP'); }
                 $alias=(new EntryAlias($this->db))->fields($input,$kind,$targets);
-                try{$id = $this->db->insert('INSERT INTO entries(name,kind,targets,zone_ref,hostname) VALUES(?,?,?,?,?)', [$name, $kind, Validator::json($targets),$alias['zone_ref'],$alias['hostname']]);}
+                try{$id = $this->db->insert('INSERT INTO entries(name,kind,targets,zone_ref,hostname,routing_version) VALUES(?,?,?,?,?,1)', [$name, $kind, Validator::json($targets),$alias['zone_ref'],$alias['hostname']]);}
                 catch(\PDOException $e){if($this->db->duplicateKey($e)){throw new AppException('入口域名已被另一配置使用',409);}throw $e;}
                 break;
             case 'origins':
@@ -136,11 +136,15 @@ final class Configuration
                 $targets=$kind==='standard'?[]:array_values(array_unique(array_map($kind==='ip'?Validator::publicIp(...):Validator::hostname(...),$targets)));
                 if (($kind==='cname'&&count($targets)!==1)||($kind==='ip'&&(count($targets)<1||count($targets)>10))) { throw new AppException('CNAME 填一个域名，IP 入口填写 1 至 10 个 IP'); }
                 $data+=['kind'=>$kind,'targets'=>Validator::json($targets)];
-                $validateAlias=array_intersect(['zone_id','zone_ref','record_name','hostname'],array_keys($input))||$kind!==$old['kind']||$data['targets']!==$old['targets'];
+                $destinationChanged=$kind!==$old['kind']||$targets!==json_decode($old['targets'],true,512,JSON_THROW_ON_ERROR);
+                $validateAlias=array_intersect(['zone_id','zone_ref','record_name','hostname'],array_keys($input))||$destinationChanged;
                 $data+=$validateAlias?(new EntryAlias($this->db))->fields($input,$kind,$targets,$old):['zone_ref'=>$old['zone_ref'],'hostname'=>$old['hostname']];
-                // Saving invalidates older deletion consent even when a target is changed back.
+                // Deletion receipts must still expire on every save. A switch binds
+                // only to the destination, so a pause/resume never renews consent.
                 $data['target_version']=(int)$old['target_version']+1;
-                $aliasChanged=$data['hostname']!==$old['hostname']||(string)$data['zone_ref']!==(string)$old['zone_ref']||$kind!==$old['kind']||$data['targets']!==$old['targets'];
+                $aliasChanged=$destinationChanged||$data['hostname']!==$old['hostname']||(string)$data['zone_ref']!==(string)$old['zone_ref'];
+                $data['routing_version']=(int)$old['routing_version']+(int)$aliasChanged;
+                $data['activation_version']=(int)$old['activation_version']+(int)($data['active']!==(int)$old['active']);
                 if($aliasChanged&&(!empty($old['hostname'])||!empty($data['hostname']))&&($this->references('entries',$id)>0||$this->db->value('SELECT entry_id FROM entry_routes WHERE entry_id=?',[$id]))){throw new AppException('共享入口已被引用或开始部署，修改解析会影响多条记录；请新建入口后逐条切换',409,'entry_in_use');}
             }
             if ($resource==='profiles') {

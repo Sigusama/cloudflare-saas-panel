@@ -594,6 +594,7 @@
   "原 CNAME 已指向优选目标，请填写真实回源，不能把优选入口当源站": "The original CNAME already points to a preferred target. Enter the real origin instead of the preferred entry.",
   "确认后准备 SaaS / TXT 验证与回源，再切换优选；原有无关 DNS 保留": "After confirmation, prepare SaaS, TXT verification, and the origin, then switch to preferred mode. Unrelated DNS is retained.",
   "SaaS 服务或优选目标已改变，请重新预览": "The SaaS service or preferred target changed. Preview again.",
+  "优选目标已变更，已重新确认切换方案": "The preferred target changed and a new switch was confirmed.",
   "该名称已有面板管理或历史记录，请在纳管记录中处理": "This name has a managed or historical panel record. Use the managed record to continue.",
   "按原 DNS 保存本地配置，原解析尚未修改": "Local configuration saved from original DNS; original DNS has not changed",
   "请填写有效 DNS 名称": "Enter a valid DNS name",

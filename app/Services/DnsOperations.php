@@ -91,6 +91,9 @@ final class DnsOperations
         $row=$this->detail($id);if(!in_array($row['status'],['failed','needs_attention'],true)){throw new AppException('只有失败或待处理的 DNS 任务可以重试',409);}
         $options=JobPolicy::manualRetry($row['options']??[]);
         if(!empty($options['delete_conflict'])){throw new AppException('原记录仍存在，请同步 DNS 后重新预览删除',409,'dns_external_change');}
+        if($row['action']==='preferred'&&!$row['job_id']){
+            (new EntryAlias($this->db))->assertRoutingVersion((int)$options['entry_id'],$options['entry_version']??null);
+        }
         // beta.52 wrote the intent but had no durable readback guard. Do not
         // let a retry of an ambiguous local failure issue a fresh DELETE.
         $readback=$row['action']==='delete'&&$row['write_planned'];
