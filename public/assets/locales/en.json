@@ -1,4 +1,6 @@
 {
+  "数据库字段与迁移记录不一致，请核对数据库备份后恢复": "The database schema does not match its migration history. Check the backup before restoring.",
+  "安装数据与原配置不匹配，请恢复配套的配置文件、密钥和数据库": "The installation does not match the saved configuration. Restore the matching configuration, key and database.",
   "界面语言": "Interface language",
   "该域名使用已有 SaaS 配置，请在已有 SaaS 域名中重新核对并纳管": "Review and adopt this hostname again under Existing SaaS hostnames to preserve the current configuration.",
   "关联任务已变化，请在域名详情中核对": "The linked task changed. Reopen the domain details.",

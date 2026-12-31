@@ -30,13 +30,16 @@ final class DomainChange
     }
     private function advance(array $domain,array $job,string $stage,string $message):void
     {
-        $this->db->run("UPDATE jobs SET stage=?,status='queued',attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?",[$stage,$job['id']]);
-        $this->audit->write('worker','change.'.$stage,$message,(int)$domain['id'],(int)$job['id']);
+        $this->db->transaction(function()use($domain,$job,$stage,$message){
+            $this->db->run("UPDATE jobs SET stage=?,status='queued',attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?",[$stage,$job['id']]);
+            $this->audit->write('worker','change.'.$stage,$message,(int)$domain['id'],(int)$job['id']);
+        });
     }
-    private function assertDnsBaseline(array $domain,array $job,array $change):void
+    private function assertDnsBaseline(array $domain,array $job,array $change):array
     {
         $current=$this->cloud->dns((int)$domain['dns_account_id'])->records($domain['dns_zone_id'],$domain['hostname']);
         $this->dnsChanges->assertRoutingBaseline($job,json_decode($change['baseline_dns_json'],true),$current);
+        return $current;
     }
     public function step(array $domain,array $job):void
     {
@@ -55,7 +58,18 @@ final class DomainChange
         $this->dnsChanges->reconcile($domain,$job,$dns,true,(int)$job['id']);
         switch ($job['stage']) {
             case 'change_precheck':
+                if(isset($context['entry_version'])){
+                    $entry=$this->db->one('SELECT * FROM entries WHERE id=? AND active=1 AND deleted_at IS NULL',[$to['entry']['id']]);
+                    // Disabling and re-enabling also increments the deletion receipt
+                    // version. A frozen change can resume only with its exact target.
+                    if(!$entry||((int)$entry['target_version']!==$context['entry_version']
+                        &&(new EntryAlias($this->db))->capture($entry)!==$to['entry'])){
+                        throw new AppException('SaaS 服务或优选目标已改变，请重新预览',409,'version_conflict');
+                    }
+                }
                 $records=$dns->records($domain['dns_zone_id'],$domain['hostname']);
+                $known=(new RemovalDns($this->db))->baseline($domain);
+                RemovalDns::assertCurrent($context['approved_routing']??$known,$records,$domain['hostname']);
                 if(isset($context['approved_dns'])){ObservedDns::assertSame($context['approved_dns'],$records,$domain['hostname']);}
                 if(array_filter($records,fn($r)=>$r['type']==='NS')){throw new AppException('此名称已有 NS 委派，不能直接替换其他记录');}
                 $baseline=self::desired($domain,$from);
@@ -148,9 +162,12 @@ final class DomainChange
                         $result=['success'=>false,'transient'=>true,'failure_code'=>'dns_pending','error'=>$e->getMessage(),'phase'=>'dns'];
                     }
                     // A probe can take seconds. Re-read before committing or queuing recovery.
-                    $this->assertDnsBaseline($domain,$job,$change);
+                    $verified=$this->assertDnsBaseline($domain,$job,$change);
                     if (!empty($result['success'])) { $fresh=$this->db->one('SELECT * FROM domains WHERE id=?',[$domain['id']]);$this->dnsChanges->cleanup($fresh,$job,$dns); }
-                } else { $result=DnsMode::verify($domain,$to,$dns); }
+                } else {
+                    $result=DnsMode::verify($domain,$to,$dns,$verified);
+                    $this->dnsChanges->assertRoutingBaseline($job,json_decode($change['baseline_dns_json'],true),$verified);
+                }
                 $this->db->run('UPDATE domains SET diagnostic_json=? WHERE id=?',[Validator::json($result),$domain['id']]);
                 if(empty($result['success'])){
                     if(!empty($result['transient'])&&empty($context['https_recheck'])){
@@ -158,7 +175,8 @@ final class DomainChange
                     }
                     throw new AppException($result['error']??'新配置访问检查失败',422,'change_diagnostic_failed');
                 }
-                $this->db->transaction(function()use($domain,$job,$change,$to):void {
+                $this->db->transaction(function()use($domain,$job,$change,$to,$verified):void {
+                    (new RemovalDns($this->db))->remember((int)$job['id'],$verified,$domain['hostname']);
                     $this->db->run("UPDATE domains SET entry_id=?,origin_id=?,applied_config=?,config_version=config_version+1,adopted=0,status='active',last_error=NULL,next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 MINUTE) WHERE id=?",[$to['entry']['id'],$to['origin']['id'],Validator::json($to),$domain['id']]);
                     if (!DnsMode::preferred($to)) { $this->db->run("UPDATE domains SET hostname_status='not_required',ssl_status='not_required',cleanup_status='not_required',next_check_at=NULL WHERE id=?",[$domain['id']]); }
                     $this->db->run("UPDATE domain_changes SET status='applied' WHERE id=?",[$change['id']]);
@@ -239,7 +257,11 @@ final class DomainChange
                 (new ManagedOrigin($this->db))->cleanup($domain,$job,$this->cloud,$context['new_alias']);
             }
         }
-        $this->db->transaction(function()use($domain,$job,$change,$from,$context,$result):void {
+        $verified=$this->cloud->dns((int)$domain['dns_account_id'])->records($domain['dns_zone_id'],$domain['hostname']);
+        $source=['id'=>(int)($context['restore_source_job']??$change['job_id'])];
+        $this->dnsChanges->assertRoutingBaseline($source,json_decode($change['baseline_dns_json']??'[]',true),$verified);
+        $this->db->transaction(function()use($domain,$job,$change,$from,$context,$result,$verified):void {
+            (new RemovalDns($this->db))->remember((int)$job['id'],$verified,$domain['hostname']);
             $message=!empty($context['automatic'])?'切换失败，已自动恢复：'.$change['last_error']:null;
             $this->db->run("UPDATE domains SET entry_id=?,origin_id=?,applied_config=?,config_version=config_version+1,status='active',diagnostic_json=?,last_error=?,next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 MINUTE) WHERE id=?",[$from['entry']['id'],$from['origin']['id'],Validator::json($from),Validator::json($result),$message,$domain['id']]);
             if (!DnsMode::preferred($from)) { $this->db->run("UPDATE domains SET hostname_status='not_required',ssl_status='not_required',cleanup_status='not_required',next_check_at=NULL WHERE id=?",[$domain['id']]); }

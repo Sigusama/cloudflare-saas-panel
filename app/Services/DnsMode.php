@@ -36,10 +36,11 @@ final class DnsMode
         $targets=$entry['kind']==='standard'?[$config['profile']['cname_target']]:json_decode($entry['targets'],true);
         return array_map(static fn($target):array=>['name'=>$domain['hostname'],'type'=>$entry['kind']==='ip'?(str_contains($target,':')?'AAAA':'A'):'CNAME','content'=>$target,'proxied'=>false,'ttl'=>60],$targets);
     }
-    public static function verify(array $domain,array $config,DnsProvider $dns):array
+    public static function verify(array $domain,array $config,DnsProvider $dns,?array &$observed=null):array
     {
         $expected=self::desired($domain,$config);
-        $records=array_values(array_filter($dns->records($domain['dns_zone_id'],$domain['hostname']),static fn($r):bool=>in_array($r['type'],['A','AAAA','CNAME'],true)));
+        $observed=$dns->records($domain['dns_zone_id'],$domain['hostname']);
+        $records=array_values(array_filter($observed,static fn($r):bool=>in_array($r['type'],['A','AAAA','CNAME'],true)));
         if (count($records)!==count($expected)) { throw new AppException('DNS 记录尚未与所选模式一致，请稍后重查',503); }
         foreach ($expected as $want) { if (!array_filter($records,static fn($r):bool=>DnsChanges::same($r,$want))) { throw new AppException('DNS 内容或小黄云状态未生效，请检查 Cloudflare 账号能力',503); } }
         return ['success'=>true,'dns_mode'=>self::of($config),'source'=>'Cloudflare DNS API','checked_at'=>gmdate('c'),'records'=>$expected];

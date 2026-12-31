@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Panel\Jobs;
 
 use Panel\Core\{Database, Validator, AppException};
-use Panel\Services\{Cloud, Audit, DnsGuard, DnsChanges, DomainService, Diagnostics,DomainConfig,DomainChange,ManagedOrigin,DnsMode,SaasProvision,OriginCheck,ObservedDns,JobPolicy};
+use Panel\Services\{Cloud, Audit, DnsGuard, DnsChanges, DomainService, Diagnostics,DomainConfig,DomainChange,ManagedOrigin,DnsMode,SaasProvision,OriginCheck,ObservedDns,JobPolicy,RemovalDns};
 
 final class Worker
 {
@@ -58,19 +58,21 @@ final class Worker
                 $message=$exception instanceof AppException?Audit::redact($exception->getMessage()):'执行异常，请查看服务器日志并重试';
                 if (!$exception instanceof AppException) { error_log('Panel worker job '.$job['id'].' '.get_class($exception).' '.Audit::redact($exception->getMessage())); }
                 $code=$exception instanceof AppException?$exception->errorCode:'internal_error';
-                $context=JobPolicy::context($this->db->one('SELECT context_json FROM jobs WHERE id=?',[$job['id']]));
-                if($code==='change_https_retry'&&$status==='waiting'){$context['https_recheck']=true;}
-                $context['retry_series']=JobPolicy::series($attempts);
-                $context['last_failure']=['stage'=>$job['stage'],'attempt'=>$attempts,'code'=>$code,'message'=>$message,'at'=>gmdate('c')];
-                if(preg_match('/Cloudflare[：:]\s*([0-9]{3,10})\b/u',$message,$match)){$context['last_failure']['provider_code']=$match[1];}
-                $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
-                $job['context_json']=Validator::json($context);
-                $this->audit->write('worker','job.error',$job['stage'].' #'.$attempts.' ['.$code.'] '.$message,(int)$domain['id'],(int)$job['id']);
-                if ($status!=='waiting'&&(new DomainChange($this->db,$this->cloud,$this->diagnostics))->onFailure($domain,$job,$message)) { return true; }
-                $this->db->run('UPDATE jobs SET status=?,attempts=?,last_error=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?',[$status,$attempts,$message,$delay,$job['id']]);
-                $domainStatus=in_array($job['kind'],['diagnose','change','renew'],true)&&$job['stage']!=='change_restore'?($job['kind']==='change'?'active':$domain['status']):($job['stage']==='cleanup'?'active':(in_array($job['kind'],['rollback','change_rollback'],true)||$job['stage']==='change_restore'?'rollback_failed':$status));
-                if ($job['stage']==='change_restore') { $context=json_decode($job['context_json']??'{}',true);$this->db->run('UPDATE domain_changes SET status=?,last_error=? WHERE id=?',[$status==='waiting'?'restoring':'rollback_failed',$message,$context['change_id']??0]); }
-                $this->db->run('UPDATE domains SET status=?,last_error=?,cleanup_status=IF(?=\'cleanup\',\'cleanup_pending\',cleanup_status) WHERE id=?',[$domainStatus,$message,$job['stage'],$domain['id']]);
+                $this->db->writeWithRetry(function()use($job,$domain,$status,$attempts,$message,$code,$delay):void{
+                    $context=JobPolicy::context($this->db->one('SELECT context_json FROM jobs WHERE id=?',[$job['id']]));
+                    if($code==='change_https_retry'&&$status==='waiting'){$context['https_recheck']=true;}
+                    $context['retry_series']=JobPolicy::series($attempts);
+                    $context['last_failure']=['stage'=>$job['stage'],'attempt'=>$attempts,'code'=>$code,'message'=>$message,'at'=>gmdate('c')];
+                    if(preg_match('/Cloudflare[：:]\s*([0-9]{3,10})\b/u',$message,$match)){$context['last_failure']['provider_code']=$match[1];}
+                    $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
+                    $job['context_json']=Validator::json($context);
+                    $this->audit->write('worker','job.error',$job['stage'].' #'.$attempts.' ['.$code.'] '.$message,(int)$domain['id'],(int)$job['id']);
+                    if ($status!=='waiting'&&(new DomainChange($this->db,$this->cloud,$this->diagnostics))->onFailure($domain,$job,$message)) { return; }
+                    $this->db->run('UPDATE jobs SET status=?,attempts=?,last_error=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?',[$status,$attempts,$message,$delay,$job['id']]);
+                    $domainStatus=in_array($job['kind'],['diagnose','change','renew'],true)&&$job['stage']!=='change_restore'?($job['kind']==='change'?'active':$domain['status']):($job['stage']==='cleanup'?'active':(in_array($job['kind'],['rollback','change_rollback'],true)||$job['stage']==='change_restore'?'rollback_failed':$status));
+                    if ($job['stage']==='change_restore') { $context=json_decode($job['context_json']??'{}',true);$this->db->run('UPDATE domain_changes SET status=?,last_error=? WHERE id=?',[$status==='waiting'?'restoring':'rollback_failed',$message,$context['change_id']??0]); }
+                    $this->db->run('UPDATE domains SET status=?,last_error=?,cleanup_status=IF(?=\'cleanup\',\'cleanup_pending\',cleanup_status) WHERE id=?',[$domainStatus,$message,$job['stage'],$domain['id']]);
+                });
             }
             return true;
         } finally { $this->db->releaseLock('cf_panel_worker'); }
@@ -95,8 +97,10 @@ final class Worker
     }
     private function advance(array $domain,array $job,string $stage,string $message): void
     {
-        $this->db->run("UPDATE jobs SET stage=?,status='queued',attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?",[$stage,$job['id']]);
-        $this->audit->write('worker','job.'.$stage,$message,(int)$domain['id'],(int)$job['id']);
+        $this->db->transaction(function()use($domain,$job,$stage,$message){
+            $this->db->run("UPDATE jobs SET stage=?,status='queued',attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?",[$stage,$job['id']]);
+            $this->audit->write('worker','job.'.$stage,$message,(int)$domain['id'],(int)$job['id']);
+        });
     }
     private function remote(array $domain,array $profile): array
     {
@@ -108,13 +112,38 @@ final class Worker
     {
         $dns=$this->cloud->dns((int)$domain['dns_account_id']);
         $this->changes->reconcile($domain,$job,$dns);
-        if ($job['kind']==='diagnose') { $result=DnsMode::verify($domain,$config,$dns); }
-        elseif ($job['stage']==='precheck') { $this->advance($domain,$job,'routing','DNS 模式预检完成：'.DnsMode::of($config));return; }
-        elseif ($job['stage']==='routing') { $this->changes->route($domain,$job,$dns,DnsMode::desired($domain,$config));$this->advance($domain,$job,'diagnose','已写入源站解析和代理状态，继续读回核对');return; }
-        else { $result=DnsMode::verify($domain,$config,$dns); }
-        $this->db->run("UPDATE domains SET status='active',hostname_status='not_required',ssl_status='not_required',cleanup_status='not_required',next_check_at=NULL,last_error=NULL,diagnostic_json=? WHERE id=?",[Validator::json($result),$domain['id']]);
-        $this->db->run("UPDATE jobs SET status='completed',last_error=NULL WHERE id=?",[$job['id']]);
-        $this->audit->write('worker','dns.mode_applied','DNS 模式已保存：'.DnsMode::of($config).'；已核对云端记录和代理状态',(int)$domain['id'],(int)$job['id']);
+        $context=JobPolicy::context($job);
+        $baseline=$context['onboard_dns']??null;
+        if($job['kind']==='onboard'){
+            if($job['stage']==='precheck'){
+                $records=$dns->records($domain['dns_zone_id'],$domain['hostname']);
+                if($baseline!==null){$this->changes->assertRoutingBaseline($job,$baseline,$records);}
+                $context['onboard_dns']=ObservedDns::records($records);
+                $this->db->transaction(function()use($domain,$job,$config,$context){
+                    $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
+                    $this->advance($domain,$job,'routing','DNS 模式预检完成：'.DnsMode::of($config));
+                });
+                return;
+            }
+            if(!is_array($baseline)){
+                throw new AppException('缺少删除前的 DNS 快照，请取消任务并重新预览',409,'dns_version_conflict');
+            }
+            if($job['stage']==='routing'){
+                $this->changes->route($domain,$job,$dns,DnsMode::desired($domain,$config),$baseline);
+                $this->advance($domain,$job,'diagnose','已写入源站解析和代理状态，继续读回核对');
+                return;
+            }
+        }
+        $result=DnsMode::verify($domain,$config,$dns,$records);
+        if($job['kind']==='onboard'){$this->changes->assertRoutingBaseline($job,$baseline,$records);}
+        $this->db->writeWithRetry(function()use($domain,$job,$config,$result,$records){
+            if($job['kind']==='onboard'){
+                (new RemovalDns($this->db))->remember((int)$job['id'],$records,$domain['hostname']);
+            }
+            $this->db->run("UPDATE domains SET status='active',hostname_status='not_required',ssl_status='not_required',cleanup_status='not_required',next_check_at=NULL,last_error=NULL,diagnostic_json=? WHERE id=?",[Validator::json($result),$domain['id']]);
+            $this->db->run("UPDATE jobs SET status='completed',last_error=NULL WHERE id=?",[$job['id']]);
+            $this->audit->write('worker','dns.mode_applied','DNS 模式已保存：'.DnsMode::of($config).'；已核对云端记录和代理状态',(int)$domain['id'],(int)$job['id']);
+        });
     }
     private function verifyBusiness(array $domain,array $config):void
     {
@@ -187,6 +216,10 @@ final class Worker
             case 'precheck':
                 $bootstrap=SaasProvision::bootstrap($domain,$profile);
                 $current=$dns->records($domain['dns_zone_id'],$domain['hostname']);
+                $context=JobPolicy::context($job);
+                if(isset($context['onboard_dns'])){
+                    $this->changes->assertRoutingBaseline($job,$context['onboard_dns'],$current);
+                }
                 foreach ($current as $r) {
                     if (in_array($r['type'],['A','AAAA','CNAME'],true)&&!$domain['replace_existing']&&
                         (!DnsChanges::same($r,$bootstrap)||!array_filter(DnsMode::desired($domain,$applied),fn($want)=>DnsChanges::same($r,$want)))) {
@@ -200,10 +233,11 @@ final class Worker
                 (new \Panel\Services\EntryAlias($this->db))->ensure($domain,$job,$applied,$this->cloud);
                 $managed->ensure($domain,$job,$applied,$this->cloud);
                 OriginCheck::validate($this->db,$this->cloud,$profile,$origin,false);
-                $context=json_decode($job['context_json']??'{}',true);
                 $context['onboard_dns']=ObservedDns::records($current);
-                $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
-                $this->advance($domain,$job,'hostname','预检完成，使用接入 CNAME 完成实时验证');
+                $this->db->transaction(function()use($domain,$job,$context){
+                    $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
+                    $this->advance($domain,$job,'hostname','预检完成，使用接入 CNAME 完成实时验证');
+                });
                 break;
             case 'hostname':
                 $context=json_decode($job['context_json']??'{}',true);
@@ -250,9 +284,17 @@ final class Worker
                 $this->remote($domain,$profile);
                 $fresh=$this->db->one('SELECT * FROM domains WHERE id=?',[$domain['id']]);
                 $this->changes->cleanup($fresh,$job,$dns);
-                $this->db->run("UPDATE domains SET status='active',cleanup_status='completed',last_error=NULL,next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 MINUTE) WHERE id=?",[$domain['id']]);
-                $this->db->run("UPDATE jobs SET status='completed',last_error=NULL WHERE id=?",[$job['id']]);
-                $this->audit->write('worker','onboard.completed','接入与本轮 TXT 清理完成',(int)$domain['id'],(int)$job['id']);
+                $verified=null;
+                if(!$maintenance){
+                    $verified=$dns->records($domain['dns_zone_id'],$domain['hostname']);
+                    $this->changes->assertRoutingBaseline($job,JobPolicy::context($job)['onboard_dns']??[],$verified);
+                }
+                $this->db->writeWithRetry(function()use($domain,$job,$verified){
+                    if($verified!==null){(new RemovalDns($this->db))->remember((int)$job['id'],$verified,$domain['hostname']);}
+                    $this->db->run("UPDATE domains SET status='active',cleanup_status='completed',last_error=NULL,next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 MINUTE) WHERE id=?",[$domain['id']]);
+                    $this->db->run("UPDATE jobs SET status='completed',last_error=NULL WHERE id=?",[$job['id']]);
+                    $this->audit->write('worker','onboard.completed','接入与本轮 TXT 清理完成',(int)$domain['id'],(int)$job['id']);
+                });
                 break;
             case 'rollback':
                 $this->changes->rollback($domain,$job,$dns);

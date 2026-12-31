@@ -25,10 +25,19 @@ final class Audit
         $errorsOnly=$filters['errors_only']??'0';
         if (!in_array($errorsOnly,['0','1'],true)) { throw new AppException('仅查看错误参数必须是 0 或 1'); }
         // Read the original event even if the job has subsequently succeeded.
-        if ($errorsOnly==='1') { $where[]="event IN ('job.error','dns.error','dns.recovery','change.auto_restore')"; }
+        if ($errorsOnly==='1') { $where[]="event IN ('job.error','dns.error','dns.recovery','change.auto_restore','worker.timeout')"; }
         if (!empty($filters['hostname'])) {
-            $where[]="(domain_id IN (SELECT id FROM domains WHERE hostname LIKE ?) OR (event IN ('dns.error','dns.recovery') AND message LIKE ?))";
-            $search='%'.mb_substr((string)$filters['hostname'],0,253).'%';$params[]=$search;$params[]=$search;
+            // Long labels are redacted in message text. Resolve the stable DNS #id
+            // prefix against the operation without exposing its hostname in the log.
+            $operationId=$this->db->driver==='sqlite'
+                ? "CAST(substr(message,6,instr(substr(message,6),' ')-1) AS INTEGER)"
+                : "CAST(SUBSTRING_INDEX(SUBSTRING(message,6),' ',1) AS UNSIGNED)";
+            $where[]="(domain_id IN (SELECT id FROM domains WHERE hostname LIKE ?)
+                OR (event IN ('dns.error','dns.recovery') AND (message LIKE ?
+                    OR (message LIKE 'DNS #% %' AND EXISTS (SELECT 1 FROM dns_operations op
+                        WHERE op.id=$operationId AND op.hostname LIKE ?)))))";
+            $search='%'.mb_substr((string)$filters['hostname'],0,253).'%';
+            array_push($params,$search,$search,$search);
         }
         if (!empty($filters['event'])) { $where[]='event LIKE ?';$params[]=mb_substr((string)$filters['event'],0,100).'%'; }
         if (!empty($filters['actor'])) { $where[]='actor=?';$params[]=mb_substr((string)$filters['actor'],0,100); }

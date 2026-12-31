@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.54",
+    "version": "0.1.0-beta.55",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -855,7 +855,7 @@
             }
           }
         },
-        "description": "Preview defaults to true and returns 200 without provider writes or queued work. Confirmation uses preview=false and returns 202. Check every item: partial failure is represented in summary/items. Raw preferred conversion confirmation requires expected_rrset from the preview. Send the managed deletion preview's expected_rrset back on submission. Active origins, entry records, and pending dependencies are protected from raw changes. Only A/AAAA/CNAME can change proxy mode. Raw deletion uses delete_records; update applies to raw records only. For delete_records, review reference_details and return expected_references per ready item. An unconfirmed or changed dependency fails only that item with dns_references_changed. Acknowledgement cannot override dns_in_use."
+        "description": "Preview defaults to true and returns 200 without provider writes or queued work. Confirmation uses preview=false and returns 202. Check every item: partial failure is represented in summary/items. Raw preferred conversion confirmation requires expected_rrset from the preview. Echo expected_rrset unchanged for managed mode changes and deletions. Preferred previews also bind the selected profile and entry revision. Active origins, entry records, and pending dependencies are protected from raw changes. Only A/AAAA/CNAME can change proxy mode. Raw deletion uses delete_records; update applies to raw records only. For delete_records, review reference_details and return expected_references per ready item. An unconfirmed or changed dependency fails only that item with dns_references_changed. Acknowledgement cannot override dns_in_use."
       }
     },
     "/api/v1/domains": {
@@ -2742,7 +2742,7 @@
             "name": "errors_only",
             "in": "query",
             "schema": { "type": "string", "enum": ["0", "1"], "default": "0" },
-            "description": "Set to 1 to include job.error, dns.error, dns.recovery and change.auto_restore events, even after a successful retry."
+            "description": "Set to 1 to include job.error, dns.error, dns.recovery, worker.timeout and change.auto_restore events, even after a successful retry."
           },
           {
             "name": "max_id",
@@ -2961,7 +2961,7 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9._:-]{1,128}$"
         },
-        "description": "Recommended for writes. Reuse the same key and body when retrying this method/path. Different content or route returns 409."
+        "description": "New keys are case-sensitive. Legacy MySQL keys retain case-insensitive replay protection. Reuse the same key and body when retrying this method/path. Different content or route returns 409."
       }
     },
     "responses": {
@@ -4753,7 +4753,7 @@
               "expected_rrset": {
                 "type": "string",
                 "pattern": "^[a-f0-9]{64}$",
-                "description": "Return the preview fingerprint when deleting managed records."
+                "description": "Return the opaque preview signature for managed mode changes and deletions."
               },
               "expected_references": {
                 "type": "string",

@@ -26,7 +26,8 @@ final class Config
     public static function atomicWrite(string $path, string $value): void
     {
         $temporary = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';
-        if (file_put_contents($temporary, $value, LOCK_EX) === false) {
+        if (file_put_contents($temporary, $value, LOCK_EX) !== strlen($value)) {
+            @unlink($temporary);
             throw new AppException('无法写入私有配置目录', 500);
         }
         @chmod($temporary, 0600);

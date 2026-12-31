@@ -207,11 +207,8 @@ final class ZoneDns
                             $fresh[]=$row;
                         }
                         if($business&&$name===$domain['hostname']){$businessRecords=$records;}
-                        if($verify&&$name===$domain['hostname']){
-                            $context=JobPolicy::context($done);
-                            $context['verified_routing']=RemovalDns::fingerprints($records,$name);
-                            $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
-                        }
+                        // A refresh may already see someone else's replacement.
+                        // Only the job's verified read may grant deletion authority.
                     }
                     if($cached['loaded']){
                         $this->db->transaction(function()use($zone,$names,$fresh){

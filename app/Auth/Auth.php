@@ -53,11 +53,39 @@ final class Auth
         $this->limit('login:' . hash('sha256', ($_SERVER['REMOTE_ADDR'] ?? '') . ':' . $username), 10);
         $user = $this->db->one('SELECT * FROM users WHERE username=?', [$username]);
         if (!$user || !password_verify($password, $user['password_hash'])) { throw new AppException('用户名或密码不正确', 401); }
+        (new Audit($this->db))->write('user:' . $user['id'], 'auth.login', '管理员登录');
         session_regenerate_id(true);
+        $_SESSION['password_version']=hash('sha256',$user['password_hash']);
         $_SESSION['user_id'] = (int)$user['id'];
         $_SESSION['username'] = $user['username'];
         $_SESSION['csrf'] = bin2hex(random_bytes(24));
-        (new Audit($this->db))->write('user:' . $user['id'], 'auth.login', '管理员登录');
+    }
+
+    public function signedIn():bool
+    {
+        if(empty($_SESSION['user_id'])){return false;}
+        $hash=$this->db->value('SELECT password_hash FROM users WHERE id=?',[$_SESSION['user_id']]);
+        if($hash && hash_equals(hash('sha256',$hash),$_SESSION['password_version']??'')){return true;}
+        unset($_SESSION['user_id'],$_SESSION['username'],$_SESSION['password_version']);
+        return false;
+    }
+
+    public function changePassword(array $input,string $actor):void
+    {
+        $newPassword=(string)($input['password']??'');
+        $hash=$this->db->transaction(function()use($newPassword,$input,$actor){
+            $user=$this->db->one('SELECT * FROM users WHERE id=? FOR UPDATE',[$_SESSION['user_id']]);
+            if(!$user||!password_verify((string)($input['current_password']??''),$user['password_hash'])
+                ||strlen($newPassword)<12||strlen($newPassword)>72||str_contains($newPassword,"\0")){
+                throw new AppException('原密码不正确，或新密码长度不在 12 至 72 字节内');
+            }
+            $hash=password_hash($newPassword,PASSWORD_DEFAULT);
+            $this->db->run('UPDATE users SET password_hash=? WHERE id=?',[$hash,$user['id']]);
+            (new Audit($this->db))->write($actor,'auth.password_changed','管理员密码已更新');
+            return $hash;
+        });
+        session_regenerate_id(true);
+        $_SESSION['password_version']=hash('sha256',$hash);
     }
 
     public function identity(string $scope, bool $write = false, bool $adminOnly = false): string
@@ -73,12 +101,12 @@ final class Auth
             $this->db->run('UPDATE api_tokens SET last_used_at=UTC_TIMESTAMP() WHERE id=?', [$token['id']]);
             return 'api:' . $token['id'];
         }
-        if (empty($_SESSION['user_id'])) { throw new AppException('请登录或提供 API Key', 401); }
+        if (!$this->signedIn()) { throw new AppException('请登录或提供 API Key', 401); }
         if ($write) { self::csrf(); }
         return 'user:' . $_SESSION['user_id'];
     }
 
-    public function createToken(array $input): array
+    public function createToken(array $input,string $actor): array
     {
         $scopes = array_values(array_intersect(self::SCOPES, (array)($input['scopes'] ?? [])));
         if ($scopes === []) { throw new AppException('至少选择一项 API 权限'); }
@@ -89,8 +117,21 @@ final class Auth
             $expires = gmdate('Y-m-d H:i:s', $time);
         }
         $raw = 'cfs_' . bin2hex(random_bytes(32));
-        $id = $this->db->insert('INSERT INTO api_tokens(name,token_hash,scopes,expires_at) VALUES(?,?,?,?)', [Validator::label($input['name'] ?? ''), hash('sha256', $raw), Validator::json($scopes), $expires]);
-        return ['id' => $id, 'key' => $raw, 'scopes' => $scopes];
+        $name=Validator::label($input['name']??'');
+        return $this->db->transaction(function()use($name,$raw,$scopes,$expires,$actor){
+            $id=$this->db->insert('INSERT INTO api_tokens(name,token_hash,scopes,expires_at) VALUES(?,?,?,?)',[$name,hash('sha256',$raw),Validator::json($scopes),$expires]);
+            (new Audit($this->db))->write($actor,'api_key.created','创建 API Key #'.$id);
+            return ['id'=>$id,'key'=>$raw,'scopes'=>$scopes];
+        });
+    }
+
+    public function revokeToken(int $id,string $actor):void
+    {
+        $this->db->transaction(function()use($id,$actor){
+            if($this->db->run('UPDATE api_tokens SET revoked_at=UTC_TIMESTAMP() WHERE id=? AND revoked_at IS NULL',[$id])->rowCount()){
+                (new Audit($this->db))->write($actor,'api_key.revoked','撤销 API Key #'.$id);
+            }
+        });
     }
 
     public function idempotent(string $owner, ?string $key, array $payload, callable $operation,string $route=''): array
@@ -104,7 +145,14 @@ final class Auth
         };
         $fingerprint = hash('sha256', Validator::json(['route'=>$route,'body'=>$canonicalize($payload)]));
         return $this->db->transaction(function () use ($owner, $key, $fingerprint, $operation): array {
-            $this->db->run('INSERT IGNORE INTO idempotency_requests(owner,request_key,fingerprint) VALUES(?,?,?)', [$owner, $key, $fingerprint]);
+            if($this->db->driver==='mysql'){
+                // Legacy MySQL keys may have matched case variants. Never replay those writes.
+                $legacy=$this->db->value('SELECT request_key FROM idempotency_requests WHERE owner=? AND legacy_ci=1 AND LOWER(request_key)=LOWER(?) ORDER BY request_key=? DESC LIMIT 1',[$owner,$key,$key]);
+                if($legacy!==false && $legacy!==null){$key=$legacy;}
+                $this->db->run('INSERT IGNORE INTO idempotency_requests(owner,request_key,fingerprint,legacy_ci) VALUES(?,?,?,0)',[$owner,$key,$fingerprint]);
+            }else{
+                $this->db->run('INSERT IGNORE INTO idempotency_requests(owner,request_key,fingerprint) VALUES(?,?,?)',[$owner,$key,$fingerprint]);
+            }
             $record = $this->db->one('SELECT * FROM idempotency_requests WHERE owner=? AND request_key=? FOR UPDATE', [$owner, $key]);
             if (!hash_equals($record['fingerprint'], $fingerprint)) { throw new AppException('该幂等键已经用于不同请求', 409, 'idempotency_conflict'); }
             if ($record['response_json'] !== null) {

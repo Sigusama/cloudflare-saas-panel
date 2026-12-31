@@ -46,15 +46,26 @@ final class DnsPreference
             (new ManagedOrigin($this->db))->checkSource($profile,$host,$options['source_ip']??null,$options['source_hostname']??null,$prefix);
         }
         $options['profile_guard']=array_intersect_key($profile,array_flip(['id','account_id','zone_id','zone_name','cname_target','fallback_origin']));$options['entry_guard']=$entryConfig;
+        $options['entry_version']=(int)$entry['target_version'];
         $target=!empty($entry['hostname'])?$entry['hostname']:($entry['kind']==='standard'?$profile['cname_target']:($entryTargets[0]??''));
         $desired=!empty($entry['hostname'])||$entry['kind']!=='ip'?[['name'=>$host,'type'=>'CNAME','content'=>$target,'ttl'=>60,'proxied'=>false]]:array_map(fn($ip)=>['name'=>$host,'type'=>str_contains($ip,':')?'AAAA':'A','content'=>$ip,'ttl'=>60,'proxied'=>false],$entryTargets);
         return ['options'=>$options,'after'=>[...array_values(array_filter($rrset,fn($r)=>!in_array($r['type'],['A','AAAA','CNAME'],true))),...$desired],'message'=>'确认后自动处理冲突的 CNAME、SaaS 与 TXT 验证，保留无关 DNS'];
     }
-    public function start(array $zone,array $record,array $options,string $actor):array
+    private function checkedTarget(array $options):array
     {
         $profile=$this->db->one('SELECT * FROM profiles WHERE id=? AND active=1 AND deleted_at IS NULL',[$options['profile_id']]);
         $entry=$this->db->one('SELECT * FROM entries WHERE id=? AND active=1 AND deleted_at IS NULL',[$options['entry_id']]);
-        if(!$profile||!$entry||array_intersect_key($profile,$options['profile_guard'])!==$options['profile_guard']||(new EntryAlias($this->db))->capture($entry)!=$options['entry_guard']){throw new AppException('SaaS 服务或优选目标已改变，请重新预览',409);}
+        if(!$profile||!$entry||!isset($options['profile_guard'],$options['entry_guard'],$options['entry_version'])
+            ||(int)$entry['target_version']!==$options['entry_version']
+            ||array_intersect_key($profile,$options['profile_guard'])!==$options['profile_guard']
+            ||(new EntryAlias($this->db))->capture($entry)!==$options['entry_guard']){
+            throw new AppException('SaaS 服务或优选目标已改变，请重新预览',409,'version_conflict');
+        }
+        return [$profile,$entry];
+    }
+    public function start(array $zone,array $record,array $options,string $actor):array
+    {
+        [$profile,$entry]=$this->checkedTarget($options);
         if(isset($options['adopt'])){
             $adopt=$options['adopt'];$configuration=new Configuration($this->db,new \Panel\Core\Crypto(\Panel\Core\Config::read()['key']),$this->cloud);
             $result=(new SaasAdoption($this->db,$this->cloud,$configuration))->adopt($adopt['run_id'],[...$adopt,'preview'=>false],$actor);
@@ -71,7 +82,11 @@ final class DnsPreference
     }
     public function configure(int $domain,array $options,string $actor):array
     {
-        $row=$this->db->one('SELECT * FROM domains WHERE id=?',[$domain]);
+        $this->checkedTarget($options);
+        $row=$this->db->one('SELECT * FROM domains WHERE id=? AND deleted_at IS NULL FOR UPDATE',[$domain]);
+        if(!$row||$row['status']!=='active'||(int)$row['config_version']!==($options['prepared_version']??null)){
+            throw new AppException('域名配置已更新，请刷新后重试',409,'version_conflict');
+        }
         return (new DomainService($this->db))->configure($domain,['dns_mode'=>'preferred','entry_id'=>$options['entry_id'],'expected_version'=>(int)$row['config_version'],'replace_existing'=>true,'preserve_dns_until_ready'=>true]+array_intersect_key($options,array_flip(['source_ip','source_hostname','source_prefix','approved_dns','check'])),$actor);
     }
 }

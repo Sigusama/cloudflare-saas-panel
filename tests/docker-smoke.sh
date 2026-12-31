@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 set -eu
 # Exercise an isolated, single-file deployment. Never use a developer's .env.
-unset PANEL_DATA_DIR PANEL_PORT PANEL_IMAGE PANEL_SQLITE_IMAGE API_RATE_LIMIT \
+unset PANEL_DATA_DIR PANEL_PORT PANEL_IMAGE PANEL_SQLITE_IMAGE PANEL_REQUIRE_INSTALLED PANEL_WORKER_TIMEOUT API_RATE_LIMIT \
     MYSQL_DATABASE MYSQL_USER MYSQL_PASSWORD MYSQL_ROOT_PASSWORD \
     COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -99,6 +99,11 @@ state_digest() {
 http_suite
 if [ "$driver" = sqlite ]; then test -s "$temporary/data/panel.sqlite3"; fi
 before=$(compose exec -T web php -r 'require "app/bootstrap.php"; echo hash("sha256", Panel\Core\Config::read()["key"]);')
+compose exec -T web php bin/console.php upgrade:check
+if compose exec -T -e PANEL_STORAGE=/tmp/missing-panel -e PANEL_REQUIRE_INSTALLED=1 worker php bin/console.php health:worker; then
+    echo 'Missing storage was accepted in upgrade mode.' >&2
+    exit 1
+fi
 heartbeat_before=$(compose exec -T web php -r 'require "app/bootstrap.php"; $db=new Panel\Core\Database(Panel\Core\Config::read()["db"]); echo $db->value("SELECT value FROM settings WHERE name=?",["worker_heartbeat"]) ?: "";')
 compose restart web worker
 compose up -d --wait --wait-timeout 120

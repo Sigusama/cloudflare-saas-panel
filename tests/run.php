@@ -59,7 +59,17 @@ try {
             rejects(fn()=>$installer->install($recovery),503,'recovery refuses to recreate a missing SQLite database');
             check(!is_file($sqliteFile)&&Config::read()['key']===$originalKey,'missing database recovery preserves the original key and leaves the database absent');
         } finally { rename($sqliteFile.'.saved',$sqliteFile); }
+    } else {
+        $original=Config::read();
+        rejects(fn()=>$installer->install(['db_name'=>'wrong_empty_test']+$recovery),409,'missing installation lock never authorizes switching MySQL databases');
+        check(Config::read()===$original&&!Config::installed(),'wrong database leaves config, encryption key and missing lock untouched');
     }
+    $original=file_get_contents(Config::storage('config.php'));
+    $wrong=Config::read();$wrong['key']=base64_encode(random_bytes(32));
+    try{
+        Config::atomicWrite(Config::storage('config.php'),"<?php return ".var_export($wrong,true).";");
+        rejects(fn()=>$installer->install($recovery),409,'wrong key cannot restore an installation lock');
+    }finally{Config::atomicWrite(Config::storage('config.php'),$original);}
     $installer->install($recovery);
     check(Config::installed()&&Config::read()['key']===$originalKey,'interrupted installer recovers without rotating key');
     $db=new Database(Config::read()['db']);$crypto=new Crypto(Config::read()['key']);
@@ -101,6 +111,12 @@ try {
     $repeat=$auth->idempotent('api:1','test-batch',array_reverse($input,true),fn()=>throw new RuntimeException('must not run'));
     check($result===$repeat&&(int)$db->value('SELECT COUNT(*) FROM domains')===1,'API idempotency returns original task');
     rejects(fn()=>$auth->idempotent('api:1','test-batch',$input+['other'=>true],fn()=>[]),409,'idempotency mismatch refused');
+    if($driver==='mysql'){
+        $db->run("UPDATE idempotency_requests SET legacy_ci=1 WHERE owner='api:1' AND request_key='test-batch'");
+        check($auth->idempotent('api:1','TEST-BATCH',$input,fn()=>throw new RuntimeException('legacy replay'))===$result,
+            'a pre-upgrade MySQL key still protects case-variant retries');
+        rejects(fn()=>$auth->idempotent('api:1','TEST-BATCH',['other'=>true],fn()=>[]),409,'legacy case variant cannot apply new payload');
+    }
     $id=$result['items'][0]['domain_id'];
     $dns->records['original-a']=['id'=>'original-a','name'=>'app.customer.test','type'=>'A','content'=>'8.8.8.8','ttl'=>300,'proxied'=>true,'comment'=>'existing service'];
     $dns->records['original-txt']=['id'=>'original-txt','name'=>'_acme-challenge.app.customer.test','type'=>'TXT','content'=>'other-certificate-value','ttl'=>300];
@@ -157,7 +173,7 @@ try {
     $plannedChange=$db->insert("INSERT INTO dns_changes(domain_id,job_id,account_id,zone_id,action,purpose,after_json) VALUES(?,?,?,?,'create','routing',?)",[$plannedId,$plannedJob,$account2,'zone-customer',Validator::json(['name'=>'planned.customer.test','type'=>'CNAME','content'=>'not-executed.test','ttl'=>60,'proxied'=>false,'comment'=>'test-intent'])]);
     $service->action($plannedId,'rollback','test');tick($worker,$db);
     check($db->value('SELECT state FROM dns_changes WHERE id=?',[$plannedChange])==='cancelled'&&!array_filter($dns->records,fn($r)=>$r['name']==='planned.customer.test'),'rollback cancels unexecuted intent without creating DNS');
-    $token=$auth->createToken(['name'=>'Read only','scopes'=>['domains:read']]);
+    $token=$auth->createToken(['name'=>'Read only','scopes'=>['domains:read']],'user:1');
     check(!str_contains((string)$db->value('SELECT token_hash FROM api_tokens WHERE id=?',[$token['id']]),$token['key']),'API key only stored as digest');
     $_SERVER['HTTP_AUTHORIZATION']='Bearer '.$token['key'];check($auth->identity('domains:read')==='api:'.$token['id'],'valid API scope accepted');
     rejects(fn()=>$auth->identity('domains:write',true),403,'read-only key cannot mutate');
@@ -295,5 +311,7 @@ try {
     require __DIR__.'/legacy-dns.php';
     require __DIR__.'/entry-references.php';
     require __DIR__.'/hostname-recheck.php';
+    require __DIR__.'/review-55.php';
+    require __DIR__.'/worker-watchdog.php';
     echo "\n$passed checks passed with $driver and simulated Cloudflare.\n";
 } catch (\Throwable $e) { fwrite(STDERR,$e->getMessage()."\n".$e->getTraceAsString()."\n");exit(1); }

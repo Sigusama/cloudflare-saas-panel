@@ -29,9 +29,30 @@ final class RemovalDns
         $name=$domain['hostname'];
         $last=$this->db->one("SELECT id,context_json FROM jobs WHERE domain_id=? AND status='completed'
             AND kind IN ('onboard','change','change_rollback') ORDER BY id DESC LIMIT 1",[$domain['id']]);
-        $verified=$last?JobPolicy::context($last)['verified_routing']??null:null;
-        if(is_array($verified)){return $this->withRenewalReceipts($domain,(int)$last['id'],$verified);}
+        $context=$last?JobPolicy::context($last):[];
+        $verified=$context['verified_routing']??null;
+        if(is_array($verified)){
+            // Before beta.55 a later refresh could silently replace the job's
+            // evidence. A conflicting refresh cannot supersede write receipts.
+            if(empty($context['routing_verified_at_commit'])){
+                $created=[];
+                foreach($this->db->run("SELECT action,record_id,after_json FROM dns_changes
+                    WHERE domain_id=? AND job_id=? AND account_id=? AND zone_id=?
+                    AND purpose='routing' AND state='applied' ORDER BY id",
+                    [$domain['id'],$last['id'],$domain['dns_account_id'],$domain['dns_zone_id']]) as $row){
+                    if($row['action']==='delete'){unset($created[$row['record_id']]);continue;}
+                    $created+=self::fingerprints([json_decode($row['after_json'],true,512,JSON_THROW_ON_ERROR)],$name);
+                }
+                if(array_diff_assoc($created,$verified)){
+                    throw new AppException('业务 DNS 缺失或已被外部修改，已保留现状，请同步 DNS 后核对',409,'dns_external_change');
+                }
+            }
+            return $this->withRenewalReceipts($domain,(int)$last['id'],$verified);
+        }
         $config=json_decode($domain['applied_config']??'{}',true,512,JSON_THROW_ON_ERROR);
+        if(isset($config['observed_address_records'])){
+            return self::fingerprints($config['observed_address_records'],$name);
+        }
         $incomplete=false;
         foreach($config['observed_dns']??[] as $hop){
             if(!ObservedDns::completeHop($hop)){$incomplete=true;continue;}
@@ -50,10 +71,9 @@ final class RemovalDns
             if($change['action']==='delete'){unset($known[$change['record_id']]);continue;}
             $known+=self::fingerprints([json_decode($change['after_json'],true)],$name);
         }
-        if($known){ksort($known);return $known;}
-        $cached=$this->db->value('SELECT s.records_json FROM zone_dns_snapshots s JOIN zones z ON z.id=s.zone_ref WHERE z.account_id=? AND z.cf_id=?',
-            [$domain['dns_account_id'],$domain['dns_zone_id']]);
-        return self::fingerprints(json_decode($cached?:'[]',true),$name);
+        // A cache populated by a later sync cannot prove ownership.
+        ksort($known);
+        return $known;
     }
 
     /** Older workers could recreate business records during renewal. Replay only
@@ -92,6 +112,26 @@ final class RemovalDns
         }
         ksort($new);
         return count($new)===count($desired)?$new:$known;
+    }
+
+    public static function assertCurrent(array $expected,array $records,string $hostname):void
+    {
+        $actual=self::fingerprints($records,$hostname);
+        ksort($expected);
+        if($actual!==$expected||array_filter($records,static fn($r)=>in_array($r['type'],['A','AAAA','CNAME'],true)
+            &&(empty($r['id'])||!empty($r['locked'])||!empty($r['meta']['managed_by_apps'])||!empty($r['meta']['managed_by_argo_tunnel'])))){
+            throw new AppException('业务 DNS 缺失或已被外部修改，已保留现状，请同步 DNS 后核对',409,'dns_external_change');
+        }
+    }
+
+    /** Persist the verified read in the same transaction as job completion. */
+    public function remember(int $jobId,array $records,string $hostname):void
+    {
+        $row=$this->db->one('SELECT context_json FROM jobs WHERE id=? FOR UPDATE',[$jobId]);
+        $context=JobPolicy::context($row);
+        $context['verified_routing']=self::fingerprints($records,$hostname);
+        $context['routing_verified_at_commit']=true;
+        $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$jobId]);
     }
 
     public static function signature(array $baseline):string

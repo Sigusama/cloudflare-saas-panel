@@ -28,9 +28,13 @@ final class DnsOperations
             $mode=DnsMode::validate($input['dns_mode']??null);
             if($mode==='preferred'){
                 $action='preferred';$beforeSet=$this->currentSet($zone,$before['name']);
-                if(isset($reference['expected_rrset'])&&!hash_equals(ObservedDns::fingerprint($beforeSet),$reference['expected_rrset'])){throw new AppException('同名记录已变化，请重新预览优选切换范围',409,'dns_external_change');}
                 if(!$preview&&!isset($reference['expected_rrset'])){throw new AppException('请先预览优选计划，确认完整同名记录范围');}
                 $plan=(new DnsPreference($this->db,$this->cloud))->plan($zone,$before,$beforeSet,$input);$options=$plan['options'];$after=$plan['after'];$message=$plan['message'];
+                // An opaque preview signature covers both the original RRset and the chosen destination.
+                $signature=hash('sha256',Validator::json([ObservedDns::fingerprint($beforeSet),$options]));
+                if(isset($reference['expected_rrset'])&&$signature!==$reference['expected_rrset']){
+                    throw new AppException('SaaS 服务或优选目标已改变，请重新预览',409,'version_conflict');
+                }
             }else{$options['changes']=['proxied'=>$mode==='proxied'];if($mode==='proxied'){$options['changes']['ttl']=1;}$after=[array_replace($before,$options['changes'])];}
         }else{throw new AppException('不支持的原 DNS 操作');}
         (new DnsProtection($this->db))->mutation($zone,$before,$after);
@@ -42,7 +46,7 @@ final class DnsOperations
         $unchanged=$after!==null&&ObservedDns::fingerprint($beforeSet)===ObservedDns::fingerprint($after);
         // Preferred mode can still need SaaS adoption even when the DNS targets match.
         if($action==='preferred'){$unchanged=false;}
-        $result=$review+['id'=>$reference['id'],'hostname'=>$before['name'],'expected_fingerprint'=>$reference['expected_fingerprint'],'expected_rrset'=>ObservedDns::fingerprint($beforeSet),'before'=>$beforeSet,'after'=>$after,'references'=>$references,'message'=>$message,'status'=>$unchanged?'unchanged':($preview?'ready':'queued')];
+        $result=$review+['id'=>$reference['id'],'hostname'=>$before['name'],'expected_fingerprint'=>$reference['expected_fingerprint'],'expected_rrset'=>$signature??ObservedDns::fingerprint($beforeSet),'before'=>$beforeSet,'after'=>$after,'references'=>$references,'message'=>$message,'status'=>$unchanged?'unchanged':($preview?'ready':'queued')];
         if(isset($options['changes'])){$result['changes']=$options['changes'];}
         if(!$preview&&!$unchanged){
             if($action==='preferred'){$options['approved_dns']=$beforeSet;}
@@ -94,13 +98,18 @@ final class DnsOperations
             $zone=(new ZoneRecords($this->db))->zone((int)$row['zone_ref'],true);
             (new DnsProtection($this->db))->mutation($zone,$options['selected_record']??$row['before'][0],$row['after']);
         }
-        if($row['domain_id']&&$row['job_id']){
-            $latest=$this->db->value('SELECT id FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1',[$row['domain_id']]);
-            if((int)$latest!==(int)$row['job_id']){throw new AppException('关联任务已变化，请在域名详情中核对',409);}
-            $result=(new DomainService($this->db))->action((int)$row['domain_id'],'retry',$actor,(int)$row['job_id']);
-            $row['job_id']=$result['job_id'];
-        }
         return $this->db->transaction(function()use($row,$options,$actor,$id,$readback){
+            if($row['domain_id']&&$row['job_id']){
+                $latest=$this->db->one('SELECT id,status,stage FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1 FOR UPDATE',[$row['domain_id']]);
+                if(!$latest||(int)$latest['id']!==(int)$row['job_id']){throw new AppException('关联任务已变化，请在域名详情中核对',409);}
+                // Older parents may have stopped following a paused or independently retried job.
+                $follow=in_array($latest['status'],['queued','waiting'],true)
+                    ||($latest['status']==='completed'&&$latest['stage']!=='change_restore');
+                if(!$follow){
+                    $result=(new DomainService($this->db))->action((int)$row['domain_id'],'retry',$actor,(int)$row['job_id']);
+                    $row['job_id']=$result['job_id'];
+                }
+            }
             $changed=$this->db->run("UPDATE dns_operations SET status=?,job_id=?,options_json=?,attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP()
                 WHERE id=? AND status IN ('failed','needs_attention')",[$row['domain_id']?'waiting_domain':'queued',$row['job_id'],Validator::json($options),$id]);
             if(!$changed->rowCount()){throw new AppException('只有失败或待处理的 DNS 任务可以重试',409);}
@@ -322,28 +331,47 @@ final class DnsOperations
         $preference=new DnsPreference($this->db,$this->cloud);
         if(!$op['domain_id']){
             ObservedDns::assertSame($before,$this->currentSet($zone,$op['hostname']),$op['hostname']);
-            $result=$this->db->transaction(function()use($preference,$zone,$options,$op){$result=$preference->start($zone,$options['selected_record'],$options,$op['actor']);$this->db->run("UPDATE dns_operations SET domain_id=?,job_id=?,status='waiting_domain',run_at=UTC_TIMESTAMP() WHERE id=?",[$result['domain_id'],$result['job_id'],$op['id']]);return $result;});
+            $this->db->transaction(function()use($preference,$zone,$options,$op){
+                $result=$preference->start($zone,$options['selected_record'],$options,$op['actor']);
+                $options['prepared_version']=(int)$this->db->value('SELECT config_version FROM domains WHERE id=?',[$result['domain_id']]);
+                $this->db->run("UPDATE dns_operations SET domain_id=?,job_id=?,options_json=?,status='waiting_domain',run_at=UTC_TIMESTAMP() WHERE id=?",
+                    [$result['domain_id'],$result['job_id'],Validator::json($options),$op['id']]);
+            });
             return true;
         }
         $domain=$this->db->one('SELECT * FROM domains WHERE id=? AND deleted_at IS NULL',[$op['domain_id']]);if(!$domain){throw new AppException('优选转换的本地记录不存在',409);}
         if($op['job_id']){
             $job=$this->db->one('SELECT * FROM jobs WHERE id=?',[$op['job_id']]);
+            if(!$job||(int)$job['domain_id']!==(int)$domain['id']){
+                throw new AppException('关联任务已变化，请在域名详情中核对',409);
+            }
             if($job['stage']==='change_restore'&&$job['status']==='completed'){
                 throw new AppException($job['last_error']?:'优选切换已撤销，请重新核对',409,'change_restored');
             }
-            if(in_array($job['status'],['failed','needs_attention','paused','cancelled'],true)){throw new AppException('优选任务需处理：'.($job['last_error']??$job['status']),409);}
+            if(in_array($job['status'],['failed','needs_attention','cancelled'],true)){throw new AppException('优选任务需处理：'.($job['last_error']??$job['status']),409);}
             if($job['status']!=='completed'){$this->db->run("UPDATE dns_operations SET run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 3 SECOND) WHERE id=?",[$op['id']]);return false;}
         }
         if($domain['status']!=='active'){throw new AppException('原有 SaaS 检查未就绪，原解析保持，需先处理检查结果',409);}
-        $changed=$this->db->transaction(fn()=>$preference->configure((int)$domain['id'],$options,$op['actor']));
-        if(!empty($changed['job_id'])){$this->db->run("UPDATE dns_operations SET job_id=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 3 SECOND) WHERE id=?",[$changed['job_id'],$op['id']]);return true;}
+        // Once delegated, a completed change must never be submitted a second time.
+        if(($job['kind']??null)!=='change'){
+            $delegated=$this->db->transaction(function()use($preference,$domain,$options,$op){
+                $changed=$preference->configure((int)$domain['id'],$options,$op['actor']);
+                if(empty($changed['job_id'])){return false;}
+                $this->db->run("UPDATE dns_operations SET job_id=?,run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 3 SECOND) WHERE id=?",[$changed['job_id'],$op['id']]);
+                return true;
+            });
+            if($delegated){return true;}
+        }
         // Refresh after the delegated domain task, while already holding this zone's DNS lock.
         try{(new ZoneDns($this->db))->refreshLocked($zone,$this->cloud,'worker');}
         catch(AppException $e){
             // The switch has already succeeded. A read failure must not requeue a cloud mutation.
             (new Audit($this->db))->write('worker','dns.refresh_pending','优选已切换，完整同步未完成，请重新同步全部 DNS',(int)$domain['id'],$op['job_id']?(int)$op['job_id']:null);
         }
-        $this->db->run("UPDATE dns_operations SET status='completed',last_error=NULL WHERE id=?",[$op['id']]);
-        (new Audit($this->db))->write('worker','dns.preferred_completed','原有 DNS 已切换优选并验证：'.$op['hostname'],(int)$domain['id'],$op['job_id']?(int)$op['job_id']:null);return true;
+        $this->db->writeWithRetry(function()use($op,$domain){
+            $this->db->run("UPDATE dns_operations SET status='completed',last_error=NULL WHERE id=?",[$op['id']]);
+            (new Audit($this->db))->write('worker','dns.preferred_completed','原有 DNS 已切换优选并验证：'.$op['hostname'],(int)$domain['id'],$op['job_id']?(int)$op['job_id']:null);
+        });
+        return true;
     }
 }

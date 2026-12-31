@@ -274,14 +274,21 @@ final class DomainService
             if (DnsMode::preferred($target)&&$domain['hostname']===$target['profile']['zone_name']) { throw new AppException('SaaS Zone 根域名不能使用优选接入'); }
             $configs->assertAvailable($target,(int)$domain['dns_account_id']);
             if (DomainConfig::equivalent($before,$target)) { return ['changed'=>false,'domain_id'=>$id,'config_version'=>(int)$domain['config_version']]; }
+            $routing=(new RemovalDns($this->db))->baseline($domain);
+            $entryVersion=(int)$this->db->value('SELECT target_version FROM entries WHERE id=?',[$target['entry']['id']]);
+            $signature=hash('sha256',Validator::json([$routing,$target['profile'],$target['entry'],$entryVersion,$target['dns_mode'],$prefix]));
+            if(isset($input['expected_rrset'])&&$signature!==$input['expected_rrset']){
+                throw new AppException('域名配置已更新，请刷新后重试',409,'version_conflict');
+            }
             $job=$this->queue($id,'change','change_precheck');
             $change=$this->db->insert('INSERT INTO domain_changes(domain_id,job_id,from_config,to_config) VALUES(?,?,?,?)',[$id,$job,Validator::json($before),Validator::json($target)]);
-            $context=['change_id'=>$change,'source_config_version'=>(int)$domain['config_version'],'replace_existing'=>Validator::boolean($input['replace_existing']??false),'preserve_dns_until_ready'=>Validator::boolean($input['preserve_dns_until_ready']??false)];
+            $context=['change_id'=>$change,'approved_routing'=>$routing,'source_config_version'=>(int)$domain['config_version'],'replace_existing'=>Validator::boolean($input['replace_existing']??false),'preserve_dns_until_ready'=>Validator::boolean($input['preserve_dns_until_ready']??false)];
+            if(DnsMode::preferred($target)){$context['entry_version']=$entryVersion;}
             if(isset($input['approved_dns'])){if(!is_array($input['approved_dns'])){throw new AppException('DNS 确认基线格式不正确');}$context['approved_dns']=$input['approved_dns'];}
             $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job]);
             $this->markQueued($id,'change');
             (new Audit($this->db))->write($actor,'domain.change_queued','切换 DNS 模式/入口/回源：'.$target['dns_mode'].'，变更 #'.$change,$id,$job);
-            return ['changed'=>true,'domain_id'=>$id,'job_id'=>$job,'change_id'=>$change];
+            return ['changed'=>true,'domain_id'=>$id,'job_id'=>$job,'change_id'=>$change,'expected_rrset'=>$signature];
         });
     }
     /** A failed first installation must never run normal active-record deletion. */

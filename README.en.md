@@ -19,7 +19,7 @@
 A PHP panel for Cloudflare for SaaS. Manage custom hostnames, DNS records, TXT validation, entry hostnames, and origin settings in one place. New installations can use MySQL or SQLite.
 
 > [!IMPORTANT]
-> **[0.1.0-beta.54](CHANGELOG.md)** The Worker reconciles interrupted DNS deletions with read-only requests. In the audit log, select **Errors and interrupted operations only** and open a `dns.recovery` task to see its recovery count, reason and UTC time. Manual retries preserve the recovery history.
+> **[0.1.0-beta.55](CHANGELOG.md)** Record changes and deletions check DNS identities and contents. Preview any stale preferred routing plan again. Administrators must sign in again after upgrading. Independent API keys remain valid.
 
 <a id="preview"></a>
 
@@ -106,11 +106,11 @@ Cloudflare is the only implemented DNS provider. DNSPod and other providers are 
 
 The pull commands below require a published tag. Check [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases) or [build from source](docs/DEPLOYMENT.md#local-build) if the tag is pending.
 
-Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.54/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
+Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.55/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
 
 ```sh
 mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.54/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.55/compose.yaml
 ```
 
 ### SQLite (default)
@@ -140,7 +140,7 @@ Copy the one-time token from the Web logs, open `http://localhost:8080/install` 
 
 ## Upgrade and keep your data
 
-Fully migrated beta.45 through beta.53 installations need no new columns or table conversions. Let pending writes finish and stop both Web and Worker before upgrading them together. Keep the volumes, application key and `.env`. Docker applies pending migrations at Web startup. For manual installations, back up the database, run `php bin/console.php migrate`, then run `php bin/console.php check`. Missing migrations pause processing and the error lists the missing files. If the entry version column disagrees with the migration history, verify your backup before restoring the database.
+From beta.54, MySQL requires migration 011 with ALTER privileges. SQLite needs no new migration. Let in-flight writes finish, run `docker compose stop worker web`, and back up the data before updating both services. Keep your original project name, data mounts and `.env`. Manual installations should run `php bin/console.php upgrade:check`, `php bin/console.php migrate`, then `php bin/console.php check`.
 
 Retry an unresolved DNS deletion from its original task. The panel keeps previous audit events and checks the original record ID. If the record still exists, sync DNS and review a new preview before deleting it. After upgrading, sync all DNS records in both the entry and target zones before previewing cleanup again.
 
@@ -149,7 +149,7 @@ Back up `.env`, the Compose file and your data. Keep the original directory, pro
 - **SQLite** Stop Web and worker before backing up the entire `./data` directory or your custom `PANEL_DATA_DIR`. The previous `PANEL_SQLITE_IMAGE` setting still works if `PANEL_IMAGE` is unset.
 - **MySQL** Back up the database and private configuration. For the previous default volumes, keep your original passwords and add both `COMPOSE_PROFILES=mysql` and `PANEL_DATA_DIR=panel_storage` to the existing `.env` before the first start. Avoid `docker compose down -v`, which deletes volumes.
 
-Set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.54` in the existing `.env` and run the following commands.
+Use the updated `compose.yaml` and set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.55` and `PANEL_REQUIRE_INSTALLED=1` in the original `.env`. Use this flag only on existing installations so a missing storage mount stops the upgrade.
 
 ```sh
 docker compose pull
@@ -306,7 +306,7 @@ The detailed documents below are currently maintained in Simplified Chinese.
 
 ## Testing and development
 
-Run `node tests/browser-init.js` for full dashboard initialization checks and `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.54`.
+Run `node tests/browser-init.js` for full dashboard initialization checks and `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.55`.
 
 Run `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` to verify SQLite installation and persistence. Version-specific results are recorded in the [verification status](docs/IMPLEMENTATION_STATUS.md). CI results for published commits are available in [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml).
 

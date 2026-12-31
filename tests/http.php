@@ -307,6 +307,7 @@ try {
     require __DIR__.'/http-dns-actions.php';
     require __DIR__.'/http-api-review.php';
     require __DIR__.'/http-panel-settings.php';
+    require __DIR__.'/http-review-55.php';
     requestHttp('/api/admin/tokens/'.$writeKeyResult['json']['data']['id'].'/revoke','POST',[],$headers);
     expectHttp(requestHttp('/assets/app.css')['status']===200,'stylesheet available');
     expectHttp(requestHttp('/assets/app.js')['status']===200,'script available');

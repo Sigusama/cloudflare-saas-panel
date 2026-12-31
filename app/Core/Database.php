@@ -234,11 +234,14 @@ final class Database
             throw new AppException('数据库缺少迁移 '.implode(', ',$missing).'，请备份后执行 php bin/console.php migrate',503,'migration_required');
         }
         // A restored migration ledger alone cannot prove entry versions survived.
-        try{$this->run('SELECT target_version FROM entries WHERE 1=0');}
+        try{
+            $this->run('SELECT target_version FROM entries WHERE 1=0');
+            if($this->driver==='mysql'){$this->run('SELECT legacy_ci FROM idempotency_requests WHERE 1=0');}
+        }
         catch(\PDOException $e){
             if(!in_array((int)($e->errorInfo[1]??0),[1054,1146],true)
                 &&!($this->driver==='sqlite'&&preg_match('/no such (column|table): (target_version|entries)/',$e->getMessage()))){throw $e;}
-            throw new AppException('入口版本字段与迁移记录不一致，请核对数据库备份后恢复',503,'schema_mismatch');
+            throw new AppException('数据库字段与迁移记录不一致，请核对数据库备份后恢复',503,'schema_mismatch');
         }
     }
 

@@ -24,6 +24,9 @@ final class Kernel
         $method=$_SERVER['REQUEST_METHOD']??'GET';
         try {
             $installed=Config::installed();
+            if(!$installed&&getenv('PANEL_REQUIRE_INSTALLED')==='1'){
+                throw new AppException('请先安装',503,'not_installed');
+            }
             $config=$installed?Config::read():[];
             Auth::session(str_starts_with($config['app_url']??'','https://')||($_SERVER['HTTPS']??'')==='on',$config['key']??Config::storage());
             if ($path==='/health') {
@@ -53,7 +56,7 @@ final class Kernel
             }
             if ($path==='/logout'&&$method==='POST') { Auth::csrf();$_SESSION=[];session_destroy();$this->json(['redirect'=>'/login']);return; }
             if ($path==='/') {
-                if (empty($_SESSION['user_id'])) { header('Location: /login');return; }
+                if (!$auth->signedIn()) { header('Location: /login');return; }
                 $this->view('panel');return;
             }
             if (!str_starts_with($path,'/api/')) { throw new AppException('页面不存在',404); }
@@ -185,15 +188,11 @@ final class Kernel
                 if (preg_match('#^/api/admin/accounts/(\d+)/sync$#D',$path,$m)&&$method==='POST') { $this->json($configuration->sync((int)$m[1]));return; }
                 if (preg_match('#^/api/admin/profiles/(\d+)/(check|setup)$#D',$path,$m)&&$method==='POST') { $this->json($configuration->profileCheck((int)$m[1],$m[2]==='setup',$actor));return; }
                 if ($path==='/api/admin/tokens'&&$method==='GET') { $this->json(['items'=>$db->all('SELECT id,name,scopes,expires_at,revoked_at,last_used_at,created_at FROM api_tokens ORDER BY id DESC')]);return; }
-                if ($path==='/api/admin/tokens'&&$method==='POST') { $result=$auth->createToken($input);(new Audit($db))->write($actor,'api_key.created','创建 API Key #'.$result['id']);$this->json($result,201);return; }
-                if (preg_match('#^/api/admin/tokens/(\d+)/revoke$#D',$path,$m)&&$method==='POST') { $db->run('UPDATE api_tokens SET revoked_at=UTC_TIMESTAMP() WHERE id=?',[(int)$m[1]]);(new Audit($db))->write($actor,'api_key.revoked','撤销 API Key #'.$m[1]);$this->json(['revoked'=>true]);return; }
+                if ($path==='/api/admin/tokens'&&$method==='POST') { $this->json($auth->createToken($input,$actor),201);return; }
+                if (preg_match('#^/api/admin/tokens/(\d+)/revoke$#D',$path,$m)&&$method==='POST') { $auth->revokeToken((int)$m[1],$actor);$this->json(['revoked'=>true]);return; }
                 if ($path==='/api/admin/password'&&$method==='POST') {
-                    $user=$db->one('SELECT * FROM users WHERE id=?',[$_SESSION['user_id']]);
-                    $newPassword=(string)($input['password']??'');
-                    if (!password_verify((string)($input['current_password']??''),$user['password_hash'])||strlen($newPassword)<12||strlen($newPassword)>72) { throw new AppException('原密码不正确，或新密码长度不在 12 至 72 字节内'); }
-                    $db->run('UPDATE users SET password_hash=? WHERE id=?',[password_hash($input['password'],PASSWORD_DEFAULT),$user['id']]);
-                    (new Audit($db))->write($actor,'auth.password_changed','管理员密码已更新');
-                    session_regenerate_id(true);$this->json(['changed'=>true]);return;
+                    $auth->changePassword($input,$actor);
+                    $this->json(['changed'=>true]);return;
                 }
             }
             throw new AppException('接口不存在或请求方法不正确',404);

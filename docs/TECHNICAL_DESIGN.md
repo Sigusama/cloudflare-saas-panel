@@ -1,6 +1,12 @@
 # 技术方案
 
-对应应用版本 `0.1.0-beta.54`。本页说明当前代码的模块职责、数据与任务设计。功能概览见 [README](../README.md)，接口约定见 [API](API.md)，实际验证范围见 [验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.55`。本页说明当前代码的模块职责、数据与任务设计。功能概览见 [README](../README.md)，接口约定见 [API](API.md)，实际验证范围见 [验证状态](IMPLEMENTATION_STATUS.md)。
+
+## 变更授权和审计
+
+预览返回的 expected_rrset 是不透明的确认值。优选计划绑定已读取的记录和入口版本，确认后再次核对目标，委托任务和父操作在一个事务内关联。纳管模式切换在预检时比较已授权的记录 ID 和完整指纹。最终核验与任务完成、审计和 verified_routing 在同一事务提交。后续刷新只能更新显示缓存。
+
+MySQL 迁移 011 将请求键改为二进制排序规则，已有行以 legacy_ci 标识，继续按历史大小写规则防止重放。新写入的键按精确值匹配。
 
 ## 原生 DNS 删除的 Worker 中断恢复
 
@@ -12,7 +18,7 @@ Worker 在获取执行锁和主域名锁后复查任务。删除前将 `worker_s
 
 ## 数据库兼容与原生 DNS 删除恢复
 
-Web、健康检查、CLI 和 Worker 使用 `Database::requireCurrentSchema()` 校验迁移清单，并检查入口版本字段。旧 MySQL 的 `entry_routes`、`managed_sources` 可能继承与其他表不同的排序规则。新建表明确使用 utf8mb4，跨表主机名和 Zone ID 按字节匹配。两类清理凭据分别读取，在 PHP 按来源、Zone 和记录 ID 合并。升级无需重写已有表。
+Web、健康检查、CLI 和 Worker 使用 `Database::requireCurrentSchema()` 校验迁移清单，并检查入口版本字段及 MySQL 旧幂等键标记。旧 MySQL 的 `entry_routes`、`managed_sources` 可能继承与其他表不同的排序规则。新建表明确使用 utf8mb4，跨表主机名和 Zone ID 按字节匹配。两类清理凭据分别读取，在 PHP 按来源、Zone 和记录 ID 合并。这些比较无需修改已有主机名列的排序规则。MySQL 幂等键单独使用迁移 011。
 
 原生 DNS 删除前，`write_planned` 和 `del{操作编号}` 保护标记在同一事务中保存。保护覆盖目标区和联动入口所在区。待核对时隐藏旧记录 ID，保留可查看的任务。Worker 重启后先读原 ID。确认缺失后再读取同名记录，保留其他 ID。旧记录仍存在且内容已变化，或达到上限仍可见时，停止自动处理，要求重新同步并预览。
 

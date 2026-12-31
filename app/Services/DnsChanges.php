@@ -42,32 +42,42 @@ final class DnsChanges
                     throw new AppException('定时复查发现未完成的路由写入，已停止，请核对 DNS',409,'dns_external_change');
                 }
             }
+            $found=null;
             if ($change['action'] === 'create') {
                 $records = $dns->records($change['zone_id'], $after['name']);
-                $found = null;
                 foreach ($records as $record) {
                     if (($record['comment'] ?? '') === $after['comment'] && self::same($record,$after)) { $found=$record; break; }
                 }
                 if (!$found&&!$execute) { $this->db->run("UPDATE dns_changes SET state='cancelled' WHERE id=?",[$change['id']]);continue; }
                 if (!$found) { $found=$dns->create($change['zone_id'],$after); }
-                $this->db->run("UPDATE dns_changes SET state='applied',record_id=?,after_json=? WHERE id=?", [$found['id'], Validator::json($found),$change['id']]);
             } else {
                 $current=$dns->get($change['zone_id'],$change['record_id']);
                 if ($current!==null&&!$execute) { $this->db->run("UPDATE dns_changes SET state='cancelled' WHERE id=?",[$change['id']]);continue; }
                 if ($current !== null && ObservedDns::fingerprint([$current])!==ObservedDns::fingerprint([$before])) { throw new AppException('计划删除的 DNS 已被外部修改，请检查：'.$before['name']); }
                 if ($current !== null) { $dns->delete($change['zone_id'],$change['record_id']); }
-                $this->db->run("UPDATE dns_changes SET state='applied' WHERE id=?", [$change['id']]);
             }
-            $this->audit->write('worker','dns.'.$change['action'],'DNS '.$change['action'].' '.($after['name']??$before['name']), (int)$domain['id'], (int)$job['id']);
+            // Keep the durable plan until both receipt and audit commit. A
+            // subsequent poll can find a successful create by its intent tag.
+            $this->db->writeWithRetry(function()use($found,$change,$domain,$job,$after,$before){
+                $saved=$found!==null
+                    ?$this->db->run("UPDATE dns_changes SET state='applied',record_id=?,after_json=? WHERE id=? AND state='planned'",[$found['id'],Validator::json($found),$change['id']])
+                    :$this->db->run("UPDATE dns_changes SET state='applied' WHERE id=? AND state='planned'",[$change['id']]);
+                if($saved->rowCount()){
+                    $this->audit->write('worker','dns.'.$change['action'],'DNS '.$change['action'].' '.($after['name']??$before['name']), (int)$domain['id'], (int)$job['id']);
+                }
+            });
         }
     }
     private function mutation(array $domain,array $job,DnsProvider $dns,string $zone,string $action,string $purpose,?array $before,?array $after): array
     {
-        $id=$this->db->insert('INSERT INTO dns_changes(domain_id,job_id,account_id,zone_id,record_id,action,purpose,before_json,after_json) VALUES(?,?,?,?,?,?,?,?,?)',[$domain['id'],$job['id'],$domain['dns_account_id'],$zone,$before['id']??null,$action,$purpose,$before?Validator::json($before):null,$after?Validator::json($after):null]);
-        if ($action==='create') {
-            $after['comment']='cf-saas-panel:domain:'.$domain['id'].':change:'.$id;
-            $this->db->run('UPDATE dns_changes SET after_json=? WHERE id=?',[Validator::json($after),$id]);
-        }
+        $id=$this->db->transaction(function()use($domain,$job,$zone,$action,$purpose,$before,$after){
+            $id=$this->db->insert('INSERT INTO dns_changes(domain_id,job_id,account_id,zone_id,record_id,action,purpose,before_json,after_json) VALUES(?,?,?,?,?,?,?,?,?)',[$domain['id'],$job['id'],$domain['dns_account_id'],$zone,$before['id']??null,$action,$purpose,$before?Validator::json($before):null,$after?Validator::json($after):null]);
+            if ($action==='create') {
+                $after['comment']='cf-saas-panel:domain:'.$domain['id'].':change:'.$id;
+                $this->db->run('UPDATE dns_changes SET after_json=? WHERE id=?',[Validator::json($after),$id]);
+            }
+            return $id;
+        });
         $this->reconcile($domain,$job,$dns);
         return $this->db->one('SELECT * FROM dns_changes WHERE id=?',[$id]);
     }
@@ -100,8 +110,10 @@ final class DnsChanges
     private function rememberTxt(array $domain,array $job,string $zone,string $name,string $value,string $purpose,string $id,bool $owned):void
     {
         $fingerprint=hash('sha256',$purpose.'|'.$name.'|'.$value);
-        $this->db->run("INSERT INTO verification_records(domain_id,purpose,name,value,fingerprint,zone_id,record_id,owned,status) VALUES(?,?,?,?,?,?,?,?,'present') ON DUPLICATE KEY UPDATE record_id=VALUES(record_id),owned=VALUES(owned),status='present'",[$domain['id'],$purpose,$name,$value,$fingerprint,$zone,$id,$owned?1:0]);
-        $this->audit->write('worker',$owned?'txt.created':'txt.reused',($owned?'已创建':'复用原有').' TXT：'.$name,(int)$domain['id'],(int)$job['id']);
+        $this->db->transaction(function()use($domain,$purpose,$name,$value,$fingerprint,$zone,$id,$owned,$job){
+            $this->db->run("INSERT INTO verification_records(domain_id,purpose,name,value,fingerprint,zone_id,record_id,owned,status) VALUES(?,?,?,?,?,?,?,?,'present') ON DUPLICATE KEY UPDATE record_id=VALUES(record_id),owned=VALUES(owned),status='present'",[$domain['id'],$purpose,$name,$value,$fingerprint,$zone,$id,$owned?1:0]);
+            $this->audit->write('worker',$owned?'txt.created':'txt.reused',($owned?'已创建':'复用原有').' TXT：'.$name,(int)$domain['id'],(int)$job['id']);
+        });
     }
     /** A TXT create can succeed even if its response is lost and the next GET is already active. */
     public function recoverValidation(array $domain,array $job,DnsProvider $dns):void
@@ -172,6 +184,7 @@ final class DnsChanges
         }
         foreach ($desired as $want) {
             $current=$dns->records($domain['dns_zone_id'],$domain['hostname']);
+            if($baseline!==null){$this->assertRoutingBaseline($job,$baseline,$current);}
             if (!array_filter($current,static fn($r):bool=>self::same($r,$want))) { $this->mutation($domain,$job,$dns,$domain['dns_zone_id'],'create','routing',null,$want); }
         }
     }

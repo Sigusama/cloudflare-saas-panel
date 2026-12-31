@@ -8,7 +8,7 @@ use Panel\Services\{AccountCleanup,Cloud};
 // run.php has just installed a new, dedicated database. Never change a user schema.
 (function(Database $db,Crypto $crypto){
     $files=array_map('basename',$db->migrationFiles());
-    $first=$files[0];$last=end($files);
+    $first=$files[0];$last=$db->driver==='sqlite'?'002_entry_target_version.sql':'010_entry_target_version.sql';
     $fresh=new Database(Config::read()['db']);
     $worker=new Worker($fresh,new Cloud($fresh,$crypto));
     $history=$db->all('SELECT * FROM audit_logs ORDER BY id');

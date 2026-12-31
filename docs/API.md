@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.54`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.55`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -15,6 +15,10 @@ Swagger Editor 选择导入本地文件；Postman 选择 Import → File 或安�
 规范包含权限范围、分页、语言、幂等键、异步任务、错误响应、批量预览和确认。接口成功接收不代表 DNS 或证书已经生效；批量与多域名创建还需逐条检查 items 的失败结果。
 
 CI 使用固定版本校验器验证规范，并将隔离安装实际的 HTTP 请求 / 响应逐条对照；全部 21 个操作必须有成功用例，含 DNS 任务详情及重试。实际通过计数见[验证状态](IMPLEMENTATION_STATUS.md)。
+
+## 变更确认与管理员会话
+
+批量切换模式或删除时，请将每条预览返回的 `expected_rrset` 原样带回。该值可能同时绑定记录指纹、入口版本和优选配置，请勿自行计算。入口变更、DNS 被替换时重新读取并预览。关联域名任务暂停期间，外层 DNS 任务维持 `waiting_domain`。改密后其他管理员会话需要重新登录，已签发的 API Key 独立撤销。
 
 ## 面板自身的访问地址
 
@@ -306,7 +310,7 @@ GET /api/v1/logs?domain_id=42&job_id=123&errors_only=1&page=1&per_page=30
 Authorization: Bearer <API_KEY>
 ```
 
-- `errors_only=1` 返回 `job.error`、`dns.error`、`dns.recovery`（接手中断的 DNS 删除）和 `change.auto_restore`。传 `0` 或省略时返回所有匹配事件。任务成功后仍可查历史事件。可用 `GET /api/v1/logs?errors_only=1&event=dns.recovery&hostname=app.example.com` 查找某个域名的中断恢复记录。
+- `errors_only=1` 返回 `job.error`、`dns.error`、`dns.recovery`（接手中断的 DNS 删除）、`worker.timeout` 和 `change.auto_restore`。传 `0` 或省略时返回所有匹配事件。任务成功后仍可查历史事件。可用 `GET /api/v1/logs?errors_only=1&event=dns.recovery&hostname=app.example.com` 查找某个域名的中断恢复记录。
 - 各条件取交集。指定 `domain_id` 和 `job_id` 后，其他域名的任务或没有任务编号的日志均不匹配。省略 `job_id` 可查看该域名的全部任务和未关联任务的事件。
 - 结果按日志 ID 降序排列，`data.total` 是筛选后的总数。翻页时把第一页 `data.items[0].id` 作为 `max_id`，其余筛选条件保持不变。例如首条日志编号为 920，第二页追加 `&max_id=920` 并改为 `page=2`。上限包含 920，后来追加的更大编号不会挤动旧页。刷新时去掉上限并从第一页开始。
 - `domain_id`、`job_id` 和 `max_id` 使用正整数。无效编号或无效的 `errors_only` 值返回 HTTP 422。
@@ -533,7 +537,7 @@ Web 每次最多选择 20 条，逐条预览并仅确认通过项；每条确认
 | 429 | 超过限制，按 Retry-After 重试 |
 | 500 / 503 | 服务错误或未安装，不返回敏感内部配置 |
 
-幂等键在同一 API Key 范围内生效，并绑定 HTTP 方法和路径。相同键、相同路径与内容返回原结果；跨路径或内容不同返回 409。创建、切换、任务控制和移除接口均支持幂等。API Key 默认每分钟限制 60 次，可用 `API_RATE_LIMIT` 调整（10 至 1000）；响应包含 X-RateLimit-Limit、X-RateLimit-Remaining、X-RateLimit-Reset，超限返回 Retry-After。GET 不修改云端业务资源，但会记录 API 调用审计。
+幂等键在同一 API Key 范围内生效，并绑定 HTTP 方法和路径。相同键、相同路径与内容返回原结果；跨路径或内容不同返回 409。新键区分大小写。早期 MySQL 的旧键继续按原规则阻止重复执行。原生 DNS 任务的 retry 接口不支持幂等键，重复排队会返回 409。API Key 默认每分钟限制 60 次，可用 `API_RATE_LIMIT` 调整（10 至 1000）；响应包含 X-RateLimit-Limit、X-RateLimit-Remaining、X-RateLimit-Reset，超限返回 Retry-After。GET 不修改云端业务资源，但会记录 API 调用审计。
 
 ## TXT 清理状态
 

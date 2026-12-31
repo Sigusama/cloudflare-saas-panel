@@ -7,6 +7,24 @@ use Panel\Core\{Config, Database, AppException, Validator};
 
 final class Installer
 {
+    /** Verify a mounted installation before any schema or application writes. */
+    public static function verifyInstallation(Database $db,string $key,bool $allowPartial=false):bool
+    {
+        $crypto=new \Panel\Core\Crypto($key);
+        $mismatch=new AppException('安装数据与原配置不匹配，请恢复配套的配置文件、密钥和数据库',409,'installation_mismatch');
+        try{
+            $owner=$db->value("SELECT value FROM settings WHERE name='installation_key_id'");
+            $installed=$db->value("SELECT value FROM settings WHERE name='installed_at'");
+            $users=(int)$db->value('SELECT COUNT(*) FROM users');
+            $sample=$db->value("SELECT token_encrypted FROM accounts WHERE token_encrypted<>'' LIMIT 1");
+        }catch(\PDOException){throw $mismatch;}
+        if($owner!==false&&!hash_equals($owner,hash('sha256',$key))){throw $mismatch;}
+        if($sample){$crypto->decrypt($sample);}
+        if($installed&&$users>0){return true;}
+        if($allowPartial&&$owner&&!$installed&&!$users&&!$sample){return false;}
+        throw $mismatch;
+    }
+
     public function drivers(): array
     {
         $available = class_exists(\PDO::class) ? \PDO::getAvailableDrivers() : [];
@@ -70,8 +88,16 @@ final class Installer
             'password' => (string)($input['db_password'] ?? ''),
         ];
         $hasConfig = is_file(Config::storage('config.php'));
-        if ($hasConfig && (Config::read()['db']['driver'] ?? 'mysql') !== $driver) {
-            throw new AppException('恢复安装时请选择原数据库类型', 409);
+        $recoverError=new AppException('安装数据与原配置不匹配，请恢复配套的配置文件、密钥和数据库',409,'installation_mismatch');
+        if(!$hasConfig&&is_file(Config::storage('installed.lock'))){throw $recoverError;}
+        if($hasConfig){
+            // A missing lock does not grant permission to create a new database or rotate the key.
+            $saved=Config::read();
+            if(($saved['db']['driver']??'mysql')!==$driver){throw new AppException('恢复安装时请选择原数据库类型',409);}
+            if(!isset($saved['key'],$saved['db'],$saved['app_url'])||!is_string($saved['key'])
+                ||!is_array($saved['db'])||array_replace($saved['db'],$database)!==$saved['db']
+                ||count($saved['db'])!==count($database)){throw $recoverError;}
+            $database=$saved['db'];
         }
         // An existing SQLite configuration already owns a database and encryption key.
         try { $db = new Database($database, !$hasConfig); }
@@ -79,18 +105,26 @@ final class Installer
         if (!$db->acquireLock('cf_panel_install')) { throw new AppException('另一个安装请求正在执行', 409); }
         try {
             if (Config::installed()) { throw new AppException('站点已经安装', 409); }
-            $db->migrate();
-            if ((int)$db->value('SELECT COUNT(*) FROM users') > 0) {
-                if (is_file(Config::storage('config.php'))&&Config::read()['db']===$database&&$db->value("SELECT value FROM settings WHERE name='installed_at'")) {
-                    new \Panel\Core\Crypto(Config::read()['key']);
+            if($hasConfig){
+                // Inspect the original installation before applying any migration.
+                if(self::verifyInstallation($db,$saved['key'],true)){
+                    $db->migrate();
                     Config::atomicWrite(Config::storage('installed.lock'),gmdate('c'));
                     @unlink($file);
                     return;
                 }
-                throw new AppException('数据库中已有管理员，请恢复原配置文件，不能覆盖安装', 409);
+                // Only resume our own interrupted first install, before admin creation.
+                $db->requireCurrentSchema();
+            }else{
+                $db->migrate();
+                if ((int)$db->value('SELECT COUNT(*) FROM users')>0||$db->value("SELECT value FROM settings WHERE name='installed_at'")
+                    ||$db->value('SELECT COUNT(*) FROM accounts')){
+                    throw new AppException('数据库中已有管理员，请恢复原配置文件，不能覆盖安装', 409);
+                }
+                $config = ['db' => $database, 'key' => base64_encode(random_bytes(32)), 'app_url' => $url];
+                $db->run("INSERT INTO settings(name,value) VALUES('installation_key_id',?) ON DUPLICATE KEY UPDATE value=VALUES(value)",[hash('sha256',$config['key'])]);
+                Config::atomicWrite(Config::storage('config.php'), "<?php\nreturn " . var_export($config, true) . ";\n");
             }
-            $config = ['db' => $database, 'key' => base64_encode(random_bytes(32)), 'app_url' => $url];
-            Config::atomicWrite(Config::storage('config.php'), "<?php\nreturn " . var_export($config, true) . ";\n");
             $db->transaction(function () use ($db, $username, $password): void {
                 $db->run('INSERT INTO users(username,password_hash) VALUES(?,?)', [$username, password_hash($password, PASSWORD_DEFAULT)]);
                 $db->run("INSERT INTO settings(name,value) VALUES('installed_at',?)", [gmdate('c')]);
