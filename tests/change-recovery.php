@@ -129,5 +129,17 @@ use Panel\Services\{BulkRecords,Diagnostics,DnsOperations,JobPolicy,ObservedDns,
             &&$events('job.error')===($scenario==='normal'?2:3)&&$events('dns.error')===($scenario==='normal'?1:2)
             &&!$events('change.completed')&&!$events('dns.preferred_completed'),'each failure and restoration recorded once '.$scenario);
         check($audit()===$done,'three extra polls produce no duplicate audit events '.$scenario);
+        if($scenario==='normal'){
+            $next=$service->action($id,'retry','test',$jid,'completed')['job_id'];
+            $parent=$ops->detail($oid);
+            check($next!==$jid&&$job($next)['status']==='queued'&&(int)$parent['job_id']===$next
+                &&$parent['status']==='waiting_domain'&&$parent['last_error']===null&&$service->detail($id)['last_error']===null
+                &&$job($jid)['last_error']===$expected&&array_slice($audit(),0,count($done))===$done,
+                'domain retry after restoration rebinds the original parent and preserves the old child failure');
+            check(!$events('dns.retry')&&(int)$db->value("SELECT COUNT(*) FROM audit_logs WHERE domain_id=? AND job_id=? AND event='dns.retry'",[$id,$next])===1,
+                'replacement retry audit belongs only to the new child');
+            $service->action($id,'cancel','test',$next,'queued');
+            $parentTick($oid);
+        }
     }
 })();

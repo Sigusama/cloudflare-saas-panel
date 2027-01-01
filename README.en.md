@@ -19,7 +19,7 @@
 A PHP panel for Cloudflare for SaaS. Manage custom hostnames, DNS records, TXT validation, entry hostnames, and origin settings in one place. New installations can use MySQL or SQLite.
 
 > [!IMPORTANT]
-> **[0.1.0-beta.60](CHANGELOG.md)** Recovery now includes a read-only check after 120 seconds. If the hostname moves again, the job stops and leaves DNS in place. Blocked recovery attempts appear in the audit log.
+> **[0.1.0-beta.61](CHANGELOG.md)** The panel tracks hostname and certificate changes after a moved preview. Once both are active, you can continue the original job. Retrying from domain details also updates the linked DNS operation.
 
 <a id="preview"></a>
 
@@ -106,11 +106,11 @@ Cloudflare is the only implemented DNS provider. DNSPod and other providers are 
 
 The pull commands below require a published tag. Check [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases) or [build from source](docs/DEPLOYMENT.md#local-build) if the tag is pending.
 
-Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.60/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
+Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.61/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
 
 ```sh
 mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.60/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.61/compose.yaml
 ```
 
 ### SQLite (default)
@@ -140,7 +140,7 @@ Copy the one-time token from the Web logs, open `http://localhost:8080/install` 
 
 ## Upgrade and keep your data
 
-Upgrades from beta.58 or beta.59 require no new database migration. Upgrading from beta.57 adds an audit link table and indexes with SQLite migration 004 or MySQL migration 013. MySQL needs permission to create the table and reference `audit_logs`. Upgrades from beta.55 also require SQLite migration 003 or MySQL migration 012 with ALTER privileges. Let in-flight writes finish, run `docker compose stop worker web`, and back up the data before updating both services. Keep your original project name, data mounts and `.env`. Docker runs migrations when the Web service starts. Large audit histories may take longer to index. Manual installations should run `php bin/console.php upgrade:check`, `php bin/console.php migrate`, then `php bin/console.php check`.
+Upgrades from beta.58, beta.59 or beta.60 require no new database migration. Upgrading from beta.57 adds an audit link table and indexes with SQLite migration 004 or MySQL migration 013. MySQL needs permission to create the table and reference `audit_logs`. Upgrades from beta.55 also require SQLite migration 003 or MySQL migration 012 with ALTER privileges. Let in-flight writes finish, run `docker compose stop worker web`, and back up the data before updating both services. Keep your original project name, data mounts and `.env`. Docker runs migrations when the Web service starts. Large audit histories may take longer to index. Manual installations should run `php bin/console.php upgrade:check`, `php bin/console.php migrate`, then `php bin/console.php check`.
 
 If error 9207 stopped an automatic rollback, retry the existing task after the upgrade. A completed rollback restores the previous DNS records. The switch remains unsuccessful and its original cause appears in domain details.
 
@@ -153,7 +153,7 @@ Back up `.env`, the Compose file and your data. Keep the original directory, pro
 - **SQLite** Stop Web and worker before backing up the entire `./data` directory or your custom `PANEL_DATA_DIR`. The previous `PANEL_SQLITE_IMAGE` setting still works if `PANEL_IMAGE` is unset.
 - **MySQL** Back up the database and private configuration. For the previous default volumes, keep your original passwords and add both `COMPOSE_PROFILES=mysql` and `PANEL_DATA_DIR=panel_storage` to the existing `.env` before the first start. Avoid `docker compose down -v`, which deletes volumes.
 
-Use the updated `compose.yaml` and set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.60` and `PANEL_REQUIRE_INSTALLED=1` in the original `.env`. Use this flag only on existing installations so a missing storage mount stops the upgrade.
+Use the updated `compose.yaml` and set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.61` and `PANEL_REQUIRE_INSTALLED=1` in the original `.env`. Use this flag only on existing installations so a missing storage mount stops the upgrade.
 
 ```sh
 docker compose pull
@@ -298,6 +298,8 @@ Receipts still needed by other entries or aliases stay in place. Removing a rece
 
 Open the domain details and choose **Preview hostname recovery**. Check the hostname, original target and temporary SaaS target. Confirming can briefly route traffic through the standard target. Scheduled checks and ordinary retries do not authorize a temporary switch.
 
+If the hostname changes to `pending` or `active` before confirmation, the old approval expires. The panel updates the verified statuses and keeps the current CNAME. While validation is pending, the worker checks at intervals of at least 30 seconds, up to eight times within five minutes, even if you close the page. Use **Recheck Cloudflare status** after a timeout. Once both the hostname and certificate are active, choose **Continue original task** and confirm. The worker verifies stability again after 120 seconds before proceeding.
+
 After the original CNAME is back, allow 120 seconds for a read-only check. Wait for the job to finish even if the hostname and certificate already appear active. If the hostname moves again, check that the preferred target still routes to the correct SaaS zone. If DNS changes after preview, confirmation stops. Filter the audit log by **Errors only** and look for `saas.recovery_blocked`.
 
 Recovery requires a panel-created SaaS hostname and a single DNS-only CNAME with a matching creation receipt. Review adopted resources, reused hostnames, IP groups and incomplete receipts in Cloudflare. If an external edit stops recovery, DNS may still point to the temporary target. Check the live record and job log before continuing.
@@ -318,7 +320,7 @@ The detailed documents below are currently maintained in Simplified Chinese.
 
 ## Testing and development
 
-Run `node tests/browser-init.js` for full dashboard initialization checks and `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.60`.
+Run `node tests/browser-init.js` for full dashboard initialization checks and `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.61`.
 
 Run `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` to verify SQLite installation and persistence. Version-specific results are recorded in the [verification status](docs/IMPLEMENTATION_STATUS.md). CI results for published commits are available in [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml).
 

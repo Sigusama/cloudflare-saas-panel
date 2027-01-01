@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.60",
+    "version": "0.1.0-beta.61",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -3948,8 +3948,18 @@
             "properties": {
               "moved_recovery": {
                 "type": ["string", "null"],
-                "enum": ["approved", "switching", "refresh", "verify", "returning", "stabilizing", null],
-                "description": "Phase of administrator-confirmed moved hostname recovery. The stabilizing phase waits 120 seconds for a read-only check before resuming the job. Null when no recovery is in progress. Public keys cannot approve a temporary CNAME change."
+                "enum": ["approved", "resuming", "switching", "refresh", "verify", "returning", "stabilizing", null],
+                "description": "The resuming phase verifies a continuation without switching DNS. The stabilizing phase waits 120 seconds for a read-only check. Public keys cannot approve a temporary CNAME change."
+              },
+              "moved_watch": {
+                "type": ["object", "null"],
+                "description": "Read-only status monitoring for a stopped hostname task. Ready requires a fresh continuation. Times are Unix seconds.",
+                "properties": {
+                  "status": {"type": "string", "enum": ["waiting", "ready", "timeout", "blocked"]},
+                  "polls": {"type": "integer", "minimum": 0, "maximum": 8},
+                  "next_at": {"type": ["integer", "null"]},
+                  "expires": {"type": ["integer", "null"]}
+                }
               },
               "jobs": {
                 "type": "array",

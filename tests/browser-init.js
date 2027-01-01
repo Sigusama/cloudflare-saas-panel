@@ -129,6 +129,7 @@ async function checkPanel(browser, mode, locale, width, url, password) {
     page.on('response', response => {
         const pathname = new URL(response.url()).pathname;
         if (response.status()===503 && pathname===expectedFailure) return;
+        if (response.status()===409 && expectedFailure==='moved' && pathname==='/api/admin/domains/moved/confirm') return;
         if (response.status() >= 400) errors.push(response.status()+' '+pathname);
     });
     // busy() turns script errors into toasts. Catch those even if a refresh later hides them.
@@ -227,7 +228,7 @@ async function checkPanel(browser, mode, locale, width, url, password) {
             assert.equal(await one('#breadcrumb-title').textContent(),'first.test');
             await click('#domain-rows [data-raw-edit]');
             await close('raw-dns-dialog');
-            if(mode==='multiple') await require('./browser-logs.js')({page,url,locale});
+            if(mode==='multiple') await require('./browser-logs.js')({page,url,locale,expectMoved:value=>{expectedFailure=value?'moved':'';}});
             if(mode==='single'){
                 // No Worker runs here. Both views must reflect the accepted retry immediately.
                 const pending=one('#zone-dns-sync-state [data-dns-operation]');

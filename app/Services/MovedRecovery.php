@@ -11,6 +11,8 @@ final class MovedRecovery
     public const NOTICE='SaaS 主机名已移出接入区（moved），请核对解析后在域名详情预览恢复';
     public const EXTERNAL='SaaS 主机名已移出接入区（moved），外部资源仅可在 Cloudflare 核对';
     private const LIMIT=8;
+    private const POLL_SECONDS=30;
+    private const WATCH_SECONDS=300;
     private const STABILITY_SECONDS=120;
     private Audit $audit;
     public function __construct(private Database $db,private Cloud $cloud)
@@ -158,18 +160,141 @@ final class MovedRecovery
         if($state&&$state['signature']!==$signature){self::conflict();}
         if($state&&in_array($state['phase'],['refresh','verify'],true)&&isset($state['temporary_modified'])
             &&($record['modified_on']??null)!==$state['temporary_modified']){self::conflict();}
-        if(isset($state['returned_modified'])&&($record['modified_on']??null)!==$state['returned_modified']){self::conflict();}
+        if($state&&array_key_exists('returned_modified',$state)&&($record['modified_on']??null)!==$state['returned_modified']){self::conflict();}
+        if(($state['phase']??null)==='approved'&&array_key_exists('approved_modified',$state)
+            &&($record['modified_on']??null)!==$state['approved_modified']){self::conflict();}
         $dnsPath='/zones/'.$d['dns_zone_id'].'/dns_records/'.$record['id'];
         return $plan+compact('signature','record','target','bootstrap','host','path','dnsPath','server');
+    }
+
+    private static function mode(array $host):string
+    {
+        if($host['status']==='moved'){return 'recover';}
+        return $host['status']==='active'&&($host['ssl']['status']??null)==='active'?'continue':'wait';
     }
 
     private function review(int $domain,int $job):array
     {
         if($this->db->value("SELECT value FROM settings WHERE name='preview_mode'")==='1'){self::conflict();}
         $plan=$this->inspect($domain,$job);
-        if($plan['d']['hostname_status']!=='moved'||$plan['host']['status']!=='moved'
+        if(($plan['d']['hostname_status']!=='moved'&&!isset(JobPolicy::context($plan['j'])['moved_watch']))
             ||!in_array($plan['j']['status'],JobPolicy::FAILED,true)||self::pending($plan['j'])){self::conflict();}
+        $plan['mode']=self::mode($plan['host']);
         return $plan;
+    }
+
+    /** A status observation is not permission to run the failed job or change DNS. */
+    private function observe(array $plan,string $actor,?array $previous=null):void
+    {
+        $job=$plan['j'];$domain=$plan['d'];$host=$plan['host'];
+        $ctx=JobPolicy::context($job);
+        $prior=$ctx['moved_watch']??null;
+        $mode=self::mode($host);
+        if($mode==='recover'&&!$prior){return;}
+        $status=match($mode){'recover'=>'moved','continue'=>'ready',default=>'waiting'};
+        $watch=$previous??$prior;
+        if($previous===null&&$prior&&$prior['status']===$status&&$prior['signature']===$plan['signature']
+            &&$prior['returned_modified']===($plan['record']['modified_on']??null)
+            &&$domain['hostname_status']===$host['status']&&$domain['ssl_status']===($host['ssl']['status']??'pending')){return;}
+        if($status==='moved'){
+            unset($ctx['moved_watch']);
+        }else{
+            $keep=($watch['status']??null)==='waiting';
+            $ctx['moved_watch']=[
+                'status'=>$status,'binding'=>$plan['binding'],'signature'=>$plan['signature'],
+                'returned_modified'=>$plan['record']['modified_on']??null,
+                'polls'=>$keep||$status==='ready'?($watch['polls']??0):0,
+                'next_at'=>$status==='waiting'?($keep?$watch['next_at']:(int)ceil(microtime(true))+self::POLL_SECONDS):null,
+                'expires'=>$status==='waiting'?($keep?$watch['expires']:time()+self::WATCH_SECONDS):null,
+            ];
+        }
+        $message=match($status){
+            'moved'=>self::NOTICE,
+            'ready'=>'主机名和证书已生效，可继续原任务',
+            default=>'等待 Cloudflare 验证，后台将自动复查',
+        };
+        $this->storeObservation($job,$ctx,$host,$status==='moved'?$message:null);
+        if(($prior['status']??null)!==$status){
+            $event=match($status){'ready'=>'saas.continue_ready','waiting'=>'saas.status_waiting',default=>'saas.moved'};
+            $this->audit->write($actor,$event,$message,(int)$domain['id'],(int)$job['id']);
+        }
+    }
+
+    private function storeObservation(array $job,array $ctx,?array $host,?string $error):void
+    {
+        $id=$job['domain_id'];$jid=$job['id'];
+        if($host){
+            // Keep the original origin receipt until the stability check succeeds.
+            $this->db->run('UPDATE domains SET hostname_status=?,ssl_status=? WHERE id=?',[$host['status'],$host['ssl']['status']??'pending',$id]);
+        }
+        $this->db->run('UPDATE domains SET last_error=? WHERE id=?',[$error,$id]);
+        $this->db->run('UPDATE jobs SET context_json=?,last_error=? WHERE id=? AND domain_id=?',[Validator::json($ctx),$error,$jid,$id]);
+        $this->db->run("UPDATE domain_changes SET last_error=? WHERE job_id=? AND domain_id=? AND status='applying'",[$error,$jid,$id]);
+        // A preview can arrive before the DNS parent has seen the child's failure.
+        $this->db->run("UPDATE dns_operations SET last_error=?,status=CASE WHEN status='waiting_domain' THEN 'needs_attention' ELSE status END
+            WHERE job_id=? AND domain_id=? AND action='preferred' AND status IN ('failed','needs_attention','waiting_domain')",[$error,$jid,$id]);
+    }
+
+    /** Called under the worker lock. Persist the clock on the failed job, not in the browser. */
+    public function pollOne():bool
+    {
+        $job=$this->db->one("SELECT j.* FROM jobs j JOIN domains d ON d.id=j.domain_id
+            WHERE j.status IN ('failed','needs_attention') AND d.deleted_at IS NULL
+            AND JSON_UNQUOTE(JSON_EXTRACT(j.context_json,'$.moved_watch.status'))='waiting'
+            AND CAST(JSON_EXTRACT(j.context_json,'$.moved_watch.next_at') AS UNSIGNED)<=?
+            AND NOT EXISTS(SELECT 1 FROM jobs n WHERE n.domain_id=j.domain_id AND n.id>j.id)
+            ORDER BY j.id LIMIT 1",[time()]);
+        if(!$job){return false;}
+        $ctx=JobPolicy::context($job);$watch=$ctx['moved_watch'];
+        $plan=null;$conflict=false;$delay=self::POLL_SECONDS;
+        if(time()<$watch['expires']&&$watch['polls']<self::LIMIT){
+            ++$watch['polls'];
+            try{
+                $plan=$this->inspect((int)$job['domain_id'],(int)$job['id'],$watch+['phase'=>'observing']);
+            }catch(AppException $e){
+                $conflict=$e->status<500&&$e->status!==429;
+                $delay=max($delay,$e->retryAfter??0);
+            }
+        }
+        $watch['next_at']=min($watch['expires'],(int)ceil(microtime(true))+$delay);
+        $this->db->writeWithRetry(function()use($job,$ctx,$watch,$plan,$conflict){
+            if($plan&&self::mode($plan['host'])!=='wait'){
+                $this->observe($plan,'worker',$watch);
+                return;
+            }
+            if($conflict||$watch['polls']>=self::LIMIT||time()>=$watch['expires']){
+                $watch['status']=$conflict?'blocked':'timeout';
+                $watch['next_at']=null;
+                $message=$conflict?'自动复查发现配置或资源变化，请重新核对':'自动复查已达上限，请重新核对主机名和证书';
+                $ctx['moved_watch']=$watch;
+                $this->storeObservation($job,$ctx,$plan['host']??null,$message);
+                $this->audit->write('worker',$conflict?'saas.recovery_blocked':'saas.recheck_error',$message,(int)$job['domain_id'],(int)$job['id']);
+                return;
+            }
+            if($plan){$this->observe($plan,'worker',$watch);return;}
+            $ctx['moved_watch']=$watch;
+            $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($ctx),$job['id']]);
+        });
+        return true;
+    }
+
+    public static function prepareContinuation(array &$context):void
+    {
+        $watch=$context['moved_watch'];
+        if($watch['status']!=='ready'){throw new AppException('请先重新核对主机名和证书',409,'moved_pending');}
+        unset($context['moved_watch'],$context['https_recheck']);
+        $context['moved_recovery']=['phase'=>'resuming','binding'=>$watch['binding'],'signature'=>$watch['signature'],
+            'returned_modified'=>$watch['returned_modified'],'polls'=>0,'expires'=>time()+300];
+    }
+
+    /** A failed readback must not turn the next retry into an unchecked continuation. */
+    public static function stopReadback(array &$context,string $code):void
+    {
+        $state=$context['moved_recovery'];
+        unset($context['moved_recovery']);
+        if($code!=='saas_moved'&&in_array($state['phase'],['resuming','stabilizing'],true)){
+            $context['moved_watch']=['status'=>'blocked','polls'=>0,'next_at'=>null,'expires'=>null];
+        }
     }
 
     public function preview(string $actor,array $input,array &$session):array
@@ -177,11 +302,19 @@ final class MovedRecovery
         unset($session['moved_preview']);
         $id=$input['domain_id']??null;$jid=$input['job_id']??null;
         if(!is_int($id)||!is_int($jid)||$id<1||$jid<1||count($input)!==2){throw new AppException('请选择域名和任务');}
-        $plan=$this->review($id,$jid);
-        $token=bin2hex(random_bytes(24));
-        $session['moved_preview']=compact('id','jid','actor','token')+['expires'=>time()+300,'signature'=>$plan['signature']];
-        return ['preview_token'=>$token,'hostname'=>$plan['d']['hostname'],'current'=>$plan['target'],
-            'temporary'=>$plan['bootstrap'],'job_id'=>$jid,'domain_id'=>$id];
+        return $this->db->operationalLock(function()use($id,$jid,$actor,&$session){
+            $plan=$this->review($id,$jid);
+            $this->db->writeWithRetry(fn()=>$this->observe($plan,$actor));
+            $mode=$plan['mode'];
+            $result=['mode'=>$mode,'hostname'=>$plan['d']['hostname'],'current'=>$plan['target'],
+                'temporary'=>$mode==='recover'?$plan['bootstrap']:$plan['target'],'job_id'=>$jid,'domain_id'=>$id,
+                'hostname_status'=>$plan['host']['status'],'ssl_status'=>$plan['host']['ssl']['status']??'pending'];
+            if($mode==='wait'){return $result;}
+            $token=bin2hex(random_bytes(24));
+            $session['moved_preview']=compact('id','jid','actor','token','mode')+['expires'=>time()+300,
+                'signature'=>$plan['signature'],'modified'=>$plan['record']['modified_on']??null];
+            return ['preview_token'=>$token]+$result;
+        });
     }
 
     public function confirm(string $actor,array $input,array &$session):array
@@ -193,15 +326,22 @@ final class MovedRecovery
             throw new AppException('恢复预览已失效，请重新核对',409,'moved_expired');
         }
         return $this->db->operationalLock(function()use($grant,$actor){
-            $id=$grant['id'];$jid=$grant['jid'];
+            $id=$grant['id'];$jid=$grant['jid'];$plan=null;
             try{
                 $plan=$this->review($id,$jid);
-                if($plan['signature']!==$grant['signature']){self::conflict();}
+                if($plan['signature']!==$grant['signature']||!isset($grant['mode'])
+                    ||($plan['record']['modified_on']??null)!==$grant['modified']){self::conflict();}
+                if($plan['mode']!==$grant['mode']){
+                    throw new AppException('云端状态已变化，旧确认已取消，请查看最新状态',409,'moved_status_changed');
+                }
             }catch(AppException $e){
                 // Only a consumed, authenticated grant can produce a rejection. Never log its token or provider data.
                 if($e->status===409){
-                    $this->db->writeWithRetry(fn()=>$this->audit->write($actor,'saas.recovery_blocked',
-                        '确认恢复时核验未通过，未提交恢复，请重新核对解析和资源归属',$id,$jid));
+                    $this->db->writeWithRetry(function()use($actor,$id,$jid,$e,$plan){
+                        if($e->errorCode==='moved_status_changed'){$this->observe($plan,$actor);}
+                        $this->audit->write($actor,'saas.recovery_blocked',$e->errorCode==='moved_status_changed'
+                            ?$e->getMessage():'确认恢复时核验未通过，未提交恢复，请重新核对解析和资源归属',$id,$jid);
+                    });
                 }
                 throw $e;
             }
@@ -209,16 +349,23 @@ final class MovedRecovery
             return $this->db->transaction(function()use($id,$jid,$plan,$actor){
                 $context=JobPolicy::manualRetry(JobPolicy::context($plan['j']));
                 unset($context['https_recheck']);
-                $context['moved_recovery']=['phase'=>'approved','binding'=>$plan['binding'],'signature'=>$plan['signature'],
-                    'expires'=>time()+300,'polls'=>0];
+                if($plan['mode']==='continue'){
+                    self::prepareContinuation($context);
+                }else{
+                    unset($context['moved_watch']);
+                    $context['moved_recovery']=['phase'=>'approved','binding'=>$plan['binding'],'signature'=>$plan['signature'],
+                        'approved_modified'=>$plan['record']['modified_on']??null,
+                        'expires'=>time()+300,'polls'=>0];
+                }
                 if(!$this->db->run("UPDATE jobs SET status='queued',last_error=NULL,attempts=0,checks=0,run_at=UTC_TIMESTAMP(),context_json=?
                     WHERE id=? AND domain_id=? AND status IN ('failed','needs_attention')",[Validator::json($context),$jid,$id])->rowCount()){self::conflict();}
                 $this->db->run("UPDATE domains SET last_error=NULL,status=? WHERE id=?",
                     [match($plan['j']['kind']){'change'=>'changing','onboard'=>'queued',default=>'active'},$id]);
                 $this->db->run("UPDATE domain_changes SET last_error=NULL WHERE domain_id=? AND job_id=? AND status='applying'",[$id,$jid]);
-                $this->db->run("UPDATE dns_operations SET status='waiting_domain',last_error=NULL,run_at=UTC_TIMESTAMP()
+                $this->db->run("UPDATE dns_operations SET status='waiting_domain',attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP()
                     WHERE domain_id=? AND job_id=? AND action='preferred' AND status IN ('failed','needs_attention')",[$id,$jid]);
-                $this->audit->write($actor,'saas.recovery_queued','已确认恢复 SaaS 主机名 '.$plan['d']['hostname'].'，标准入口 '.$plan['bootstrap'].'，恢复目标 '.$plan['target'],$id,$jid);
+                $this->audit->write($actor,'saas.recovery_queued',$plan['mode']==='continue'?'已确认只读复查后继续原任务':
+                    '已确认恢复 SaaS 主机名 '.$plan['d']['hostname'].'，标准入口 '.$plan['bootstrap'].'，恢复目标 '.$plan['target'],$id,$jid);
                 return ['domain_id'=>$id,'job_id'=>$jid];
             });
         });
@@ -270,14 +417,29 @@ final class MovedRecovery
         }
         $plan=$this->inspect($id,$jid,$state);
         ['host'=>$host,'record'=>$record,'bootstrap'=>$bootstrap,'target'=>$target]=$plan;
-        $ready=$host['status']==='active'&&($host['ssl']['status']??'')==='active';
+        $mode=self::mode($host);
+        $ready=$mode==='continue';
+        if(in_array($phase,['approved','resuming','stabilizing'],true)&&$mode==='wait'){
+            // The original target is still in place. Never switch it to recover a pending hostname.
+            $this->db->writeWithRetry(function()use($plan,$id,$jid){
+                $context=JobPolicy::context($plan['j']);
+                unset($context['moved_recovery']);
+                $plan['j']['context_json']=Validator::json($context);
+                $this->db->run("UPDATE jobs SET status='needs_attention' WHERE id=?",[$jid]);
+                if(in_array($plan['j']['kind'],['change','onboard'],true)){
+                    $this->db->run("UPDATE domains SET status=? WHERE id=?",[$plan['j']['kind']==='change'?'active':'needs_attention',$id]);
+                }
+                $this->observe($plan,'worker');
+            });
+            return;
+        }
+        if($phase==='resuming'){
+            self::detect($this->db,$plan['d'],$job,$host);
+            $this->scheduleCheck($job,$state,$host,$record);
+            return;
+        }
         if($phase==='stabilizing'){
             self::detect($this->db,$plan['d'],$job,$host);
-            if(!$ready){
-                $this->db->run('UPDATE domains SET hostname_status=?,ssl_status=? WHERE id=?',
-                    [$host['status'],$host['ssl']['status']??'pending',$id]);
-                throw new AppException('延迟复查时主机名或证书未就绪，已保留当前解析',409,'moved_unconfirmed');
-            }
             $this->finish($job,$state,$host);
             return;
         }

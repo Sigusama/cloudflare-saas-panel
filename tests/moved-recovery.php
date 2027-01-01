@@ -76,6 +76,7 @@ use Panel\Services\{BulkRecords,DnsOperations,JobPolicy,MovedRecovery,ObservedDn
         return [$id,$jid,$oid,$hid,$rid];
     };
 
+    require __DIR__.'/moved-status.php';
     [$id,$jid,$oid,$hid,$rid]=$start('recover');
     $original=$fake->records[$rid];$prior=$logs();$count=$writes();
     $p=$preview($id,$jid);
@@ -243,6 +244,8 @@ use Panel\Services\{BulkRecords,DnsOperations,JobPolicy,MovedRecovery,ObservedDn
     check($job($jid)['status']==='needs_attention'&&$service->detail($id)['ssl_status']==='pending_validation'
         &&!$events($jid,'saas.recovered')&&!$events($jid,'change.auto_restore')&&$count===$writes(),
         'the delayed check also requires a live certificate and reports its actual status');
+    check($service->detail($id)['moved_watch']['status']==='waiting','pending certificate re-enters bounded read-only checks');
+    $service->action($id,'cancel',$actor);
 
     foreach([true,false] as $success){
         [$id,$jid,$oid,$hid,$rid]=$stabilize($success?'probe-success':'probe-timeout');

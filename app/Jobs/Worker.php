@@ -27,6 +27,7 @@ final class Worker
             $this->db->run('DELETE FROM api_rate_limits WHERE expires_at<UTC_TIMESTAMP()');
             if((new DnsGuard($this->db))->recoverWorker()){return true;}
             if((new \Panel\Services\DnsOperations($this->db,$this->cloud))->once()){return true;}
+            if((new MovedRecovery($this->db,$this->cloud))->pollOne()){return true;}
             $this->scheduleRenewal();
             $job=$this->db->one("SELECT * FROM jobs WHERE status IN ('queued','waiting') AND run_at<=UTC_TIMESTAMP() ORDER BY run_at,id LIMIT 1");
             if (!$job) { return false; }
@@ -65,8 +66,8 @@ final class Worker
                     if($phase!==null&&$status!=='waiting'&&in_array($code,['moved_conflict','dns_external_change','version_conflict','inventory_stale'],true)){
                         $this->audit->write('worker','saas.recovery_blocked','恢复期间核验发现变化，已停止写入，阶段 '.$phase,(int)$domain['id'],(int)$job['id']);
                     }
-                    if(in_array($phase,['approved','stabilizing'],true)&&$status!=='waiting'){
-                        unset($context['moved_recovery']);
+                    if(in_array($phase,['approved','resuming','stabilizing'],true)&&$status!=='waiting'){
+                        MovedRecovery::stopReadback($context,$code);
                         if($code!=='saas_moved'&&!str_starts_with($code,'moved_')){$code='moved_conflict';}
                     }
                     if($code==='change_https_retry'&&$status==='waiting'){$context['https_recheck']=true;}

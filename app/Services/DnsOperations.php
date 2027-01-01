@@ -90,6 +90,30 @@ final class DnsOperations
         unset($row['options']['worker_step']);
         return $row;
     }
+    /** Reattach only the operation that delegated this job, in the child's transaction. */
+    public static function followDomain(Database $db,int $domain,int $job,string $actor,?int $replacement=null):void
+    {
+        $rows=$db->all("SELECT id,hostname,options_json,status FROM dns_operations
+            WHERE domain_id=? AND job_id=? AND action='preferred' AND status IN ('failed','needs_attention','waiting_domain') FOR UPDATE",
+            [$domain,$job]);
+        if(!$rows){return;}
+        if(count($rows)!==1){throw new AppException('关联任务已变化，请在域名详情中核对',409);}
+        $row=$rows[0];$id=(int)$row['id'];$next=$replacement??$job;
+        $options=json_decode($row['options_json'],true,512,JSON_THROW_ON_ERROR);
+        $retry=$row['status']!=='waiting_domain';
+        if($retry){$options=JobPolicy::manualRetry($options);}
+        $db->run("UPDATE dns_operations SET status='waiting_domain',job_id=?,options_json=?,attempts=0,last_error=NULL,run_at=UTC_TIMESTAMP()
+            WHERE id=? AND domain_id=? AND job_id=?",[$next,Validator::json($options),$id,$domain,$job]);
+        if($retry){self::logRetry($db,$id,$row['hostname'],$domain,$next,$actor);}
+    }
+
+    private static function logRetry(Database $db,int $id,string $name,?int $domain,?int $job,string $actor):void
+    {
+        if($domain){(new AuditLinks($db))->assign($id,$domain,$job);}
+        (new Audit($db))->write($actor,'dns.retry','重试 DNS 修改任务 #'.$id.'，仍核对原始基线',
+            $domain,$job,[['operation_id'=>$id,'hostname'=>$name,'domain_id'=>$domain,'job_id'=>$job]]);
+    }
+
     public function retry(int $id,string $actor):array
     {
         $row=$this->detail($id);if(!in_array($row['status'],['failed','needs_attention'],true)){throw new AppException('只有失败或待处理的 DNS 任务可以重试',409);}
@@ -113,7 +137,7 @@ final class DnsOperations
                 $follow=in_array($latest['status'],['queued','waiting'],true)
                     ||($latest['status']==='completed'&&$latest['stage']!=='change_restore');
                 if(!$follow){
-                    $result=(new DomainService($this->db))->action((int)$row['domain_id'],'retry',$actor,(int)$row['job_id']);
+                    $result=(new DomainService($this->db))->action((int)$row['domain_id'],'retry',$actor,(int)$row['job_id'],fromDns:true);
                     $row['job_id']=$result['job_id'];
                 }
             }
@@ -126,10 +150,7 @@ final class DnsOperations
             }
             $domain=$row['domain_id']?(int)$row['domain_id']:null;
             $job=$row['job_id']?(int)$row['job_id']:null;
-            $links=new AuditLinks($this->db);
-            if($domain){$links->assign($id,$domain,$job);}
-            (new Audit($this->db))->write($actor,'dns.retry','重试 DNS 修改任务 #'.$id.'，仍核对原始基线',
-                $domain,$job,[['operation_id'=>$id,'hostname'=>$row['hostname'],'domain_id'=>$domain,'job_id'=>$job]]);
+            self::logRetry($this->db,$id,$row['hostname'],$domain,$job,$actor);
             return ['operation_id'=>$id];
         });
     }

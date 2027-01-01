@@ -226,6 +226,8 @@ final class DomainService
         $domain['managed_sources']=$this->db->all('SELECT hostname,source_ip,source_hostname,state,created_at FROM managed_sources WHERE domain_id=? ORDER BY id',[$id]);
         $latest=$domain['jobs'][0]??null;
         $domain['moved_recovery']=$latest?(JobPolicy::context($latest)['moved_recovery']['phase']??null):null;
+        $watch=$latest&&in_array($latest['status'],JobPolicy::FAILED,true)?JobPolicy::context($latest)['moved_watch']??null:null;
+        $domain['moved_watch']=$watch?array_intersect_key($watch,array_flip(['status','polls','next_at','expires'])):null;
         $source=$latest?$this->failedSource($domain,$latest):null;
         $domain['recovery']=[
             'cleanup_job_id'=>$source,
@@ -368,9 +370,9 @@ final class DomainService
         $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($newContext),$next['job_id']]);
         return ['job_id'=>$next['job_id']];
     }
-    public function action(int $id, string $action, string $actor,?int $expectedJob=null,?string $expectedStatus=null): array
+    public function action(int $id, string $action, string $actor,?int $expectedJob=null,?string $expectedStatus=null,bool $fromDns=false): array
     {
-        return $this->db->transaction(function () use ($id,$action,$actor,$expectedJob,$expectedStatus): array {
+        return $this->db->transaction(function () use ($id,$action,$actor,$expectedJob,$expectedStatus,$fromDns): array {
             $domain = $this->db->one('SELECT * FROM domains WHERE id=? FOR UPDATE', [$id]);
             if (!$domain||$domain['deleted_at']) { throw new AppException('域名不存在或已移除管理', 404); }
             $job = $this->db->one('SELECT * FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1', [$id]);
@@ -401,7 +403,9 @@ final class DomainService
                 $this->db->run("UPDATE domain_changes SET status='failed',last_error='任务已取消' WHERE job_id=? AND status NOT IN ('applied','rolled_back')",[$job['id']]);
             } elseif (in_array($action, ['retry','resume'], true)) {
                 if($action==='retry'&&$job['kind']==='change'&&$job['stage']==='change_restore'&&$job['status']==='completed'&&$job['last_error']){
-                    return $this->retryRestored($domain,$job,$actor);
+                    $next=$this->retryRestored($domain,$job,$actor);
+                    if(!$fromDns){DnsOperations::followDomain($this->db,$id,(int)$job['id'],$actor,(int)$next['job_id']);}
+                    return $next;
                 }
                 if($action==='retry'&&self::canRebuild($this->db,$domain)){
                     $zone=['cf_id'=>$domain['dns_zone_id'],'account_id'=>$domain['dns_account_id']];
@@ -410,6 +414,9 @@ final class DomainService
                 if (!in_array($job['status'], ['paused','needs_attention','failed'], true)) { throw new AppException('当前任务不需要恢复', 409); }
                 // Explicit retries can also repair imports that failed on versions with inspect-only jobs.
                 $context=json_decode($job['context_json']??'{}',true);
+                if(isset($context['moved_watch'])){
+                    MovedRecovery::prepareContinuation($context);
+                }
                 $restart=$job['status']!=='paused';
                 if($restart&&$job['kind']==='change'&&$job['stage']!=='change_restore'){
                     $to=$this->db->value('SELECT to_config FROM domain_changes WHERE job_id=? AND domain_id=?',[$job['id'],$id]);
@@ -435,6 +442,7 @@ final class DomainService
                     $this->db->run("UPDATE domain_changes SET last_error=NULL WHERE domain_id=? AND job_id=? AND status='applying'",[$id,$job['id']]);
                 }
                 $this->markQueued($id,$job['kind'],$context);
+                if(!$fromDns){DnsOperations::followDomain($this->db,$id,(int)$job['id'],$actor);}
             } elseif ($action === 'rollback') {
                 $source=$this->failedSource($domain,$job);
                 if($source!==null){return $this->queueCleanup($id,$source,false,$actor);}

@@ -2,7 +2,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 
-module.exports=async function checkDomainLogs({page,url,locale}) {
+module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
     const one=s=>page.locator(s), en=locale==='en';
     const open=async id=>{
         await one('#domain-rows [data-detail="'+id+'"]').click();
@@ -137,11 +137,15 @@ module.exports=async function checkDomainLogs({page,url,locale}) {
     await close();
     assert.deepEqual(await history(),all,'browsing logs modified the original audit history');
     const detailUrl=url+'/api/v1/domains/2', movedUrl=url+'/api/admin/domains/moved/*';
-    let preview=0,confirm=0,owned=true,stabilizing=false;
+    let preview=0,confirm=0,owned=true,stabilizing=false,watch=null;
     const mockDetail=async route=>{
         const response=await route.fetch(),payload=await response.json(),d=payload.data;
         Object.assign(d,{hostname_status:'moved',ssl_status:'active',hostname_created:owned?1:0,adopted:owned?0:1});
         Object.assign(d.jobs[0],{stage:'change_diagnose',kind:'change',status:'needs_attention'});
+        if(watch){
+            Object.assign(d,{hostname_status:watch==='ready'?'active':'pending',moved_watch:{status:watch},last_error:null});
+            Object.assign(d.jobs[0],{last_error:null,progress:{failure:{code:'saas_moved',message:'Historical moved error'}}});
+        }
         if(stabilizing){
             Object.assign(d,{hostname_status:'active',moved_recovery:'stabilizing'});
             d.jobs[0].status='waiting';
@@ -153,10 +157,19 @@ module.exports=async function checkDomainLogs({page,url,locale}) {
         if(route.request().url().endsWith('/preview')){
             assert.deepEqual(body,{domain_id:2,job_id:Number(latest)});
             preview++;
+            if(watch==='waiting'){
+                await route.fulfill({json:{success:true,data:{...body,mode:'wait'}}});
+                return;
+            }
             await route.fulfill({json:{success:true,data:{...body,preview_token:'grant-'+preview,hostname:'linked.first.test',
-                current:'edge.example.test',temporary:'standard.example.test'}}});
+                current:'edge.example.test',temporary:'standard.example.test',mode:watch==='ready'?'continue':'recover'}}});
         }else{
-            assert.deepEqual(body,{confirm:true,preview_token:'grant-2'});confirm++;
+            assert.deepEqual(body,{confirm:true,preview_token:'grant-'+preview});confirm++;
+            if(confirm===2){
+                watch='waiting';
+                await route.fulfill({status:409,json:{success:false,error:{code:'moved_status_changed',message:'Cloudflare status changed'}}});
+                return;
+            }
             await route.fulfill({json:{success:true,data:{job_id:Number(latest)}}});
         }
     };
@@ -182,11 +195,34 @@ module.exports=async function checkDomainLogs({page,url,locale}) {
         assert.equal(await one('#detail-dialog [data-domain-action]:visible').count(),0);
         await close();stabilizing=false;
         console.log('PASS read-only moved recovery delay without premature resubmission',locale,page.viewportSize().width);
+        await open(2);expectMoved(true);
+        page.once('dialog',box=>box.accept());
+        await review.click();
+        const notice=one('#detail-dialog .moved-status');
+        await notice.waitFor();expectMoved(false);
+        assert.match(await notice.innerText(),en?/automatically/:/自动复查/);
+        assert.equal(await one('#detail-dialog .job-progress .record-error').count(),0);
+        const historical=one('#detail-dialog .previous-failures');
+        assert.equal(await historical.getAttribute('open'),null);
+        assert.match(await historical.textContent(),/Historical moved error/);
+        assert.equal(await one('#detail-dialog [data-domain-action="retry"]:visible').count(),0);
+        const updated=page.waitForResponse(r=>r.url()===detailUrl);
+        await review.click();await updated;
+        assert.equal(confirm,2,'pending status never submits a second approval');
+        watch='ready';
+        await page.waitForFunction(text=>document.querySelector('[data-moved-preview]')?.textContent===text,
+            en?'Continue original task':'继续原任务',{timeout:11000});
+        const dialog=page.waitForEvent('dialog'),click=review.click(),box=await dialog;
+        assert.match(box.message(),/120/);assert.doesNotMatch(box.message(),/standard\.example\.test/);
+        await box.accept();await click;await one('#detail-dialog[open]').waitFor({state:'hidden'});
+        assert.equal(confirm,3);watch=null;
+        console.log('PASS stale moved confirmation, waiting, automatic refresh and verified continuation',locale,page.viewportSize().width);
         owned=false;await open(2);
         assert.equal(await review.count(),0);
         await close();
         console.log('PASS moved preview, cancel, confirm and external hostname protection',locale,page.viewportSize().width);
     }finally{
+        expectMoved(false);
         await page.unroute(detailUrl,mockDetail);await page.unroute(movedUrl,mockReview);
     }
     console.log('PASS domain audit pages, task/error filters, archived history and domain isolation',locale,page.viewportSize().width);

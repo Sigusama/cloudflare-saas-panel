@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.60`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.61`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## OpenAPI 规范与导入
 
@@ -319,6 +319,9 @@ Authorization: Bearer <API_KEY>
 - 结果按日志 ID 降序排列，`data.total` 是筛选后的总数。翻页时把第一页 `data.items[0].id` 作为 `max_id`，其余筛选条件保持不变。例如首条日志编号为 920，第二页追加 `&max_id=920` 并改为 `page=2`。上限包含 920，后来追加的更大编号不会挤动旧页。刷新时去掉上限并从第一页开始。
 - `domain_id`、`job_id` 和 `max_id` 使用正整数。无效编号或无效的 `errors_only` 值返回 HTTP 422。
 - 主机名状态 `moved` 与证书状态独立。用 `event=saas.` 查找检测、恢复授权、验证与结果。域名详情的 `moved_recovery` 在恢复中返回当前阶段，否则为 `null`。预览与确认需要面板管理员会话和 CSRF，公开 API Key 无权发起。
+- beta.61 增加域名详情字段 `moved_watch`。无观察任务时为 `null`。有任务时，`status` 为 `waiting`（只读复查）、`ready`（可继续）、`timeout`（已达上限）或 `blocked`（需重新核对）。`polls` 为本轮后台检查次数，`next_at` 和 `expires` 为 Unix 秒，无对应时间时为 `null`。读取详情不会发起云端检查。
+- 预览后的主机名或证书变化导致恢复方式改变时，旧确认返回 409 `moved_status_changed`。重新读取详情即可看到核验后的状态。等待与就绪分别记录 `saas.status_waiting`、`saas.continue_ready`，冲突记录 `saas.recovery_blocked`，超时记录 `saas.recheck_error`。重复读取不会重复写审计。
+- `ready` 后确认继续或显式重试原任务，进入 `moved_recovery=resuming`。此阶段保持当前 CNAME。其余观察状态下直接重试会返回 409 `moved_pending`。从域名详情重试时，对应 DNS 父操作同步转为 `waiting_domain`，重置本轮计数并清空当前错误。原有审计和历史失败仍可查询。
 - `moved_recovery=stabilizing` 表示已核对原目标，等待 120 秒再只读核验。此时记录 `saas.recheck_scheduled`。通过后记录 `saas.recovered` 并继续原任务。若再次出现 `moved`，任务回到 `needs_attention`，记录新的 `saas.moved`。确认阶段的冲突不会创建新任务或写入 DNS，重放失效预览不会重复记账。
 
 ## 创建接入
