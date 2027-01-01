@@ -61,7 +61,12 @@ final class SaasProvision
         if (!$domain['cf_hostname_id']) {
             $matches=$client->pages('/zones/'.$profile['zone_id'].'/custom_hostnames',['hostname'=>$domain['hostname']]);
             $matches=array_values(array_filter($matches,static fn($r):bool=>strtolower($r['hostname'])===$domain['hostname']));
+            if(count($matches)>1){throw new AppException('SaaS 主机名或资源编号不匹配，已停止',409,'dns_external_change');}
             $remote=$matches[0]??null;$created=false;
+            if(($remote['status']??null)==='moved'){
+                // Do not bind a same-name external host or switch the business CNAME to claim it.
+                MovedRecovery::detect($this->db,['cf_hostname_id'=>$remote['id']??null,'hostname_created'=>0]+$domain,$job,$remote);
+            }
             if (!$remote) {
                 $context=json_decode($job['context_json']??'{}',true);$context['creation_pending']=true;
                 $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);

@@ -17,7 +17,7 @@ try {
     $tables=['users','accounts','zones','profiles','entries','origins','domains','jobs','verification_records','dns_changes','domain_changes','dns_operations','managed_sources','entry_routes','api_tokens','migrations',
         'audit_logs','zone_dns_snapshots','discovery_runs','discovery_zones','discovery_items','idempotency_requests'];
     $upgrade=getenv('CHECK_UPGRADE_AUDIT')==='1';
-    if(!$upgrade){$tables[]='audit_links';}
+    $tables[]='audit_links';
     if($upgrade&&$db->value("SELECT COUNT(*) FROM migrations WHERE name IN ('013_audit_links.sql','004_audit_links.sql')")){
         foreach(['dns.submitted','bulk.submitted'] as $event){
             $linked=$db->value('SELECT COUNT(DISTINCT a.id) FROM audit_logs a JOIN audit_links l ON l.audit_id=a.id WHERE a.event=? AND l.operation_id>0',[$event]);
@@ -27,9 +27,6 @@ try {
     }
     foreach($tables as $table) {
         $data=$db->all('SELECT * FROM `'.$table.'`');
-        if($upgrade&&$table==='migrations'){
-            $data=array_filter($data,fn($row)=>!in_array($row['name'],['013_audit_links.sql','004_audit_links.sql'],true));
-        }
         if($upgrade&&$table==='audit_logs'){file_put_contents('php://stderr',count($data)." historical audit rows\n");}
         $rows=array_map(static fn(array $row):string=>json_encode($row,JSON_THROW_ON_ERROR),$data);
         sort($rows,SORT_STRING);

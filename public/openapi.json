@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.58",
+    "version": "0.1.0-beta.59",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -2743,7 +2743,7 @@
             "name": "errors_only",
             "in": "query",
             "schema": { "type": "string", "enum": ["0", "1"], "default": "0" },
-            "description": "Set to 1 to include job.error, dns.error, dns.recovery, worker.timeout and change.auto_restore events, even after a successful retry."
+            "description": "Set to 1 to include job.error, dns.error, dns.recovery, worker.timeout, saas.recheck_error and change.auto_restore events, even after a successful retry."
           },
           {
             "name": "max_id",
@@ -3634,7 +3634,7 @@
           },
           "hostname_status": {
             "type": "string",
-            "description": "Local validation status. Full withdrawal resets this to not_required. Re-onboarding starts at pending."
+            "description": "Hostname state independent of SSL. A moved hostname requires review, even if SSL is active. Full withdrawal resets this to not_required. Re-onboarding starts at pending."
           },
           "ssl_status": {
             "type": "string",
@@ -3946,6 +3946,11 @@
           {
             "type": "object",
             "properties": {
+              "moved_recovery": {
+                "type": ["string", "null"],
+                "enum": ["approved", "switching", "refresh", "verify", "returning", null],
+                "description": "Phase of administrator-confirmed moved hostname recovery. Null when no recovery is in progress. Public keys cannot approve a temporary CNAME change."
+              },
               "jobs": {
                 "type": "array",
                 "items": {

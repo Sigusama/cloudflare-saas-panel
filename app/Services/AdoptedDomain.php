@@ -17,6 +17,7 @@ final class AdoptedDomain
         }
         $profile=$config['profile'];$remote=$this->cloud->client((int)$profile['account_id'])->request('GET','/zones/'.$profile['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id'])['result'];
         $normalized=SaasInventory::hostname($remote);$previous=json_decode($domain['remote_json']??'[]',true);
+        if($normalized['status']==='moved'){MovedRecovery::detect($this->db,$domain,$job,$remote);}
         if(in_array($normalized['status'],SaasInventory::BLOCKED_HOST_STATUSES,true)){throw new AppException('云端主机名已删除、迁移或被阻止，先在 CF 核对状态',409);}
         if($normalized['hostname']!==$domain['hostname']||$normalized['id']!==$domain['cf_hostname_id']||$normalized['custom_origin_server']!==($config['origin']['mode']==='custom'?$config['origin']['hostname']:'')||$normalized['custom_origin_sni']!==($previous['custom_origin_sni']??'')){throw new AppException('已有 SaaS 主机名或回源被外部修改，请重新核对',409);}
         $this->db->run('UPDATE domains SET remote_json=?,hostname_status=?,ssl_status=? WHERE id=?',[Validator::json($normalized),$normalized['status'],$normalized['ssl']['status'],$domain['id']]);

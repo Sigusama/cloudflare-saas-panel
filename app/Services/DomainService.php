@@ -219,6 +219,7 @@ final class DomainService
         $domain['configuration_changes']=$this->db->all('SELECT * FROM domain_changes WHERE domain_id=? ORDER BY id DESC LIMIT 30',[$id]);
         $domain['managed_sources']=$this->db->all('SELECT hostname,source_ip,source_hostname,state,created_at FROM managed_sources WHERE domain_id=? ORDER BY id',[$id]);
         $latest=$domain['jobs'][0]??null;
+        $domain['moved_recovery']=$latest?(JobPolicy::context($latest)['moved_recovery']['phase']??null):null;
         $source=$latest?$this->failedSource($domain,$latest):null;
         $domain['recovery']=[
             'cleanup_job_id'=>$source,
@@ -368,6 +369,10 @@ final class DomainService
             if (!$domain||$domain['deleted_at']) { throw new AppException('域名不存在或已移除管理', 404); }
             $job = $this->db->one('SELECT * FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1', [$id]);
             if (!$job) { throw new AppException('任务不存在', 404); }
+            $stopMoved=$action==='cancel'&&MovedRecovery::pending($job)&&in_array($job['status'],JobPolicy::FAILED,true);
+            if(MovedRecovery::pending($job)&&!$stopMoved&&!in_array($action,['retry','resume'],true)){
+                throw new AppException('请先完成主机名恢复并核对临时解析',409,'moved_pending');
+            }
             if(($expectedJob!==null&&$expectedJob!==(int)$job['id'])||($expectedStatus!==null&&$expectedStatus!==$job['status'])){throw new AppException('关联任务已变化，请在域名详情中核对',409);}
             if(($this->cleanupPending($job)&&$action==='rollback')||
                 ($action==='diagnose'&&($domain['status']==='rolled_back'||$this->failedSource($domain,$job)!==null))){
@@ -378,6 +383,13 @@ final class DomainService
                 $this->db->run("UPDATE jobs SET status='paused' WHERE id=?", [$job['id']]);
             } elseif ($action==='cancel') {
                 if (in_array($job['status'],['completed','cancelled'],true)) { throw new AppException('任务已经结束',409); }
+                if($stopMoved){
+                    $context=JobPolicy::context($job);
+                    $context['moved_abandoned']=$context['moved_recovery'];
+                    unset($context['moved_recovery']);
+                    $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($context),$job['id']]);
+                    (new Audit($this->db))->write($actor,'saas.recovery_abandoned','已停止主机名恢复，保留云端现状，请核对当前 CNAME',$id,(int)$job['id']);
+                }
                 $this->db->run("UPDATE jobs SET status='cancelled',last_error='管理员取消；已执行变更保留，可回滚' WHERE id=?",[$job['id']]);
                 $this->db->run("UPDATE domains SET status='needs_attention',last_error='任务已取消，已执行变更保留，可回滚' WHERE id=?",[$id]);
                 $this->db->run("UPDATE domain_changes SET status='failed',last_error='任务已取消' WHERE job_id=? AND status NOT IN ('applied','rolled_back')",[$job['id']]);
@@ -450,6 +462,7 @@ final class DomainService
             $mode=(string)($input['mode']??'');
             if (!in_array($mode,['delete_records','forget','restore','delete_remote'],true)) { throw new AppException('移除方式必须是 delete_records、forget、restore 或 delete_remote'); }
             $last=$this->db->one('SELECT * FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1',[$id]);
+            if($last&&MovedRecovery::pending($last)){throw new AppException('请先完成主机名恢复并核对临时解析',409,'moved_pending');}
             if($last&&$this->cleanupPending($last)){
                 throw new AppException('当前记录处于撤销流程，请在详情中核对任务状态',409,'cleanup_required');
             }

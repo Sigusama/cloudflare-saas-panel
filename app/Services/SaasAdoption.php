@@ -33,6 +33,7 @@ final class SaasAdoption
             $remote=$item['remote'];
             if(!$preview){
                 $fresh=$inventory->currentHostname($zone,$remote['id']);
+                if($fresh['status']==='moved'){throw new AppException(MovedRecovery::EXTERNAL,409,'saas_moved');}
                 if(in_array($fresh['status'],SaasInventory::BLOCKED_HOST_STATUSES,true)){throw new AppException('云端主机名已删除、迁移或被阻止，先在 CF 核对状态',409);}
                 foreach(['id','hostname','custom_origin_server','custom_origin_sni'] as $field){if($fresh[$field]!==$remote[$field]){throw new AppException('SaaS 域名或回源已变化，请重新读取后确认',409,'inventory_stale');}}$remote=$fresh;
                 $fallback=$inventory->readPage($zone,'fallback',1)['result']??[];

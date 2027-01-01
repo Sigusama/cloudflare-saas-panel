@@ -136,5 +136,48 @@ module.exports=async function checkDomainLogs({page,url,locale}) {
     assert.equal(await rows.locator('[data-event="dns.retry"],[data-event="dns.submitted"]').count(),0);
     await close();
     assert.deepEqual(await history(),all,'browsing logs modified the original audit history');
+    const detailUrl=url+'/api/v1/domains/2', movedUrl=url+'/api/admin/domains/moved/*';
+    let preview=0,confirm=0,owned=true;
+    const mockDetail=async route=>{
+        const response=await route.fetch(),payload=await response.json(),d=payload.data;
+        Object.assign(d,{hostname_status:'moved',ssl_status:'active',hostname_created:owned?1:0,adopted:owned?0:1});
+        Object.assign(d.jobs[0],{stage:'change_diagnose',kind:'change',status:'needs_attention'});
+        await route.fulfill({response,json:payload});
+    };
+    const mockReview=async route=>{
+        const body=route.request().postDataJSON();
+        if(route.request().url().endsWith('/preview')){
+            assert.deepEqual(body,{domain_id:2,job_id:Number(latest)});
+            preview++;
+            await route.fulfill({json:{success:true,data:{...body,preview_token:'grant-'+preview,hostname:'linked.first.test',
+                current:'edge.example.test',temporary:'standard.example.test'}}});
+        }else{
+            assert.deepEqual(body,{confirm:true,preview_token:'grant-2'});confirm++;
+            await route.fulfill({json:{success:true,data:{job_id:Number(latest)}}});
+        }
+    };
+    await page.route(detailUrl,mockDetail);
+    await page.route(movedUrl,mockReview);
+    try{
+        await open(2);
+        const review=one('[data-moved-preview="2"]');
+        assert.equal(await review.textContent(),en?'Preview hostname recovery':'预览主机名恢复');
+        for(const accept of [false,true]){
+            const dialog=page.waitForEvent('dialog');
+            const click=review.click(),box=await dialog;
+            assert.match(box.message(),/edge\.example\.test → standard\.example\.test → edge\.example\.test/);
+            if(accept)await box.accept();else await box.dismiss();
+            await click;
+            if(!accept){await page.waitForFunction(()=>!document.querySelector('[data-moved-preview]').disabled);assert.equal(confirm,0);}
+        }
+        await one('#detail-dialog[open]').waitFor({state:'hidden'});
+        assert.equal(confirm,1);
+        owned=false;await open(2);
+        assert.equal(await review.count(),0);
+        await close();
+        console.log('PASS moved preview, cancel, confirm and external hostname protection',locale,page.viewportSize().width);
+    }finally{
+        await page.unroute(detailUrl,mockDetail);await page.unroute(movedUrl,mockReview);
+    }
     console.log('PASS domain audit pages, task/error filters, archived history and domain isolation',locale,page.viewportSize().width);
 };

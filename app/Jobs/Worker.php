@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Panel\Jobs;
 
 use Panel\Core\{Database, Validator, AppException};
+use Panel\Services\MovedRecovery;
 use Panel\Services\{Cloud, Audit, DnsGuard, DnsChanges, DomainService, Diagnostics,DomainConfig,DomainChange,ManagedOrigin,DnsMode,SaasProvision,OriginCheck,ObservedDns,JobPolicy,RemovalDns};
 
 final class Worker
@@ -60,6 +61,10 @@ final class Worker
                 $code=$exception instanceof AppException?$exception->errorCode:'internal_error';
                 $this->db->writeWithRetry(function()use($job,$domain,$status,$attempts,$message,$code,$delay):void{
                     $context=JobPolicy::context($this->db->one('SELECT context_json FROM jobs WHERE id=?',[$job['id']]));
+                    if(($context['moved_recovery']['phase']??null)==='approved'&&$status!=='waiting'){
+                        unset($context['moved_recovery']);
+                        if(!str_starts_with($code,'moved_')){$code='moved_conflict';}
+                    }
                     if($code==='change_https_retry'&&$status==='waiting'){$context['https_recheck']=true;}
                     $context['retry_series']=JobPolicy::series($attempts);
                     $context['last_failure']=['stage'=>$job['stage'],'attempt'=>$attempts,'code'=>$code,'message'=>$message,'at'=>gmdate('c')];
@@ -107,9 +112,10 @@ final class Worker
             $this->audit->write('worker','job.'.$stage,$message,(int)$domain['id'],(int)$job['id']);
         });
     }
-    private function remote(array $domain,array $profile): array
+    private function remote(array $domain,array $profile,?array $job=null): array
     {
         $remote=$this->cloud->client((int)$profile['account_id'])->request('GET','/zones/'.$profile['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id'])['result'];
+        if($job){MovedRecovery::detect($this->db,$domain,$job,$remote);}
         $this->db->run('UPDATE domains SET hostname_status=?,ssl_status=?,remote_json=? WHERE id=?',[$remote['status']??'pending',$remote['ssl']['status']??'pending',Validator::json($remote),$domain['id']]);
         return $remote;
     }
@@ -168,6 +174,10 @@ final class Worker
 
     private function step(array $domain,array $job): void
     {
+        if(MovedRecovery::pending($job)){
+            (new MovedRecovery($this->db,$this->cloud))->step($job);
+            return;
+        }
         if (in_array($job['kind'],['change','change_rollback'],true)) { (new DomainChange($this->db,$this->cloud,$this->diagnostics))->step($domain,$job);return; }
         $configs=new DomainConfig($this->db);$applied=$configs->applied($domain);
         if($job['kind']==='rollback'&&isset(JobPolicy::context($job)['cleanup_job_id'])){
@@ -186,6 +196,9 @@ final class Worker
                 throw new AppException('复查任务禁止写入业务 DNS',409,'dns_external_change');
             }
             $this->verifyBusiness($domain,$applied);
+        }
+        if($maintenance||($job['kind']==='onboard'&&in_array($job['stage'],['waiting','routing','diagnose','cleanup'],true))){
+            $checked=$this->remote($domain,$profile,$job);
         }
         $this->changes->reconcile($domain,$job,$dns,!in_array($job['kind'],['rollback','remove'],true));
         switch ($job['stage']) {
@@ -247,11 +260,12 @@ final class Worker
             case 'hostname':
                 $context=json_decode($job['context_json']??'{}',true);
                 $domain=(new SaasProvision($this->db,$this->cloud))->hostname($domain,$job,$applied,$context['onboard_dns']??[]);
+                $this->remote($domain,$profile,$job);
                 $this->changes->route($domain,$job,$dns,[SaasProvision::bootstrap($domain,$profile)],$context['onboard_dns']??null);
                 $this->advance($domain,$job,'waiting','标准接入解析已配置，继续同步 TXT 与证书');
                 break;
             case 'waiting':
-                $remote=$this->remote($domain,$profile);
+                $remote=$checked??$this->remote($domain,$profile,$job);
                 if($maintenance&&(($remote['hostname']??null)!==$domain['hostname']
                     ||($remote['custom_origin_server']??'')!==($origin['mode']==='custom'?$origin['hostname']:''))){
                     throw new AppException('SaaS 主机名或回源已改变，已停止复查',409,'dns_external_change');
@@ -286,7 +300,7 @@ final class Worker
                 }
                 break;
             case 'cleanup':
-                $this->remote($domain,$profile);
+                if(!isset($checked)){$this->remote($domain,$profile,$job);}
                 $fresh=$this->db->one('SELECT * FROM domains WHERE id=?',[$domain['id']]);
                 $this->changes->cleanup($fresh,$job,$dns);
                 $verified=null;

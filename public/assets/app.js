@@ -91,11 +91,12 @@ if (document.body.hasAttribute('data-panel')) {
         $('#breadcrumb-title').textContent = inZone ? zone.name : titles[name][0];
     }
     const labels = {queued: L('排队中'), waiting: L('等待验证 / 重试'), active: L('接入完成'), completed: L('已完成'), failed: L('执行失败'), needs_attention: L('待处理'), paused: L('已暂停'), rolled_back: L('已回滚'), rollback_failed: L('回滚失败'), cleanup_pending: L('清理待完成'), pending: L('等待中'), precheck: L('预检'), hostname: L('创建主机名'), routing: L('配置入口'), diagnose: L('访问检查'), cleanup: L('清理 TXT'), rollback: L('回滚'), cancelled: L('已取消'),changing:L('配置切换中'),change_precheck:L('切换预检'),change_origin:L('切换回源'),change_routing:L('切换入口'),change_diagnose:L('检查新配置'),change_restore:L('恢复本次变更'),applying:L('应用中'),applied:L('已生效'),restoring:L('恢复中'),removing:L('移除中'),remove:L('恢复解析并移除'),unmanaged:L('已移除管理')};
+    labels.moved=L('已移出接入区（moved）');
     const badge = state => `<span class="badge ${escapeHtml(state)}">${escapeHtml(labels[state] ?? state)}</span>`;
     titles.inventory=[L('导入已有 SaaS'),L('首次读取、纳管已有配置时使用；日常新增、编辑和模式切换在域名管理中完成。')];
     Object.assign(labels,{inspect:L('只读检查已有配置'),not_managed:L('原有验证记录保留')});
     const inventoryPhase={pending:L('待读取'),reading:L('读取中'),completed:L('已读取'),failed:L('读取失败'),retry:L('等待重试'),not_configured:L('未配置（普通 DNS 不受影响）')};
-    const inventoryCloudStatus={active:L('正常'),pending:L('待验证'),pending_validation:L('待验证'),initializing:L('初始化中'),pending_issuance:L('签发中'),pending_deployment:L('部署中'),active_redeploying:L('重新部署中')};
+    const inventoryCloudStatus={moved:labels.moved,active:L('正常'),pending:L('待验证'),pending_validation:L('待验证'),initializing:L('初始化中'),pending_issuance:L('签发中'),pending_deployment:L('部署中'),active_redeploying:L('重新部署中')};
     Object.assign(inventoryCloudStatus,{expired:L('证书已过期'),validation_timed_out:L('验证已超时')});
     Object.assign(labels,{expired:inventoryCloudStatus.expired,validation_timed_out:inventoryCloudStatus.validation_timed_out,
         refresh_ssl:L('重新发起证书验证'),verify_ssl:L('等待证书验证')});
@@ -1183,6 +1184,30 @@ if (document.body.hasAttribute('data-panel')) {
                 setTimeout(()=>{retry.disabled=false;retry.title='';},Math.min(10000,ms));
             }
         }
+        if(detail.moved_recovery){
+            for(const el of Array.from(actions.children))el.hidden=!(failed&&(el===action('retry')||el===action('cancel')));
+            if(failed&&action('cancel'))action('cancel').dataset.stopMoved='1';
+            const phases={approved:L('等待核对当前解析'),switching:L('核对临时解析'),refresh:L('重新验证主机名'),verify:L('等待主机名和证书就绪'),returning:L('核对原 CNAME 的恢复结果')};
+            add(panel,'p',L('主机名恢复')+' · '+(phases[detail.moved_recovery]??L('请核对任务日志')));
+        }else if(detail.hostname_status==='moved'){
+            if(!Number(detail.hostname_created)||Number(detail.adopted)){
+                add(panel,'p',L('SaaS 主机名已移出接入区（moved），外部资源仅可在 Cloudflare 核对'));
+            }else if(failed&&['change_diagnose','change_validation','change_origin','change_routing','waiting','routing','diagnose','cleanup'].includes(job.stage)){
+                const review=add(actions,'button',L('预览主机名恢复'),'primary small');
+                review.dataset.movedPreview=detail.id;
+                review.addEventListener('click',()=>busy(review,async()=>{
+                    const plan=await api('/api/admin/domains/moved/preview','POST',{domain_id:Number(detail.id),job_id:Number(job.id)});
+                    if(!review.isConnected||!$('#detail-dialog').open||Number(plan.job_id)!==Number(job.id)||Number(plan.domain_id)!==Number(detail.id))return;
+                    const message=[L('确认重新验证 SaaS 主机名？'),plan.hostname,
+                        plan.current===plan.temporary?L('保持当前 CNAME')+' '+plan.current:
+                            L('临时切换 CNAME 会影响访问，验证后恢复原目标')+'\n'+plan.current+' → '+plan.temporary+' → '+plan.current,
+                        L('检测到外部变更时停止写入，请核对实际解析。')].join('\n\n');
+                    if(!window.confirm(message))return;
+                    await api('/api/admin/domains/moved/confirm','POST',{confirm:true,preview_token:plan.preview_token});
+                    $('#detail-dialog').close();toast(L('主机名恢复已排队'));await loadDomains();
+                }));
+            }
+        }
         const jump=add(actions,'button',L('查看日志'),'secondary small');
         jump.addEventListener('click',()=>{
             const log=$('#detail-logs');log.tabIndex=-1;log.focus();log.scrollIntoView({block:'center'});
@@ -1721,6 +1746,7 @@ if (document.body.hasAttribute('data-panel')) {
             initDomainLogs(detail);
         });
         if (button.dataset.domainAction) busy(button, async () => {
+            if(button.dataset.stopMoved&&!window.confirm(L('仅停止恢复，不会修改云端记录。当前解析可能仍指向临时入口，确认停止？')))return;
             if (button.dataset.domainAction === 'rollback' && !window.confirm(button.dataset.cleanup?L('确认撤销本次任务并清理它创建的资源？原解析将恢复，本地记录保留。'):L('恢复最近一次配置变更？如果没有配置变更，将撤销原始接入。'))) return;
             await api(`/api/v1/domains/${button.dataset.domainId}/${button.dataset.domainAction}`, 'POST', {expected_job_id:Number(button.dataset.jobId),expected_job_status:button.dataset.jobStatus},{'Idempotency-Key':crypto.randomUUID()}); toast(L('操作已受理')); $('#detail-dialog').close(); await loadDomains();
         });

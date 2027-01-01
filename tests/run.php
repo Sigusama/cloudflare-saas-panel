@@ -315,6 +315,7 @@ try {
     require __DIR__.'/entry-revisions.php';
     require __DIR__.'/change-recovery.php';
     require __DIR__.'/audit-links.php';
+    require __DIR__.'/moved-recovery.php';
     require __DIR__.'/worker-watchdog.php';
     echo "\n$passed checks passed with $driver and simulated Cloudflare.\n";
 } catch (\Throwable $e) { fwrite(STDERR,$e->getMessage()."\n".$e->getTraceAsString()."\n");exit(1); }

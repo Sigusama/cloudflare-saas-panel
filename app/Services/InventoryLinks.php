@@ -80,7 +80,8 @@ final class InventoryLinks
         try{Validator::hostname($host);if($host===$zone['zone_name']){throw new AppException('业务域名不能等于 SaaS 主域名根记录');}if($remote['id']===''||strlen($remote['id'])>64||!preg_match('/^[A-Za-z0-9_-]+$/D',$remote['id'])){throw new AppException('云端主机名标识不受支持');}}
         catch(AppException $e){$item['blockers'][]=$e->getMessage();}
         if($zone['hostnames_status']!=='completed'){$item['blockers'][]='SaaS 主机名列表读取未完成';}
-        if(in_array($remote['status'],SaasInventory::BLOCKED_HOST_STATUSES,true)){$item['blockers'][]='云端主机名已删除、迁移或被阻止，先在 CF 核对状态';}
+        if($remote['status']==='moved'){$item['blockers'][]=MovedRecovery::EXTERNAL;}
+        elseif(in_array($remote['status'],SaasInventory::BLOCKED_HOST_STATUSES,true)){$item['blockers'][]='云端主机名已删除、迁移或被阻止，先在 CF 核对状态';}
         $fallback=$item['profile']['fallback_origin'];
         if($zone['fallback_status']!=='completed'||$fallback===''){$item['blockers'][]='默认回源未读取成功，请检查 SaaS 配置及权限';}
         else{

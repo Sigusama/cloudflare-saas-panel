@@ -138,6 +138,11 @@ final class Kernel
                 $this->json((new Audit($db))->page($_GET,$page,$per));return;
             }
             if ($admin) {
+                if($method==='POST'&&preg_match('#^/api/admin/domains/moved/(preview|confirm)$#D',$path,$match)){
+                    $recovery=new \Panel\Services\MovedRecovery($db,$cloud);
+                    if($match[1]==='preview'){$this->json($recovery->preview($actor,$input,$_SESSION));return;}
+                    $this->json($recovery->confirm($actor,$input,$_SESSION),202);return;
+                }
                 if($path==='/api/admin/entries/recheck'&&$method==='GET'){
                     $scan=isset($_GET['scan_id'])?(int)$_GET['scan_id']:null;
                     $this->json(['items'=>(new \Panel\Services\HostnameRecheck($db))->candidates($scan)]);return;

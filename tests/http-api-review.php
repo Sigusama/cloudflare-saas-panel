@@ -10,6 +10,12 @@ expectHttp($spec['status']===200&&($spec['json']['openapi']??'')==='3.1.1'&&($sp
 $reviewCreate=requestHttp('/api/v1/domains','POST',[...$payload,'hostnames'=>['contract-'.bin2hex(random_bytes(5)).'.customer.test']],$reviewAuth,false);
 expectHttp($reviewCreate['status']===202&&!empty($reviewCreate['json']['data']['items'][0]['job_id']),'API review creates an isolated onboarding task');
 $reviewDomain=(int)$reviewCreate['json']['data']['items'][0]['domain_id'];$reviewJob=(int)$reviewCreate['json']['data']['items'][0]['job_id'];
+$movedPath='/api/admin/domains/moved/';
+$movedInput=['domain_id'=>$reviewDomain,'job_id'=>$reviewJob];
+expectHttp(requestHttp($movedPath.'preview','POST',$movedInput,$reviewAuth,false)['status']===403,'public API token cannot preview administrator recovery');
+expectHttp(requestHttp($movedPath.'confirm','POST',['confirm'=>true,'preview_token'=>'absent'],$reviewAuth,false)['status']===403,'public API token cannot confirm administrator recovery');
+expectHttp(requestHttp($movedPath.'preview','POST',$movedInput,$headers)['status']===409,'administrator cannot recover unrelated or unowned resources');
+expectHttp(requestHttp($movedPath.'confirm','POST',['confirm'=>true,'preview_token'=>'absent'],$headers)['status']===409,'administrator recovery requires an unexpired session preview');
 $reviewJobResponse=requestHttp('/api/v1/jobs/'.$reviewJob,'GET',null,$reviewAuth,false);
 expectHttp($reviewJobResponse['status']===200&&(int)$reviewJobResponse['json']['data']['domain_id']===$reviewDomain,'public job endpoint returns the exact queued task');
 expectHttp($reviewJobResponse['json']['data']['progress']['retry_limit']===8,'job endpoint documents the automatic retry ceiling');
