@@ -1216,13 +1216,16 @@ if (document.body.hasAttribute('data-panel')) {
         if(detail.moved_recovery){
             for(const el of Array.from(actions.children))el.hidden=!(failed&&(el===action('retry')||el===action('cancel')));
             if(failed&&action('cancel'))action('cancel').dataset.stopMoved='1';
-            const phases={approved:L('等待核对当前解析'),resuming:L('核验云端状态后继续原任务'),switching:L('核对临时解析'),refresh:L('重新验证主机名'),verify:L('等待主机名和证书就绪'),returning:L('核对原 CNAME 的恢复结果'),stabilizing:L('等待 120 秒后只读复查主机名和证书')};
+            const phases={approved:L('等待核对当前解析'),resuming:L('正在核验主机名和证书，均生效后将等待 120 秒再复查'),switching:L('核对临时解析'),refresh:L('重新验证主机名'),verify:L('等待主机名和证书就绪'),returning:L('核对原 CNAME 的恢复结果'),stabilizing:L('等待 120 秒后只读复查主机名和证书')};
             add(panel,'p',L('主机名恢复')+' · '+(phases[detail.moved_recovery]??L('请核对任务日志')));
         }else if(detail.hostname_status==='moved'||detail.moved_watch){
             if(!Number(detail.hostname_created)||Number(detail.adopted)){
                 add(panel,'p',L('SaaS 主机名已移出接入区（moved），外部资源仅可在 Cloudflare 核对'));
             }else if(failed&&['change_diagnose','change_validation','change_origin','change_routing','waiting','routing','diagnose','cleanup'].includes(job.stage)){
                 const watch=detail.moved_watch;
+                if(!watch&&action('retry')&&!action('retry').hidden){
+                    add(panel,'p',L('普通重试会保留当前解析。主机名和证书均生效后，等待 120 秒再复查，通过后才继续原任务。'),'moved-retry-hint');
+                }
                 const review=add(actions,'button',watch?.status==='ready'?L('继续原任务'):
                     watch?L('重新核对云端状态'):L('预览主机名恢复'),'primary small');
                 review.dataset.movedPreview=detail.id;

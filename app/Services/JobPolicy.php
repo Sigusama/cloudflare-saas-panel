@@ -18,10 +18,14 @@ final class JobPolicy
         return json_decode($job['context_json']??'{}',true)?:[];
     }
 
-    public static function beginStep(Database $db,array $job):array
+    public static function beginStep(Database $db,array $job,array $domain):array
     {
         $context=self::context($job);
         $before=$context;
+        // A retry already queued by beta.61 may have no recovery state yet.
+        if(isset($context['manual_retry_at'])&&$domain['hostname_status']==='moved'){
+            MovedRecovery::prepareRetry($context,$domain,$job);
+        }
         if($job['stage']==='change_restore'&&!empty($context['automatic'])&&!isset($context['change_failure'])){
             self::recoverChangeFailure($db,$job,$context);
         }

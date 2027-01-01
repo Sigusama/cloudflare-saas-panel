@@ -1,6 +1,7 @@
 {
   "继续原任务": "Continue original task",
-  "核验云端状态后继续原任务": "Checking the live hostname before continuing the original task",
+  "正在核验主机名和证书，均生效后将等待 120 秒再复查": "Checking the hostname and certificate. Once both are active, the worker will wait 120 seconds before checking again.",
+  "普通重试会保留当前解析。主机名和证书均生效后，等待 120 秒再复查，通过后才继续原任务。": "Retry keeps the current DNS records. Once the hostname and certificate are active, the worker waits 120 seconds and checks again before continuing.",
   "重新核对云端状态": "Recheck Cloudflare status",
   "等待 Cloudflare 验证，后台将自动复查": "Waiting for Cloudflare validation. The worker will check again automatically.",
   "主机名和证书已生效，可继续原任务": "The hostname and certificate are active. You can continue the original task.",

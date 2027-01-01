@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.61",
+    "version": "0.1.0-beta.62",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -3949,7 +3949,7 @@
               "moved_recovery": {
                 "type": ["string", "null"],
                 "enum": ["approved", "resuming", "switching", "refresh", "verify", "returning", "stabilizing", null],
-                "description": "The resuming phase verifies a continuation without switching DNS. The stabilizing phase waits 120 seconds for a read-only check. Public keys cannot approve a temporary CNAME change."
+                "description": "Retrying a managed moved hostname and continuing the original task both enter resuming without a DNS switch. Once the hostname and certificate are active, stabilizing waits at least 120 seconds for a read-only recheck. Public keys cannot approve a temporary CNAME change."
               },
               "moved_watch": {
                 "type": ["object", "null"],

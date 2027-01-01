@@ -33,7 +33,7 @@ final class Worker
             if (!$job) { return false; }
             $domain=$this->db->one('SELECT * FROM domains WHERE id=?',[$job['domain_id']]);
             try {
-                $job=JobPolicy::beginStep($this->db,$job);
+                $job=JobPolicy::beginStep($this->db,$job,$domain);
                 $this->step($domain,$job);
                 try{
                     if(in_array($job['kind'],['remove','rollback'],true)){

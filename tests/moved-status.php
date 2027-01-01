@@ -75,9 +75,11 @@ use Panel\Services\{Audit,JobPolicy,MovedRecovery};
             'old audit bytes and exactly one searchable rejection survive completion '.$status);
     }
 
-    foreach(['domain','dns'] as $path){
-        [$id,$jid,$oid,$hid]=$start('follow-'.$path);
+    foreach(['domain','dns','resume','legacy'] as $path){
+        [$id,$jid,$oid,$hid,$rid]=$start('follow-'.$path);
         $history=$logs();$fake->hostnames[$hid]['status']='active';
+        $count=$writes();$before=$fake->records[$rid];$reads=count($fake->requests);
+        $action=$path==='resume'?'resume':'retry';
         if($path==='domain'){
             $parent=$db->value('SELECT options_json FROM dns_operations WHERE id=?',[$oid]);
             $options=json_decode($parent,true);$options['manual_retry_at']=time();
@@ -89,18 +91,104 @@ use Panel\Services\{Audit,JobPolicy,MovedRecovery};
             $db->run('UPDATE dns_operations SET options_json=? WHERE id=?',[$parent,$oid]);
             $service->action($id,'retry',$actor,$jid,'needs_attention');
         }
-        else{$ops->retry($oid,$actor);}
+        elseif($path==='dns'){$ops->retry($oid,$actor);}
+        else{$service->action($id,$action,$actor,$jid,'needs_attention');}
         $op=$ops->detail($oid);$d=$service->detail($id);
         check($op['status']==='waiting_domain'&&$op['job_id']===$jid&&$op['attempts']===0&&$op['last_error']===null
             &&$d['last_error']===null&&$d['configuration_changes'][0]['last_error']===null&&$job($jid)['last_error']===null
-            &&$job($jid)['status']==='queued'&&$events($jid,'domain.retry')===1&&$events($jid,'dns.retry')===1,
+            &&$job($jid)['status']==='queued'&&$events($jid,'domain.'.$action)===1&&$events($jid,'dns.retry')===1,
             'retry atomically resets job, change, domain and matching DNS operation via '.$path);
+        check($phase($jid)==='resuming'&&$d['moved_recovery']==='resuming'&&$reads===count($fake->requests)
+            &&$d['hostname_status']==='moved'&&$d['jobs'][0]['progress']['failure']['code']==='saas_moved',
+            'retry preserves history and requires live verification without inline I/O '.$path);
+        if($path==='legacy'){
+            $ctx=JobPolicy::context($job($jid));unset($ctx['moved_recovery']);
+            $db->run('UPDATE jobs SET context_json=? WHERE id=?',[json_encode($ctx,JSON_THROW_ON_ERROR),$jid]);
+        }
         rejects(fn()=>$ops->retry($oid,$actor),409,'parent cannot restart an already queued child');
         rejects(fn()=>$service->action($id,'retry',$actor,$jid,'needs_attention'),409,'stale detail retry refused');
+        $started=microtime(true);$tick($jid);
+        $state=JobPolicy::context($job($jid))['moved_recovery']??[];
+        check($phase($jid)==='stabilizing'&&$state['check_at']>=$started+120&&isset($state['signature'],$state['binding'])
+            &&array_key_exists('returned_modified',$state)&&$service->detail($id)['hostname_status']==='active'
+            &&$job($jid)['status']==='waiting'&&$ops->detail($oid)['status']==='waiting_domain'
+            &&$events($jid,'saas.recheck_scheduled')===1&&!$events($jid,'saas.recovered')&&!$events($jid,'change.completed'),
+            'first active read arms a full 120 seconds instead of completing '.$path);
+        $early=$logs();$reads=count($fake->requests);
+        $tick($jid,3);$poll($oid);
+        check($early===$logs()&&$reads===count($fake->requests)&&$state===JobPolicy::context($job($jid))['moved_recovery']
+            &&!$events($jid,'dns.preferred_completed'),'early worker restarts keep the original retry deadline '.$path);
+        $due($jid);$tick($jid);
+        check($phase($jid)===null&&$events($jid,'saas.recovered')===1&&!$events($jid,'change.completed')
+            &&$writes()===$count&&$before===$fake->records[$rid],'retry verifies the original DNS without a temporary switch '.$path);
         $complete($id,$jid,$oid);
         check(array_slice($logs(),0,count($history))===$history&&$events($jid,'dns.retry')===1,
             'one parent retry audit with original history via '.$path);
     }
+    foreach(['still-moved','pending','ssl-pending','changed','transient','again','replaced','edited-back','ssl-lost'] as $path){
+        [$id,$jid,$oid,$hid,$rid]=$start('retry-'.$path);
+        $history=$logs();$count=$writes();$original=$fake->records[$rid];
+        if($path!=='still-moved'){$fake->hostnames[$hid]['status']=$path==='pending'?'pending':'active';}
+        if($path==='ssl-pending'){$fake->hostnames[$hid]['ssl']['status']='pending_validation';}
+        if($path==='transient'){$fake->readFailures["/zones/{$fake->zone}/custom_hostnames/$hid"]=['times'=>1,'status'=>503];}
+        $service->action($id,'retry',$actor,$jid,'needs_attention');
+        if($path==='changed'){$fake->records[$rid]['ttl']=3600;}
+        $tick($jid);
+        if($path==='transient'){
+            check($phase($jid)==='resuming'&&$job($jid)['status']==='waiting'&&!$events($jid,'saas.recheck_scheduled'),
+                'unconfirmed read cannot start the stability clock');
+            $started=microtime(true);$tick($jid);
+            check(JobPolicy::context($job($jid))['moved_recovery']['check_at']>=$started+120
+                &&!$service->detail($id)['last_error']&&!$job($jid)['last_error']&&$events($jid,'job.error')===2,
+                'only the successful active read starts the clock after a transient failure');
+            $due($jid);$tick($jid);$complete($id,$jid,$oid);
+        }else{
+            $delayed=in_array($path,['again','replaced','edited-back','ssl-lost'],true);
+            if($delayed){
+                $due($jid);
+                if($path==='again'){$fake->hostnames[$hid]['status']='moved';}
+                if($path==='ssl-lost'){$fake->hostnames[$hid]['ssl']['status']='pending_validation';}
+                if($path==='edited-back'){$fake->records[$rid]['modified_on']='2027-01-01T01:02:03Z';}
+                if($path==='replaced'){
+                    unset($fake->records[$rid]);
+                    $fake->records['new-id']=['id'=>'new-id']+$original;
+                }
+                $tick($jid);
+            }
+            $poll($oid);
+            check($job($jid)['status']==='needs_attention'&&$ops->detail($oid)['status']==='needs_attention'
+                &&!$phase($jid)&&!$events($jid,'saas.recovered')&&!$events($jid,'change.auto_restore')
+                &&!$events($jid,'change.completed')&&!$events($jid,'dns.preferred_completed')
+                &&$events($jid,'saas.recheck_scheduled')===(int)$delayed,'unsafe retry pauses both tasks without success or rollback '.$path);
+            if(in_array($path,['pending','ssl-pending','ssl-lost'],true)){
+                check($watch($jid)['status']==='waiting'&&$events($jid,'saas.status_waiting')===1&&!$job($jid)['last_error'],
+                    'retry falls back to bounded read-only checks '.$path);
+                $fake->hostnames[$hid]['status']='active';$fake->hostnames[$hid]['ssl']['status']='active';
+                $wake($jid);
+                check($watch($jid)['status']==='ready'&&$events($jid,'saas.continue_ready')===1
+                    &&$job($jid)['status']==='needs_attention','no implicit continuation after pending '.$path);
+            }elseif(in_array($path,['still-moved','again'],true)){
+                check($service->detail($id)['hostname_status']==='moved'&&$events($jid,'saas.moved')===($delayed?2:1)
+                    &&!$events($jid,'saas.bootstrap_planned')&&!$events($jid,'saas.recheck_requested'),
+                    'ordinary retry never authorizes a temporary CNAME or validation request '.$path);
+            }else{
+                check($watch($jid)['status']==='blocked'&&$events($jid,'saas.recovery_blocked')===1,
+                    'conflicting DNS evidence is blocked and audited '.$path);
+                // Check the guard independently of the parent's ten-second retry cooldown.
+                $options=$ops->detail($oid)['options'];
+                $options['manual_retry_at']=time();
+                $db->run('UPDATE dns_operations SET options_json=? WHERE id=?',[json_encode($options),$oid]);
+                rejects(fn()=>$ops->retry($oid,$actor),429,'DNS retry cooldown enforced '.$path);
+                $options['manual_retry_at']-=JobPolicy::RETRY_COOLDOWN+1;
+                $db->run('UPDATE dns_operations SET options_json=? WHERE id=?',[json_encode($options),$oid]);
+                rejects(fn()=>$ops->retry($oid,$actor),409,'DNS retry cannot bypass blocked evidence '.$path);
+            }
+        }
+        $after=$logs();$tick($jid,2);$poll($oid);
+        check($history===array_slice($after,0,count($history))&&$after===$logs()&&$count===$writes(),
+            'repeated polls preserve audit history without duplicate events or provider writes '.$path);
+    }
+
     [$id,$jid,$oid,$hid,$rid]=$start('before-parent');
     $db->run("UPDATE dns_operations SET status='waiting_domain',last_error='old' WHERE id=?",[$oid]);
     $fake->hostnames[$hid]['status']='pending';

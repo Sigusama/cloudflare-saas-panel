@@ -1,6 +1,12 @@
 # 验证状态与后续规划
 
-当前应用版本为 `0.1.0-beta.61`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+当前应用版本为 `0.1.0-beta.62`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+## beta.62 普通重试与继续原任务
+
+beta.61 实测发现，云端已激活而本地仍显示 `moved` 时，从域名详情重试可能直接进入诊断。beta.62 的 SQLite 和 MySQL 隔离回归用模拟 Cloudflare 覆盖域名重试、DNS 父任务重试、重新确认继续、旧版排队任务和定时复查失败后的重试。实时时钟测试在第 60 秒让其中一条主机名再次变成 `moved`，验证等待时间、暂停状态、审计次数和解析保护。
+
+两库分别验证原版 beta.61 已排队的域名重试、DNS 父任务重试和已安排复查的继续任务。beta.62 接手后为前两项补齐完整等待，第三项保留原截止时间。各库的 70 条原始审计和 8 条关联逐行一致，三条任务各完成一次，未向模拟云端写入。
 
 ## beta.61 云端状态同步与原任务续跑
 

@@ -45,6 +45,8 @@ PHP 集成、HTTP、浏览器建库及锁竞争子进程均加载 `tests/strict-
 
 ### 数据库与 HTTP
 
+设置 `PANEL_TEST_MOVED_CLOCK=1` 后运行 `tests/run.php` 可追加约两分钟的真实计时回归。测试同时运行四条模拟任务，反复创建 Worker，在第 60 秒让一个主机名再次变成 `moved`，按两次实际读取的时间差验证最短 120 秒间隔。默认回归通过推进隔离任务的截止时间覆盖相同状态转换。
+
 在同一个 MySQL 实例上，请依次运行 PHP 集成测试和 HTTP 测试。即使库名不同，两个进程也会竞争实例级命名锁 `cf_panel_worker`，并行运行时管理接口可能返回 `409 operation_busy`。需要并行时可使用独立的 MySQL 实例。
 
 历史清理回归使用 `tests/account-history.php` 模拟旧版软删除、同名账号、混合读取批次、CNAME 间接依赖、历史外键和故障回滚。`tests/http-zone-accounts.php` 检查会话、CSRF、过期预览和重复确认。Chrome 回归覆盖中英文、窄屏、取消、确认及清理后再次预览。测试只能使用一次性站点和模拟数据。

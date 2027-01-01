@@ -60,17 +60,28 @@ final class MovedRecovery
         throw new AppException('恢复依据已变化或缺少归属凭据，已停止写入，请核对当前 CNAME、主机名和回源',409,'moved_conflict');
     }
 
+    private static function supportsContinuation(array $domain,array $job):bool
+    {
+        if(!$domain['hostname_created']||$domain['adopted']||!$domain['cf_hostname_id']){return false;}
+        return match($job['kind']){
+            'change'=>in_array($job['stage'],['change_validation','change_origin','change_routing','change_diagnose'],true),
+            'onboard'=>in_array($job['stage'],['waiting','routing','diagnose','cleanup'],true),
+            'renew','diagnose'=>true,
+            default=>false,
+        };
+    }
+
     private function local(int $id,int $jid):array
     {
         $d=$this->db->one('SELECT * FROM domains WHERE id=? AND deleted_at IS NULL',[$id]);
         $j=$this->db->one('SELECT * FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1',[$id]);
-        if(!$d||!$j||(int)$j['id']!==$jid||!$d['hostname_created']||$d['adopted']||!$d['cf_hostname_id']){self::conflict();}
+        if(!$d||!$j||(int)$j['id']!==$jid||!self::supportsContinuation($d,$j)){self::conflict();}
         if($this->db->value("SELECT id FROM dns_changes WHERE domain_id=? AND state='planned' LIMIT 1",[$id])){self::conflict();}
         $ctx=JobPolicy::context($j);
         $configs=new DomainConfig($this->db);
         $config=$configs->applied($d);
         $baseline=null;
-        if($j['kind']==='change'&&in_array($j['stage'],['change_validation','change_origin','change_routing','change_diagnose'],true)){
+        if($j['kind']==='change'){
             $change=$this->db->one("SELECT * FROM domain_changes WHERE id=? AND job_id=? AND domain_id=? AND status='applying'",
                 [$ctx['change_id']??0,$jid,$id]);
             if(!$change||!isset($change['baseline_dns_json'])||($ctx['source_config_version']??null)!==(int)$d['config_version']
@@ -78,10 +89,10 @@ final class MovedRecovery
             $config=json_decode($change['to_config'],true);
             $baseline=json_decode($change['baseline_dns_json'],true);
             (new EntryAlias($this->db))->assertRoutingVersion((int)$config['entry']['id'],$ctx['entry_version']??null);
-        }elseif($j['kind']==='onboard'&&in_array($j['stage'],['waiting','routing','diagnose','cleanup'],true)){
+        }elseif($j['kind']==='onboard'){
             $baseline=$ctx['onboard_dns']??null;
             if(!is_array($baseline)){self::conflict();}
-        }elseif(!in_array($j['kind'],['renew','diagnose'],true)){self::conflict();}
+        }
         if(!DnsMode::preferred($config)){self::conflict();}
         $configs->assertAvailable($config,(int)$d['dns_account_id']);
         $live=$configs->capture($d,(int)$config['entry']['id'],(int)$config['origin']['id'],$config['check']);
@@ -278,7 +289,23 @@ final class MovedRecovery
         return true;
     }
 
-    public static function prepareContinuation(array &$context):void
+    /** A manual retry authorizes a readback, never a temporary DNS switch. */
+    public static function prepareRetry(array &$context,array $domain,array $job):void
+    {
+        // Preserve an in-flight phase, including its original deadline and receipts.
+        if(isset($context['moved_recovery'])){return;}
+        if(isset($context['moved_watch'])){
+            self::prepareContinuation($context);
+            return;
+        }
+        if($domain['hostname_status']!=='moved'||!self::supportsContinuation($domain,$job)){return;}
+        // No preview yet. The worker must verify the original receipts before
+        // taking a live snapshot for the same stability check as a ready watch.
+        unset($context['https_recheck']);
+        $context['moved_recovery']=['phase'=>'resuming','initial_read'=>true];
+    }
+
+    private static function prepareContinuation(array &$context):void
     {
         $watch=$context['moved_watch'];
         if($watch['status']!=='ready'){throw new AppException('请先重新核对主机名和证书',409,'moved_pending');}
@@ -415,7 +442,12 @@ final class MovedRecovery
             $remaining=$state['check_at']-time();
             if($remaining>0){$this->save($job,$state,$phase,delay:$remaining);return;}
         }
-        $plan=$this->inspect($id,$jid,$state);
+        $initial=$phase==='resuming'&&($state['initial_read']??false)===true;
+        $plan=$this->inspect($id,$jid,$initial?null:$state);
+        if($initial){
+            if($plan['d']['hostname_status']!=='moved'){self::conflict();}
+            $state=['binding'=>$plan['binding'],'signature'=>$plan['signature'],'polls'=>0];
+        }
         ['host'=>$host,'record'=>$record,'bootstrap'=>$bootstrap,'target'=>$target]=$plan;
         $mode=self::mode($host);
         $ready=$mode==='continue';
@@ -510,14 +542,20 @@ final class MovedRecovery
         $this->save($job,$state,'verify',delay:30);
     }
 
+    private function recordActive(array $job,array $host):void
+    {
+        // A previous read may have timed out. Its audit and last_failure remain available.
+        $this->db->run("UPDATE domains SET remote_json=?,hostname_status='active',ssl_status='active',last_error=NULL WHERE id=?",
+            [Validator::json($host),$job['domain_id']]);
+    }
+
     private function scheduleCheck(array $job,array $state,array $host,array $record):void
     {
         // The first active response can precede Cloudflare's check of the restored CNAME.
         $state['check_at']=(int)ceil(microtime(true))+self::STABILITY_SECONDS;
         $state['returned_modified']=$record['modified_on']??null;
         $this->db->writeWithRetry(function()use($job,$state,$host){
-            $this->db->run("UPDATE domains SET remote_json=?,hostname_status='active',ssl_status='active' WHERE id=?",
-                [Validator::json($host),$job['domain_id']]);
+            $this->recordActive($job,$host);
             $this->save($job,$state,'stabilizing','recheck_scheduled','原解析已核对，等待 120 秒后只读复查主机名和证书',$state['check_at']-time());
         });
     }
@@ -525,8 +563,7 @@ final class MovedRecovery
     private function finish(array $job,array $state,array $remote):void
     {
         $this->db->writeWithRetry(function()use($job,$state,$remote){
-            $this->db->run("UPDATE domains SET remote_json=?,hostname_status='active',ssl_status='active' WHERE id=?",
-                [Validator::json($remote),$job['domain_id']]);
+            $this->recordActive($job,$remote);
             $this->save($job,$state,'done','recovered','主机名和证书已恢复，原解析已核对，继续原任务');
         });
     }

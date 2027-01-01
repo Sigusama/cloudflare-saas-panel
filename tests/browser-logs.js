@@ -137,11 +137,15 @@ module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
     await close();
     assert.deepEqual(await history(),all,'browsing logs modified the original audit history');
     const detailUrl=url+'/api/v1/domains/2', movedUrl=url+'/api/admin/domains/moved/*';
-    let preview=0,confirm=0,owned=true,stabilizing=false,watch=null;
+    let preview=0,confirm=0,owned=true,stabilizing=false,watch=null,retrying=false;
     const mockDetail=async route=>{
         const response=await route.fetch(),payload=await response.json(),d=payload.data;
         Object.assign(d,{hostname_status:'moved',ssl_status:'active',hostname_created:owned?1:0,adopted:owned?0:1});
         Object.assign(d.jobs[0],{stage:'change_diagnose',kind:'change',status:'needs_attention'});
+        if(retrying){
+            Object.assign(d,{moved_recovery:'resuming',status:'changing',last_error:null});
+            Object.assign(d.jobs[0],{status:'queued',last_error:null,progress:{failure:{code:'saas_moved',message:'Previous error'}}});
+        }
         if(watch){
             Object.assign(d,{hostname_status:watch==='ready'?'active':'pending',moved_watch:{status:watch},last_error:null});
             Object.assign(d.jobs[0],{last_error:null,progress:{failure:{code:'saas_moved',message:'Historical moved error'}}});
@@ -175,9 +179,30 @@ module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
     };
     await page.route(detailUrl,mockDetail);
     await page.route(movedUrl,mockReview);
+    const retryUrl=detailUrl+'/retry';
+    const mockRetry=async route=>{
+        assert.equal(route.request().method(),'POST');
+        assert.deepEqual(route.request().postDataJSON(),{expected_job_id:Number(latest),expected_job_status:'needs_attention'});
+        assert.equal(retrying,false);
+        retrying=true;
+        await route.fulfill({status:202,json:{success:true,data:{job_id:Number(latest)}}});
+    };
+    await page.route(retryUrl,mockRetry);
     try{
         await open(2);
         const review=one('[data-moved-preview="2"]');
+        assert.match(await one('.moved-retry-hint').innerText(),/120/);
+        await one('#detail-content [data-domain-action="retry"]').click();
+        await one('#detail-dialog[open]').waitFor({state:'hidden'});
+        assert.ok(retrying);assert.equal(preview+confirm,0);
+        await open(2);
+        assert.match(await one('#detail-dialog .job-progress').innerText(),en?/Checking the hostname.*120 seconds/:/正在核验主机名.*120 秒/);
+        assert.equal(await review.count(),0);
+        assert.equal(await one('#detail-dialog [data-domain-action]:visible, #detail-dialog .job-progress .record-error:visible').count(),0);
+        assert.match(await one('#detail-dialog .previous-failures').textContent(),/Previous error/);
+        await close();retrying=false;
+        console.log('PASS ordinary moved retry, stable wait notice and preserved failure history',locale,page.viewportSize().width);
+        await open(2);
         assert.equal(await review.textContent(),en?'Preview hostname recovery':'预览主机名恢复');
         for(const accept of [false,true]){
             const dialog=page.waitForEvent('dialog');
@@ -223,7 +248,7 @@ module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
         console.log('PASS moved preview, cancel, confirm and external hostname protection',locale,page.viewportSize().width);
     }finally{
         expectMoved(false);
-        await page.unroute(detailUrl,mockDetail);await page.unroute(movedUrl,mockReview);
+        await page.unroute(detailUrl,mockDetail);await page.unroute(movedUrl,mockReview);await page.unroute(retryUrl,mockRetry);
     }
     console.log('PASS domain audit pages, task/error filters, archived history and domain isolation',locale,page.viewportSize().width);
 };

@@ -77,6 +77,7 @@ use Panel\Services\{BulkRecords,DnsOperations,JobPolicy,MovedRecovery,ObservedDn
     };
 
     require __DIR__.'/moved-status.php';
+    if(getenv('PANEL_TEST_MOVED_CLOCK')==='1'){require __DIR__.'/moved-clock.php';}
     [$id,$jid,$oid,$hid,$rid]=$start('recover');
     $original=$fake->records[$rid];$prior=$logs();$count=$writes();
     $p=$preview($id,$jid);
@@ -299,5 +300,17 @@ use Panel\Services\{BulkRecords,DnsOperations,JobPolicy,MovedRecovery,ObservedDn
     $renew=$service->detail($id)['jobs'][0];
     check($renew['kind']==='renew'&&$renew['status']==='needs_attention'&&$count===$writes()
         &&$events($renew['id'],'saas.moved')===1,'early post-routing check records recurrence without DNS changes');
+    $renewId=(int)$renew['id'];$history=$logs();
+    $fake->hostnames[$hid]['status']='active';
+    $service->action($id,'retry',$actor,$renewId,'needs_attention');
+    $tick($renewId,2);
+    check($phase($renewId)==='stabilizing'&&$events($renewId,'saas.recheck_scheduled')===1
+        &&!$events($renewId,'saas.recovered')&&$count===$writes(),'retry of a moved renewal also waits for stability');
+    $due($renewId);$tick($renewId);
+    check($phase($renewId)===null&&$events($renewId,'saas.recovered')===1&&$count===$writes()
+        &&$history===array_slice($logs(),0,count($history)),'renewal readback keeps original failures and DNS intact');
+    $tick($renewId,4);
+    check($job($renewId)['status']==='completed'&&$events($renewId,'saas.recheck_scheduled')===1,
+        'historical moved failure does not rearm the completed renewal');
     $db->run('UPDATE domains SET next_check_at=NULL');
 })();

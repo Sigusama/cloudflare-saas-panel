@@ -414,9 +414,7 @@ final class DomainService
                 if (!in_array($job['status'], ['paused','needs_attention','failed'], true)) { throw new AppException('当前任务不需要恢复', 409); }
                 // Explicit retries can also repair imports that failed on versions with inspect-only jobs.
                 $context=json_decode($job['context_json']??'{}',true);
-                if(isset($context['moved_watch'])){
-                    MovedRecovery::prepareContinuation($context);
-                }
+                MovedRecovery::prepareRetry($context,$domain,$job);
                 $restart=$job['status']!=='paused';
                 if($restart&&$job['kind']==='change'&&$job['stage']!=='change_restore'){
                     $to=$this->db->value('SELECT to_config FROM domain_changes WHERE job_id=? AND domain_id=?',[$job['id'],$id]);
