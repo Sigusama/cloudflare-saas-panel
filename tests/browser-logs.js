@@ -137,11 +137,15 @@ module.exports=async function checkDomainLogs({page,url,locale}) {
     await close();
     assert.deepEqual(await history(),all,'browsing logs modified the original audit history');
     const detailUrl=url+'/api/v1/domains/2', movedUrl=url+'/api/admin/domains/moved/*';
-    let preview=0,confirm=0,owned=true;
+    let preview=0,confirm=0,owned=true,stabilizing=false;
     const mockDetail=async route=>{
         const response=await route.fetch(),payload=await response.json(),d=payload.data;
         Object.assign(d,{hostname_status:'moved',ssl_status:'active',hostname_created:owned?1:0,adopted:owned?0:1});
         Object.assign(d.jobs[0],{stage:'change_diagnose',kind:'change',status:'needs_attention'});
+        if(stabilizing){
+            Object.assign(d,{hostname_status:'active',moved_recovery:'stabilizing'});
+            d.jobs[0].status='waiting';
+        }
         await route.fulfill({response,json:payload});
     };
     const mockReview=async route=>{
@@ -172,6 +176,12 @@ module.exports=async function checkDomainLogs({page,url,locale}) {
         }
         await one('#detail-dialog[open]').waitFor({state:'hidden'});
         assert.equal(confirm,1);
+        stabilizing=true;await open(2);
+        assert.match(await one('#detail-dialog .job-progress').innerText(),en?/Waiting 120 seconds for a read-only/:/等待 120 秒后只读复查/);
+        assert.equal(await review.count(),0);
+        assert.equal(await one('#detail-dialog [data-domain-action]:visible').count(),0);
+        await close();stabilizing=false;
+        console.log('PASS read-only moved recovery delay without premature resubmission',locale,page.viewportSize().width);
         owned=false;await open(2);
         assert.equal(await review.count(),0);
         await close();

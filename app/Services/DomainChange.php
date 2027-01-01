@@ -159,18 +159,21 @@ final class DomainChange
                 if (DnsMode::preferred($to)) {
                     (new EntryAlias($this->db))->verify($to,$this->cloud);
                     (new ManagedOrigin($this->db))->verify($domain,$to,$this->cloud);
-                $remote=$this->remote($domain,$to,$job);
+                    $remote=$this->remote($domain,$to,$job);
                     if(self::originFields($remote)!=json_decode($change['remote_after_json'],true)){
                         throw new AppException('切换后云端回源已变化，请核对后再继续',409,'dns_external_change');
                     }
                     if (($remote['status']??'')!=='active'||($remote['ssl']['status']??'')!=='active') { throw new AppException('切换后主机名或证书尚未就绪',503); }
-                    try{$result=$this->diagnostics->checkForJob($this->db,$domain,$job,$to);}
-                    catch(AppException $e){
+                    try{
+                        $result=$this->diagnostics->checkForJob($this->db,$domain,$job,$to);
+                    }catch(AppException $e){
                         if($e->errorCode!=='dns_pending'){throw $e;}
                         $result=['success'=>false,'transient'=>true,'failure_code'=>'dns_pending','error'=>$e->getMessage(),'phase'=>'dns'];
+                    }finally{
+                        // A slow probe can outlive a hostname transition. Neither its success nor
+                        // its failure authorizes a commit or rollback against a stale cloud snapshot.
+                        $verified=$this->verifyAfterProbe($domain,$job,$change,$to);
                     }
-                    // A probe can take seconds. Re-read before committing or queuing recovery.
-                    $verified=$this->assertDnsBaseline($domain,$job,$change);
                     if (!empty($result['success'])) { $fresh=$this->db->one('SELECT * FROM domains WHERE id=?',[$domain['id']]);$this->dnsChanges->cleanup($fresh,$job,$dns); }
                 } else {
                     $result=DnsMode::verify($domain,$to,$dns,$verified);
@@ -185,13 +188,32 @@ final class DomainChange
                 }
                 $this->db->transaction(function()use($domain,$job,$change,$to,$verified):void {
                     (new RemovalDns($this->db))->remember((int)$job['id'],$verified,$domain['hostname']);
-                    $this->db->run("UPDATE domains SET entry_id=?,origin_id=?,applied_config=?,config_version=config_version+1,adopted=0,status='active',last_error=NULL,next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 MINUTE) WHERE id=?",[$to['entry']['id'],$to['origin']['id'],Validator::json($to),$domain['id']]);
+                    $this->db->run("UPDATE domains SET entry_id=?,origin_id=?,applied_config=?,config_version=config_version+1,adopted=0,status='active',last_error=NULL,next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?",
+                        [$to['entry']['id'],$to['origin']['id'],Validator::json($to),MovedRecovery::nextCheckSeconds($job),$domain['id']]);
                     if (!DnsMode::preferred($to)) { $this->db->run("UPDATE domains SET hostname_status='not_required',ssl_status='not_required',cleanup_status='not_required',next_check_at=NULL WHERE id=?",[$domain['id']]); }
-                    $this->db->run("UPDATE domain_changes SET status='applied' WHERE id=?",[$change['id']]);
+                    $this->db->run("UPDATE domain_changes SET status='applied',last_error=NULL WHERE id=?",[$change['id']]);
                     $this->db->run("UPDATE jobs SET status='completed' WHERE id=?",[$job['id']]);
                     $this->audit->write('worker','change.completed','入口与回源切换成功，版本已更新',(int)$domain['id'],(int)$job['id']);
                 });break;
             default:throw new AppException('未知变更步骤',500);
+        }
+    }
+    private function verifyAfterProbe(array $domain,array $job,array $change,array $config):array
+    {
+        try{
+            $remote=$this->remote($domain,$config,$job);
+            if(self::originFields($remote)!=json_decode($change['remote_after_json'],true)){
+                throw new AppException('切换后云端回源已变化，请核对后再继续',409,'dns_external_change');
+            }
+            if(($remote['status']??'')!=='active'||($remote['ssl']['status']??'')!=='active'){
+                throw new AppException('访问检查后主机名或证书未就绪，已保留当前解析',409,'postcheck_unconfirmed');
+            }
+            (new EntryAlias($this->db))->verify($config,$this->cloud);
+            (new ManagedOrigin($this->db))->verify($domain,$config,$this->cloud);
+            return $this->assertDnsBaseline($domain,$job,$change);
+        }catch(AppException $e){
+            if(in_array($e->errorCode,['saas_moved','dns_external_change','postcheck_unconfirmed'],true)){throw $e;}
+            throw new AppException($e->getMessage(),$e->status,'postcheck_unconfirmed',$e->retryAfter);
         }
     }
     public function onFailure(array $domain,array $job,string $message):bool
@@ -202,7 +224,7 @@ final class DomainChange
         if (!$change) { return false; }
         $code=$context['last_failure']['code']??'';
         if(MovedRecovery::pending($job)||$code==='saas_moved'||str_starts_with($code,'moved_')
-            ||$code==='dns_external_change'||($job['stage']==='change_diagnose'&&$code==='version_conflict')){
+            ||in_array($code,['dns_external_change','postcheck_unconfirmed'],true)||($job['stage']==='change_diagnose'&&$code==='version_conflict')){
             // Keep the pending change resumable. An automatic restore would also be a write.
             $this->db->run('UPDATE domain_changes SET last_error=? WHERE id=?',[$message,$change['id']]);
             return false;

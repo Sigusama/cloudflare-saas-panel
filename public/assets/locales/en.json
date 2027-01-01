@@ -1,4 +1,9 @@
 {
+  "等待 120 秒后只读复查主机名和证书": "Waiting 120 seconds for a read-only hostname and certificate check",
+  "确认恢复时核验未通过，未提交恢复，请重新核对解析和资源归属": "Recovery was blocked at confirmation. Check DNS and resource ownership again.",
+  "延迟复查时主机名或证书未就绪，已保留当前解析": "The hostname or certificate was not ready at the delayed check. DNS was left unchanged.",
+  "访问检查后主机名或证书未就绪，已保留当前解析": "The hostname or certificate was not ready after the HTTPS check. DNS was left unchanged.",
+  "原解析已核对，等待 120 秒后只读复查主机名和证书": "Original DNS verified. Waiting 120 seconds for a read-only hostname and certificate check.",
   "已确认恢复 SaaS 主机名 {0}，标准入口 {1}，恢复目标 {2}": "Approved recovery of {0} via {1}, returning to {2}.",
   "临时指向已核对的标准入口 {0}": "Temporarily route to the verified standard target {0}.",
   "已核对标准入口，准备重新验证主机名": "Standard target checked. Ready to revalidate the hostname.",

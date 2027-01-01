@@ -1187,7 +1187,7 @@ if (document.body.hasAttribute('data-panel')) {
         if(detail.moved_recovery){
             for(const el of Array.from(actions.children))el.hidden=!(failed&&(el===action('retry')||el===action('cancel')));
             if(failed&&action('cancel'))action('cancel').dataset.stopMoved='1';
-            const phases={approved:L('等待核对当前解析'),switching:L('核对临时解析'),refresh:L('重新验证主机名'),verify:L('等待主机名和证书就绪'),returning:L('核对原 CNAME 的恢复结果')};
+            const phases={approved:L('等待核对当前解析'),switching:L('核对临时解析'),refresh:L('重新验证主机名'),verify:L('等待主机名和证书就绪'),returning:L('核对原 CNAME 的恢复结果'),stabilizing:L('等待 120 秒后只读复查主机名和证书')};
             add(panel,'p',L('主机名恢复')+' · '+(phases[detail.moved_recovery]??L('请核对任务日志')));
         }else if(detail.hostname_status==='moved'){
             if(!Number(detail.hostname_created)||Number(detail.adopted)){

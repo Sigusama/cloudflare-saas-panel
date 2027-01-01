@@ -1,6 +1,10 @@
 # 验证状态与后续规划
 
-当前应用版本为 `0.1.0-beta.59`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+当前应用版本为 `0.1.0-beta.60`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+## beta.60 恢复后的延迟复查
+
+本版针对 beta.59 实测时切回优选目标后主机名再次变为 `moved` 的情况，加入 120 秒只读复查和 HTTPS 结束后的状态核验。回归覆盖再次移动、证书重新待验证、外部修改、重复确认、任务重启、审计筛选和配置错误清理。双库回归使用模拟 Cloudflare，实际网络传播时间可能不同。
 
 ## beta.59 SaaS 主机名 moved 恢复
 

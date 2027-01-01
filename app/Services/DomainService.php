@@ -217,6 +217,12 @@ final class DomainService
         $domain['applied_config']=(new DomainConfig($this->db))->applied($domain);
         $domain['dns_mode']=DnsMode::of($domain['applied_config']);
         $domain['configuration_changes']=$this->db->all('SELECT * FROM domain_changes WHERE domain_id=? ORDER BY id DESC LIMIT 30',[$id]);
+        // Successful changes from older versions can still carry their previous error.
+        // Preserve stored history on upgrade, including failures on rolled-back changes.
+        foreach($domain['configuration_changes'] as &$change){
+            if($change['status']==='applied'){$change['last_error']=null;}
+        }
+        unset($change);
         $domain['managed_sources']=$this->db->all('SELECT hostname,source_ip,source_hostname,state,created_at FROM managed_sources WHERE domain_id=? ORDER BY id',[$id]);
         $latest=$domain['jobs'][0]??null;
         $domain['moved_recovery']=$latest?(JobPolicy::context($latest)['moved_recovery']['phase']??null):null;
@@ -425,6 +431,9 @@ final class DomainService
                 }
                 $this->db->run("UPDATE jobs SET status='queued',attempts=?,checks=?,context_json=?,last_error=NULL,run_at=UTC_TIMESTAMP() WHERE id=?",
                     [$restart?0:$job['attempts'],$restart?0:$job['checks'],Validator::json($context),$job['id']]);
+                if($job['kind']==='change'&&$job['stage']!=='change_restore'){
+                    $this->db->run("UPDATE domain_changes SET last_error=NULL WHERE domain_id=? AND job_id=? AND status='applying'",[$id,$job['id']]);
+                }
                 $this->markQueued($id,$job['kind'],$context);
             } elseif ($action === 'rollback') {
                 $source=$this->failedSource($domain,$job);

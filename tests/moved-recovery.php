@@ -29,17 +29,24 @@ use Panel\Services\{BulkRecords,DnsOperations,JobPolicy,MovedRecovery,ObservedDn
     };
     $job=fn($jid)=>$db->one('SELECT * FROM jobs WHERE id=?',[$jid]);
     $phase=fn($jid)=>JobPolicy::context($job($jid))['moved_recovery']['phase']??null;
-    $tick=function($jid,$n=1)use($db,$cloud,$fakeDiagnostics){
+    $tick=function($jid,$n=1,$probe=null)use($db,$cloud,$fakeDiagnostics){
         // Reconstruct the worker for every step. Keep the DNS parent separate until the child settles.
         for($i=0;$i<$n;$i++){
             $db->run("UPDATE dns_operations SET run_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 60 SECOND) WHERE job_id=?",[$jid]);
             $db->run('UPDATE jobs SET run_at=UTC_TIMESTAMP() WHERE id=?',[$jid]);
-            (new Worker($db,$cloud,$fakeDiagnostics))->once();
+            (new Worker($db,$cloud,$probe??$fakeDiagnostics))->once();
         }
     };
     $poll=function($oid)use($db,$ops){$db->run('UPDATE dns_operations SET run_at=UTC_TIMESTAMP() WHERE id=?',[$oid]);$ops->once();};
     $writes=fn()=>count(array_filter($fake->requests,fn($r)=>$r['method']!=='GET'));
     $logs=fn()=>$db->all('SELECT * FROM audit_logs ORDER BY id');
+    // Advance only this fixture's persisted clock. A second test below forces run_at early.
+    $due=function($jid)use($db,$job){
+        $ctx=JobPolicy::context($job($jid));
+        check(($ctx['moved_recovery']['phase']??null)==='stabilizing','delayed check is armed');
+        $ctx['moved_recovery']['check_at']=time()-1;
+        $db->run('UPDATE jobs SET context_json=? WHERE id=?',[json_encode($ctx,JSON_THROW_ON_ERROR),$jid]);
+    };
     $events=fn($jid,$event)=>(int)$db->value('SELECT COUNT(*) FROM audit_logs WHERE job_id=? AND event=?',[$jid,$event]);
     $start=function($label)use($fake,$db,$zone,$profile,$entry,$bulk,$actor,$ops,$tick,$job,$poll,$writes,$events,$target){
         $fake->preserveHostStatus=false;
@@ -76,10 +83,25 @@ use Panel\Services\{BulkRecords,DnsOperations,JobPolicy,MovedRecovery,ObservedDn
     rejects(fn()=>$confirm($p,'user:2'),409,'cross-actor moved confirmation refused');
     $p=$preview($id,$jid);$session['moved_preview']['expires']=time()-1;
     rejects(fn()=>$confirm($p),409,'expired moved preview refused');
+    check($prior===$logs(),'wrong actor and expired grants cannot generate a conflict audit');
     $p=$preview($id,$jid);$fake->records[$rid]['ttl']=3600;
     rejects(fn()=>$confirm($p),409,'TTL change after preview protected');
     $fake->records[$rid]=$original;
     rejects(fn()=>$confirm($p),409,'failed preview cannot be replayed');
+    $blocked=(new \Panel\Services\Audit($db))->page(['domain_id'=>$id,'job_id'=>$jid,'hostname'=>$p['hostname'],
+        'event'=>'saas.recovery_blocked','errors_only'=>'1'],1,10);
+    check($blocked['total']===1&&$blocked['items'][0]['actor']===$actor
+        &&!str_contains($blocked['items'][0]['message'],$p['preview_token'])&&!$events($jid,'saas.recovery_queued'),
+        'consumed preview conflict is searchable by task, domain and errors once without the token');
+    $p=$preview($id,$jid);
+    $outside=array_replace($original,['content'=>'external.invalid','ttl'=>120,'comment'=>'external edit']);
+    $fake->records[$rid]=$outside;
+    rejects(fn()=>$confirm($p),409,'CNAME, TTL and comment changed after preview');
+    rejects(fn()=>$confirm($p),409,'a consumed external edit preview is single-use');
+    check($events($jid,'saas.recovery_blocked')===2&&$fake->records[$rid]===$outside
+        &&$job($jid)['status']==='needs_attention'&&$ops->detail($oid)['status']==='needs_attention',
+        'external edit kept intact, one rejection per valid preview, neither job restarted');
+    $fake->records[$rid]=$original;
     $p=$preview($id,$jid);$fake->hostnames[$hid]['custom_origin_sni']='elsewhere.example';
     rejects(fn()=>$confirm($p),409,'external SNI edit protected');unset($fake->hostnames[$hid]['custom_origin_sni']);
     $p=$preview($id,$jid);$fake->listOverride=['result'=>[array_replace($fake->hostnames[$hid],['id'=>'replacement'])]];
@@ -101,10 +123,15 @@ use Panel\Services\{BulkRecords,DnsOperations,JobPolicy,MovedRecovery,ObservedDn
     $oldOrigin=$fake->hostnames[$hid]['custom_origin_server'];$fake->hostnames[$hid]['custom_origin_server']='external.example';
     rejects(fn()=>$preview($id,$jid),409,'changed cloud origin never patched');
     $fake->hostnames[$hid]['custom_origin_server']=$oldOrigin;
-    check($count===$writes()&&$prior===$logs(),'rejected reviews cannot mutate resources or history');
+    $rejections=array_slice($logs(),count($prior));
+    check($count===$writes()&&$prior===array_slice($logs(),0,count($prior))&&count($rejections)===5
+        &&array_unique(array_column($rejections,'event'))===['saas.recovery_blocked'],
+        'only authenticated confirmation conflicts append events, no edits to resources or existing audit');
+    $prior=$logs();
     $p=$preview($id,$jid);$confirm($p);
     rejects(fn()=>$confirm($p),409,'confirmation is single-use');
     check($writes()===$count&&$phase($jid)==='approved'&&$ops->detail($oid)['status']==='waiting_domain','confirmation queues same job and DNS parent without an inline write');
+    check($db->value('SELECT last_error FROM domain_changes WHERE job_id=?',[$jid])===null,'recovery clears current change error on confirmation');
     $fake->loseDnsPatchResponse=true;$tick($jid);
     check($phase($jid)==='switching'&&$fake->records[$rid]['content']===$standard,'lost temporary route acknowledgement recorded');
     $tick($jid);
@@ -116,7 +143,25 @@ use Panel\Services\{BulkRecords,DnsOperations,JobPolicy,MovedRecovery,ObservedDn
     check($writes()===$count+2&&$events($jid,'saas.recheck_requested')===1,'bounded read-only wait through worker restarts');
     $fake->hostnames[$hid]['status']='active';$fake->loseDnsPatchResponse=true;$tick($jid);
     check($phase($jid)==='returning'&&$fake->records[$rid]===$original,'return lost response preserves ID, target, TTL and comment');
-    $tick($jid);$tick($jid);$poll($oid);
+    $now=time();$tick($jid);
+    $state=JobPolicy::context($job($jid))['moved_recovery'];
+    check($phase($jid)==='stabilizing'&&$state['check_at']>=$now+120&&strtotime($job($jid)['run_at'].' UTC')>=$now+120
+        &&$job($jid)['status']==='waiting'&&$service->detail($id)['moved_recovery']==='stabilizing'
+        &&$events($jid,'saas.recheck_scheduled')===1&&!$events($jid,'saas.recovered'),'original target requires two minutes of stability before reporting success');
+    $beforePoll=$logs();$reads=count($fake->requests);
+    $tick($jid,3);
+    check($beforePoll===$logs()&&$reads===count($fake->requests)&&JobPolicy::context($job($jid))['moved_recovery']===$state,
+        'early polls across worker restarts keep the deadline and consume no reads, writes, retries or events');
+    $due($jid);$tick($jid);
+    $db->run("UPDATE domain_changes SET last_error='pre-upgrade moved' WHERE job_id=?",[$jid]);
+    $tick($jid);$poll($oid);
+    $change=$db->one('SELECT status,last_error FROM domain_changes WHERE job_id=?',[$jid]);
+    check($change['status']==='applied'&&$change['last_error']===null&&$job($jid)['last_error']===null
+        &&$events($jid,'job.error')>0,'applied change has no stale error, original job errors remain');
+    $db->run("UPDATE domain_changes SET last_error='legacy moved' WHERE job_id=?",[$jid]);
+    check($service->detail($id)['configuration_changes'][0]['last_error']===null
+        &&$db->value('SELECT last_error FROM domain_changes WHERE job_id=?',[$jid])==='legacy moved',
+        'legacy applied errors are hidden in details without rewriting historical rows');
     check($job($jid)['status']==='completed'&&$ops->detail($oid)['status']==='completed'&&$events($jid,'saas.recovered')===1
         &&$events($jid,'change.completed')===1&&$writes()===$count+3&&$prior===array_slice($logs(),0,count($prior)),'recovery resumes original job once and retains raw history');
     $db->run("UPDATE domains SET next_check_at=UTC_TIMESTAMP() WHERE id=?",[$id]);
@@ -134,7 +179,7 @@ use Panel\Services\{BulkRecords,DnsOperations,JobPolicy,MovedRecovery,ObservedDn
     $confirm($preview($id,$jid));$count=$writes();$fake->records[$rid]['comment']='user edit';
     $tick($jid);$poll($oid);
     check($count===$writes()&&$fake->records[$rid]['comment']==='user edit'&&$job($jid)['status']==='needs_attention'
-        &&!$events($jid,'change.auto_restore'),'edit after confirmation blocks worker and automatic rollback');
+        &&!$events($jid,'change.auto_restore')&&$events($jid,'saas.recovery_blocked')===1,'edit after confirmation blocks worker and automatic rollback');
     [$id,$jid,$oid,$hid,$rid]=$start('replaced');
     $confirm($preview($id,$jid));$tick($jid,2);$count=$writes();
     $replacement=array_replace($fake->records[$rid],['id'=>'external-copy']);
@@ -165,6 +210,60 @@ use Panel\Services\{BulkRecords,DnsOperations,JobPolicy,MovedRecovery,ObservedDn
     rejects(fn()=>$confirm($p),409,'entry edited away and back requires fresh approval');
     check($count===$writes()&&!$events($jid,'saas.recovery_queued'),'old entry revision cannot enqueue moved recovery');
 
+    $stabilize=function($label)use($start,$confirm,$preview,$tick,$fake,$phase,$events){
+        [$id,$jid,$oid,$hid,$rid]=$start($label);
+        $confirm($preview($id,$jid));$tick($jid,2);
+        $fake->hostnames[$hid]['status']='active';$tick($jid,2);
+        check($phase($jid)==='stabilizing'&&!$events($jid,'saas.recovered'),$label.' waiting without premature success');
+        return [$id,$jid,$oid,$hid,$rid];
+    };
+    [$id,$jid,$oid,$hid,$rid]=$stabilize('recurrence');
+    $count=$writes();$prior=$logs();$original=$fake->records[$rid];
+    $fake->hostnames[$hid]['status']='moved';
+    $due($jid);$tick($jid);$poll($oid);
+    check($service->detail($id)['hostname_status']==='moved'&&$phase($jid)===null
+        &&$job($jid)['status']==='needs_attention'&&$ops->detail($oid)['status']==='needs_attention'
+        &&$events($jid,'saas.moved')===2&&!$events($jid,'saas.recovered')&&!$events($jid,'change.auto_restore')
+        &&$count===$writes()&&$fake->records[$rid]===$original&&$prior===array_slice($logs(),0,count($prior)),
+        'moved recurs with active SSL, holds both jobs read-only and preserves the first detection');
+    $prior=$logs();$tick($jid,3);$poll($oid);
+    check($prior===$logs()&&$count===$writes()&&$preview($id,$jid)['current']===$target,
+        'no duplicate actions on repeated polls, fresh review available');
+
+    [$id,$jid,$oid,$hid,$rid]=$stabilize('edited-during-wait');
+    $count=$writes();$fake->records[$rid]['content']=$standard;
+    $due($jid);$tick($jid);$poll($oid);
+    check($job($jid)['status']==='needs_attention'&&$events($jid,'saas.recovery_blocked')===1
+        &&!$events($jid,'saas.recovered')&&!$events($jid,'change.auto_restore')&&$count===$writes()
+        &&$fake->records[$rid]['content']===$standard,'even an external switch to the temporary target is protected during the delay');
+
+    [$id,$jid,$oid,$hid,$rid]=$stabilize('ssl-pending');
+    $count=$writes();$fake->hostnames[$hid]['ssl']['status']='pending_validation';
+    $due($jid);$tick($jid);$poll($oid);
+    check($job($jid)['status']==='needs_attention'&&$service->detail($id)['ssl_status']==='pending_validation'
+        &&!$events($jid,'saas.recovered')&&!$events($jid,'change.auto_restore')&&$count===$writes(),
+        'the delayed check also requires a live certificate and reports its actual status');
+
+    foreach([true,false] as $success){
+        [$id,$jid,$oid,$hid,$rid]=$stabilize($success?'probe-success':'probe-timeout');
+        $due($jid);$tick($jid);$count=$writes();$original=$fake->records[$rid];
+        $probe=new class($fake,$hid,$success) extends \Panel\Services\Diagnostics {
+            public function __construct(private FakeCloudflare $cf,private string $hid,private bool $success){}
+            public function check(string $hostname,array $options=[]):array{
+                $this->cf->hostnames[$this->hid]['status']='moved';
+                return $this->success?['success'=>true,'http_status'=>200]
+                    :['success'=>false,'transient'=>true,'failure_code'=>'connect_timeout','error'=>'timeout'];
+            }
+        };
+        $tick($jid,1,$probe);$poll($oid);
+        $ctx=JobPolicy::context($job($jid));
+        check($ctx['last_failure']['code']==='saas_moved'&&$ctx['https_attempts'][0]['success']===$success
+            &&$phase($jid)===null&&$service->detail($id)['hostname_status']==='moved'
+            &&$events($jid,'saas.moved')===2&&!$events($jid,'change.completed')&&!$events($jid,'change.auto_restore')
+            &&$count===$writes()&&$fake->records[$rid]===$original&&$ops->detail($oid)['status']==='needs_attention',
+            'transition during HTTPS '.($success?'success':'timeout').' overrides probe outcome without losing diagnostic history');
+    }
+
     $fallback=(int)$db->value("SELECT id FROM origins WHERE profile_id=? AND mode='fallback'",[$profile]);
     $input=['profile_id'=>$profile,'dns_account_id'=>$acct,'entry_id'=>$entry,'origin_id'=>$fallback,'dns_mode'=>'preferred'];
     $external='existing59.move59.test';
@@ -185,8 +284,17 @@ use Panel\Services\{BulkRecords,DnsOperations,JobPolicy,MovedRecovery,ObservedDn
     check($p['current']===$standard&&$p['temporary']===$standard,'already on standard CNAME needs no DNS change');
     $confirm($p);$tick($jid,2);
     $fake->hostnames[$hid]['status']='active';$tick($jid,2);
+    $due($jid);$tick($jid);
     check($writes()===$count+1&&$events($jid,'saas.recovered')===1,'standard routing recovery uses one hostname PATCH only');
     $tick($jid,4);
     check($job($jid)['status']==='completed'&&$service->detail($id)['hostname_status']==='active','same onboarding job proceeds through validation and checks');
+    $delay=strtotime($service->detail($id)['next_check_at'].' UTC')-time();
+    check($delay>110&&$delay<=120,'recovery before final routing schedules an early check on the actual chosen target');
+    $count=$writes();$fake->hostnames[$hid]['status']='moved';
+    $db->run('UPDATE domains SET next_check_at=UTC_TIMESTAMP() WHERE id=?',[$id]);
+    (new Worker($db,$cloud,$fakeDiagnostics))->once();
+    $renew=$service->detail($id)['jobs'][0];
+    check($renew['kind']==='renew'&&$renew['status']==='needs_attention'&&$count===$writes()
+        &&$events($renew['id'],'saas.moved')===1,'early post-routing check records recurrence without DNS changes');
     $db->run('UPDATE domains SET next_check_at=NULL');
 })();

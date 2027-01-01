@@ -61,9 +61,13 @@ final class Worker
                 $code=$exception instanceof AppException?$exception->errorCode:'internal_error';
                 $this->db->writeWithRetry(function()use($job,$domain,$status,$attempts,$message,$code,$delay):void{
                     $context=JobPolicy::context($this->db->one('SELECT context_json FROM jobs WHERE id=?',[$job['id']]));
-                    if(($context['moved_recovery']['phase']??null)==='approved'&&$status!=='waiting'){
+                    $phase=$context['moved_recovery']['phase']??null;
+                    if($phase!==null&&$status!=='waiting'&&in_array($code,['moved_conflict','dns_external_change','version_conflict','inventory_stale'],true)){
+                        $this->audit->write('worker','saas.recovery_blocked','恢复期间核验发现变化，已停止写入，阶段 '.$phase,(int)$domain['id'],(int)$job['id']);
+                    }
+                    if(in_array($phase,['approved','stabilizing'],true)&&$status!=='waiting'){
                         unset($context['moved_recovery']);
-                        if(!str_starts_with($code,'moved_')){$code='moved_conflict';}
+                        if($code!=='saas_moved'&&!str_starts_with($code,'moved_')){$code='moved_conflict';}
                     }
                     if($code==='change_https_retry'&&$status==='waiting'){$context['https_recheck']=true;}
                     $context['retry_series']=JobPolicy::series($attempts);
@@ -288,7 +292,23 @@ final class Worker
                 break;
             case 'diagnose':
                 if(!$maintenance){(new \Panel\Services\EntryAlias($this->db))->verify($applied,$this->cloud);}
-                $result=$this->diagnostics->checkForJob($this->db,$domain,$job,$applied);
+                try{
+                    $result=$this->diagnostics->checkForJob($this->db,$domain,$job,$applied);
+                }finally{
+                    $latest=$this->remote($domain,$profile,$job);
+                    if(($latest['custom_origin_server']??'')!==($checked['custom_origin_server']??'')
+                        ||($latest['custom_origin_sni']??'')!==($checked['custom_origin_sni']??'')){
+                        throw new AppException('SaaS 主机名或回源已改变，已停止复查',409,'dns_external_change');
+                    }
+                    if(($latest['status']??'')!=='active'||($latest['ssl']['status']??'')!=='active'){
+                        throw new AppException('访问检查后主机名或证书未就绪，已保留当前解析',409,'postcheck_unconfirmed');
+                    }
+                    if($maintenance){$this->verifyBusiness($domain,$applied);}
+                    elseif(isset(JobPolicy::context($job)['onboard_dns'])){
+                        $this->changes->assertRoutingBaseline($job,JobPolicy::context($job)['onboard_dns'],
+                            $dns->records($domain['dns_zone_id'],$domain['hostname']));
+                    }
+                }
                 $this->db->run('UPDATE domains SET diagnostic_json=? WHERE id=?',[Validator::json($result),$domain['id']]);
                 if (empty($result['success'])) { throw new AppException($result['error']??'HTTPS 检查未通过',503,'diagnostic_failed'); }
                 if ($job['kind']==='diagnose') {
@@ -310,7 +330,8 @@ final class Worker
                 }
                 $this->db->writeWithRetry(function()use($domain,$job,$verified){
                     if($verified!==null){(new RemovalDns($this->db))->remember((int)$job['id'],$verified,$domain['hostname']);}
-                    $this->db->run("UPDATE domains SET status='active',cleanup_status='completed',last_error=NULL,next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 MINUTE) WHERE id=?",[$domain['id']]);
+                    $this->db->run("UPDATE domains SET status='active',cleanup_status='completed',last_error=NULL,next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?",
+                        [MovedRecovery::nextCheckSeconds($job),$domain['id']]);
                     $this->db->run("UPDATE jobs SET status='completed',last_error=NULL WHERE id=?",[$job['id']]);
                     $this->audit->write('worker','onboard.completed','接入与本轮 TXT 清理完成',(int)$domain['id'],(int)$job['id']);
                 });

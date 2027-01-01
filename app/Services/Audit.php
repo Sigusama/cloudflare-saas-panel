@@ -32,7 +32,7 @@ final class Audit
         $errorsOnly=$filters['errors_only']??'0';
         if (!in_array($errorsOnly,['0','1'],true)) { throw new AppException('仅查看错误参数必须是 0 或 1'); }
         // Read the original event even if the job has subsequently succeeded.
-        if ($errorsOnly==='1') { $where[]="event IN ('job.error','dns.error','dns.recovery','change.auto_restore','worker.timeout','saas.recheck_error')"; }
+        if ($errorsOnly==='1') { $where[]="event IN ('job.error','dns.error','dns.recovery','change.auto_restore','worker.timeout','saas.recheck_error','saas.recovery_blocked')"; }
         if (!empty($filters['hostname'])) {
             // Long labels are redacted in message text. Resolve the stable DNS #id
             // prefix against the operation without exposing its hostname in the log.
