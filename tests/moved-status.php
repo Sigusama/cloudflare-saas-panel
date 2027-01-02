@@ -2,11 +2,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 declare(strict_types=1);
 
-use Panel\Services\{Audit,JobPolicy,MovedRecovery};
+use Panel\Services\{Audit,JobPolicy,MovedRecovery,ZoneRecords};
 
 // Exercise the same delegated DNS tasks through both entry points. Only the test
 // context clock moves forward. Each tick constructs a fresh Worker.
-(function()use($db,$fake,$service,$ops,$start,$tick,$poll,$job,$phase,$events,$logs,$actor,$preview,$confirm,$due,$writes){
+(function()use($db,$fake,$service,$ops,$start,$tick,$poll,$job,$phase,$events,$logs,$actor,$preview,$confirm,$due,$writes,$zone){
+    $checkDisplay=function(int $id,bool $pending,string $step)use($service,$db,$zone,$logs){
+        $history=$logs();
+        $detail=$service->detail($id);
+        $change=$detail['configuration_changes'][0];
+        $expected=$pending?$change['id']:null;
+        $list=$db->one(\Panel\Services\DomainService::LIST_QUERY.'WHERE d.id=?',[$id]);
+        check($detail['pending_change_id']===$expected&&$list['pending_change_id']===$expected
+            &&(!$pending||($change['status']==='applying'&&$change['job_id']===$list['job_id']
+                &&$list['status']==='active'&&$list['job_status']==='needs_attention')),
+            'only a stopped switch identifies the current change in list and detail '.$step);
+        foreach([false,true] as $includeExisting){
+            $rows=(new ZoneRecords($db))->records($zone,1,50,$detail['hostname'],$includeExisting)['items'];
+            check(array_column($rows,null,'id')[$id]['pending_change_id']===$expected,
+                'managed and mixed DNS pages agree on switch state '.$step);
+        }
+        check($history===$logs()&&$change===$service->detail($id)['configuration_changes'][0],
+            'viewing switch state preserves audit and history '.$step);
+    };
     $watch=fn(int $jid)=>JobPolicy::context($job($jid))['moved_watch']??null;
     $wake=function(int $jid,bool $expire=false)use($db,$job,$tick){
         $ctx=JobPolicy::context($job($jid));
@@ -94,6 +112,7 @@ use Panel\Services\{Audit,JobPolicy,MovedRecovery};
         elseif($path==='dns'){$ops->retry($oid,$actor);}
         else{$service->action($id,$action,$actor,$jid,'needs_attention');}
         $op=$ops->detail($oid);$d=$service->detail($id);
+        $checkDisplay($id,false,'requeued '.$path);
         check($op['status']==='waiting_domain'&&$op['job_id']===$jid&&$op['attempts']===0&&$op['last_error']===null
             &&$d['last_error']===null&&$d['configuration_changes'][0]['last_error']===null&&$job($jid)['last_error']===null
             &&$job($jid)['status']==='queued'&&$events($jid,'domain.'.$action)===1&&$events($jid,'dns.retry')===1,
@@ -109,6 +128,7 @@ use Panel\Services\{Audit,JobPolicy,MovedRecovery};
         rejects(fn()=>$service->action($id,'retry',$actor,$jid,'needs_attention'),409,'stale detail retry refused');
         $started=microtime(true);$tick($jid);
         $state=JobPolicy::context($job($jid))['moved_recovery']??[];
+        $checkDisplay($id,false,'stabilizing '.$path);
         check($phase($jid)==='stabilizing'&&$state['check_at']>=$started+120&&isset($state['signature'],$state['binding'])
             &&array_key_exists('returned_modified',$state)&&$service->detail($id)['hostname_status']==='active'
             &&$job($jid)['status']==='waiting'&&$ops->detail($oid)['status']==='waiting_domain'
@@ -122,6 +142,7 @@ use Panel\Services\{Audit,JobPolicy,MovedRecovery};
         check($phase($jid)===null&&$events($jid,'saas.recovered')===1&&!$events($jid,'change.completed')
             &&$writes()===$count&&$before===$fake->records[$rid],'retry verifies the original DNS without a temporary switch '.$path);
         $complete($id,$jid,$oid);
+        $checkDisplay($id,false,'completed '.$path);
         check(array_slice($logs(),0,count($history))===$history&&$events($jid,'dns.retry')===1,
             'one parent retry audit with original history via '.$path);
     }
@@ -168,6 +189,7 @@ use Panel\Services\{Audit,JobPolicy,MovedRecovery};
                 check($watch($jid)['status']==='ready'&&$events($jid,'saas.continue_ready')===1
                     &&$job($jid)['status']==='needs_attention','no implicit continuation after pending '.$path);
             }elseif(in_array($path,['still-moved','again'],true)){
+                $checkDisplay($id,true,$path);
                 check($service->detail($id)['hostname_status']==='moved'&&$events($jid,'saas.moved')===($delayed?2:1)
                     &&!$events($jid,'saas.bootstrap_planned')&&!$events($jid,'saas.recheck_requested'),
                     'ordinary retry never authorizes a temporary CNAME or validation request '.$path);
@@ -206,6 +228,7 @@ use Panel\Services\{Audit,JobPolicy,MovedRecovery};
     check($watch($jid)['status']==='waiting'&&$events($jid,'saas.recovery_blocked')===1&&$count===$writes(),
         'certificate downgrade returns to read-only observation');
     $service->action($id,'cancel',$actor);$reads=count($fake->requests);$wake($jid);
+    $checkDisplay($id,false,'cancelled');
     check($job($jid)['status']==='cancelled'&&!$service->detail($id)['moved_watch']&&count($fake->requests)===$reads,
         'cancelled tasks cannot be revived by a due watch');
 

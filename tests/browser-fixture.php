@@ -14,7 +14,7 @@ $dir=realpath((string)getenv('PANEL_STORAGE'));
 $mode=$argv[1]??'';
 $url=$argv[2]??'';
 if (!$dir || !str_starts_with(basename($dir),'cf-panel-browser-') || scandir($dir)!==['.','..']
-    || !in_array($mode,['empty','zones','single','multiple','inventory'],true)
+    || !in_array($mode,['empty','zones','single','multiple','inventory','moved'],true)
     || !preg_match('#^http://127\.0\.0\.1:[0-9]+$#D',$url)) {
     throw new RuntimeException('A new isolated browser fixture is required.');
 }
@@ -100,9 +100,38 @@ if ($mode==='zones') {
     $db->run("INSERT INTO users(username,password_hash) SELECT 'other-admin',password_hash FROM users WHERE username='browser-test'");
     exit;
 }
-$db->run("INSERT INTO entries(id,name,kind,targets) VALUES(1,'Preferred','cname',?)",[json_encode(['edge.example.test'])]);
+$db->run("INSERT INTO entries(id,name,kind,targets,routing_version) VALUES(1,'Preferred','cname',?,1)",[json_encode(['edge.example.test'])]);
 $db->run("INSERT INTO origins(id,name,profile_id,mode,hostname) VALUES(1,'Fallback',1,'fallback','origin.first.test')");
 (new Settings($db))->save(['profile_id'=>1,'dns_account_id'=>1,'entry_id'=>1,'origin_id'=>1],'browser-test');
+if($mode==='moved'){
+    // Reproduce the persisted beta.62 state after a second moved observation.
+    // The last applied mode is DNS only, even though the observed record is a CNAME.
+    $target=(new DomainConfig($db))->capture(['profile_id'=>1,'origin_id'=>1,'entry_id'=>1]);
+    $previous=$target;
+    $previous['dns_mode']='dns_only';
+    $previous['origin']['source_ip']='1.1.1.1';
+    $old=json_encode($previous);$new=json_encode($target);
+    $db->run("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,
+            status,hostname_status,ssl_status,cf_hostname_id,hostname_created,applied_config,last_error)
+        VALUES ('again.first.test',1,1,'zone-1',1,1,'active','moved','active','owned',1,?,'Moved again'),
+               ('stable.first.test',1,1,'zone-1',1,1,'active','not_required','not_required',NULL,0,?,NULL)",[$old,$old]);
+    $version=(int)$db->value('SELECT routing_version FROM entries WHERE id=1');
+    $db->run("INSERT INTO jobs(domain_id,kind,stage,status,last_error,context_json) VALUES
+        (1,'change','change_diagnose','completed',NULL,'{}'),
+        (1,'change','change_diagnose','needs_attention','Moved again',?)",[
+        json_encode(['change_id'=>2,'entry_version'=>$version,'last_failure'=>['stage'=>'change_diagnose','code'=>'saas_moved','message'=>'Moved again']])]);
+    $db->run("INSERT INTO domain_changes(domain_id,job_id,status,from_config,to_config,last_error)
+        VALUES (1,1,'applied',?,?,NULL),(1,2,'applying',?,?,'Moved again')",[$new,$old,$old,$new]);
+    $audit=new Audit($db);
+    foreach(['saas.moved','domain.retry','saas.recheck_scheduled','saas.moved','job.error'] as $event){
+        $audit->write('fixture',$event,'Historical '.$event,1,2);
+    }
+    $cache->store(1,[
+        ['id'=>'again','type'=>'CNAME','name'=>'again.first.test','content'=>'edge.example.test','ttl'=>120,'proxied'=>false],
+        ['id'=>'stable','type'=>'A','name'=>'stable.first.test','content'=>'1.1.1.1','ttl'=>120,'proxied'=>false],
+    ]);
+    exit;
+}
 $db->run("INSERT INTO domains(hostname,profile_id,dns_account_id,dns_zone_id,entry_id,origin_id,status,last_error)
     VALUES('app.first.test',1,1,'zone-1',1,1,'needs_attention','Fixture failure')");
 $db->run("INSERT INTO jobs(domain_id,status,attempts,last_error,context_json) VALUES(1,'needs_attention',1,'Fixture failure',?)",[

@@ -9,6 +9,18 @@ final class DomainService
 {
     public function __construct(private Database $db) {}
 
+    // A stopped switch keeps the previous configuration active and its change
+    // resumable. Derive the UI marker without rewriting either state on reads.
+    public const LATEST_JOB = ' LEFT JOIN jobs j ON j.id=(SELECT MAX(jj.id) FROM jobs jj WHERE jj.domain_id=d.id) ';
+    public const PENDING_CHANGE_ID = "CASE WHEN d.status='active' AND d.deleted_at IS NULL
+        AND j.kind='change' AND j.stage<>'change_restore' AND j.status IN ('needs_attention','failed')
+        THEN (SELECT c.id FROM domain_changes c WHERE c.domain_id=d.id AND c.job_id=j.id
+            AND c.status='applying' ORDER BY c.id DESC LIMIT 1) END";
+    public const LIST_QUERY = 'SELECT d.*,p.name AS profile_name,e.name AS entry_name,o.name AS origin_name,
+        j.id AS job_id,j.stage AS job_stage,j.status AS job_status,'.self::PENDING_CHANGE_ID.' AS pending_change_id
+        FROM domains d JOIN profiles p ON p.id=d.profile_id JOIN entries e ON e.id=d.entry_id
+        JOIN origins o ON o.id=d.origin_id'.self::LATEST_JOB;
+
     /** Called only after the full withdrawal succeeded. Retained Cloudflare objects keep their identity. */
     public function finishWithdrawal(array $domain,bool $archive,bool $releaseHostname):void
     {
@@ -206,7 +218,8 @@ final class DomainService
     }
     public function detail(int $id): array
     {
-        $domain = $this->db->one('SELECT * FROM domains WHERE id=?', [$id]);
+        $domain = $this->db->one('SELECT d.*,'.self::PENDING_CHANGE_ID.' AS pending_change_id
+            FROM domains d'.self::LATEST_JOB.'WHERE d.id=?', [$id]);
         if (!$domain) { throw new AppException('域名不存在', 404); }
         $domain=self::normalizeWithdrawal($domain);
         $domain['jobs'] = $this->db->all('SELECT * FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 30', [$id]);

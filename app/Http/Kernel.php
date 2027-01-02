@@ -100,13 +100,17 @@ final class Kernel
             if(preg_match('#^/api/v1/dns-operations/(\d+)/retry$#D',$path,$m)&&$method==='POST'){$this->json($db->operationalLock(fn()=>(new \Panel\Services\DnsOperations($db,$cloud))->retry((int)$m[1],$actor)),202);return;}
             if ($path==='/api/v1/domains'&&$method==='GET') {
                 [$page,$per,$offset]=$this->pagination();
-                $items=$db->all('SELECT d.*,p.name AS profile_name,e.name AS entry_name,o.name AS origin_name,j.id AS job_id,j.stage AS job_stage,j.status AS job_status FROM domains d JOIN profiles p ON p.id=d.profile_id JOIN entries e ON e.id=d.entry_id JOIN origins o ON o.id=d.origin_id LEFT JOIN jobs j ON j.id=(SELECT MAX(jj.id) FROM jobs jj WHERE jj.domain_id=d.id) WHERE d.deleted_at IS NULL ORDER BY d.id DESC LIMIT '.$per.' OFFSET '.$offset);
+                $items=$db->all(DomainService::LIST_QUERY.'WHERE d.deleted_at IS NULL ORDER BY d.id DESC LIMIT '.$per.' OFFSET '.$offset);
                 foreach ($items as &$item) {
                     $item=DomainService::normalizeWithdrawal($item);
                     $applied=(new DomainConfig($db))->applied($item);
                     $item['entry_name']=$applied['entry']['name'];$item['origin_name']=$applied['origin']['name'];$item['applied_config']=$applied;
                 }unset($item);
-                $stats=$db->one("SELECT COUNT(*) AS total,SUM(status='active') AS active,SUM(status IN ('queued','waiting','changing','removing')) AS running,SUM(status IN ('failed','needs_attention','rollback_failed')) AS attention FROM domains WHERE deleted_at IS NULL");
+                $stats=$db->one("SELECT COUNT(*) AS total,SUM(d.status='active') AS active,
+                    SUM(d.status IN ('queued','waiting','changing','removing')) AS running,
+                    SUM(d.status IN ('failed','needs_attention','rollback_failed')) AS attention,
+                    COUNT(".DomainService::PENDING_CHANGE_ID.") AS change_pending
+                    FROM domains d".DomainService::LATEST_JOB."WHERE d.deleted_at IS NULL");
                 $this->json(['items'=>$items,'page'=>$page,'per_page'=>$per,'total'=>(int)$stats['total'],'stats'=>$stats]);return;
             }
             if ($path==='/api/v1/domains'&&$method==='POST') {

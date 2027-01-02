@@ -147,7 +147,7 @@ tr.is-selected td, tr.is-selected:hover td { background: #f1f6ff; }
 .pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding: 13px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
 .badge { display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 3px; background: #f0f2f5; color: #69717d; font-size: 10px; line-height: 1.65; white-space: nowrap; }
 .badge.active, .badge.completed, .badge.applied { background: #eaf5ee; color: #267344; }
-.badge.failed, .badge.needs_attention, .badge.rollback_failed { background: #fff0ed; color: #b64632; }
+.badge.failed, .badge.needs_attention, .badge.change_pending, .badge.rollback_failed { background: #fff0ed; color: #b64632; }
 .badge.waiting, .badge.queued, .badge.changing { background: #edf3ff; color: #3e64a2; }
 
 /* Panel settings */

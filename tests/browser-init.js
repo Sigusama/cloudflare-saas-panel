@@ -806,6 +806,10 @@ async function fixture(browser,mode) {
             await require('./browser-inventory.js')({browser,url,password,startServer,stopServer});
             return;
         }
+        if(mode==='moved'){
+            await require('./browser-moved.js')({browser,url,password});
+            return;
+        }
         await checkPanel(browser,mode,'zh-CN',1280,url,password);
         if (mode==='zones') await checkAccountMemory(dir,url,password);
         if (mode==='multiple') {
@@ -826,7 +830,7 @@ async function fixture(browser,mode) {
 (async()=>{
     const browser = await chromium.launch(launchOptions);
     try {
-        for (const mode of ['inventory','empty','zones','single','multiple']) await fixture(browser,mode);
+        for (const mode of ['moved','inventory','empty','zones','single','multiple']) await fixture(browser,mode);
     } finally {
         await browser.close();
     }

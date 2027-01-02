@@ -7,14 +7,14 @@ use Panel\Jobs\Worker;
 // Optional real-time run. No changes to run_at or recovery deadlines after submission.
 (function()use($db,$cloud,$fakeDiagnostics,$fake,$start,$ops,$service,$preview,$confirm,$actor,$writes,$events,$job,$logs){
     $cases=[];
-    foreach(['domain','parent','continue','recurrence'] as $path){
+    foreach(['domain','parent','continue','recurrence','parent-recurrence'] as $path){
         $cases[$path]=$start('clock-'.$path);
     }
     $history=$logs();$count=$writes();$times=[];
     foreach($cases as $path=>[$id,$jid,$oid,$hid]){
         $fake->hostnames[$hid]['status']='active';
         if($path==='continue'){$confirm($preview($id,$jid));}
-        elseif($path==='parent'){$ops->retry($oid,$actor);}
+        elseif(str_starts_with($path,'parent')){$ops->retry($oid,$actor);}
         else{$service->action($id,'retry',$actor,$jid,'needs_attention');}
     }
     $fake->beforeRead=static function(string $path)use(&$times){
@@ -30,18 +30,23 @@ use Panel\Jobs\Worker;
                         &&!$events($jid,'saas.recovered')&&$job($jid)['status']==='waiting'
                         &&$ops->detail($oid)['status']==='waiting_domain','real clock halfway, still waiting '.$name);
                 }
-                $fake->hostnames[$cases['recurrence'][3]]['status']='moved';
+                foreach(['recurrence','parent-recurrence'] as $path){
+                    $fake->hostnames[$cases[$path][3]]['status']='moved';
+                }
                 $changed=true;
             }
             // Recreate the worker on every tick, including the period before the deadline.
             if(!(new Worker($db,$cloud,$fakeDiagnostics))->once()){usleep(300000);}
-            $pending=(int)$db->value("SELECT COUNT(*) FROM dns_operations WHERE id IN (?,?,?,?) AND status='waiting_domain'",
+            $pending=(int)$db->value("SELECT COUNT(*) FROM dns_operations WHERE id IN (?,?,?,?,?) AND status='waiting_domain'",
                 array_column($cases,2));
         }while($pending>0&&$elapsed<175);
     }finally{$fake->beforeRead=null;}
     foreach($cases as $name=>[$id,$jid,$oid,$hid]){
         $gap=(($times[$hid][1]??0)-($times[$hid][0]??0))/1e9;
-        $recurs=$name==='recurrence';
+        $recurs=str_ends_with($name,'recurrence');
+        $view=$service->detail($id);
+        check($view['pending_change_id']===($recurs?$view['configuration_changes'][0]['id']:null),
+            'real clock switch marker '.$name);
         $status=$recurs?'needs_attention':'completed';
         check($changed&&$gap>=120&&$job($jid)['status']===$status&&$ops->detail($oid)['status']===$status
             &&$events($jid,'saas.recheck_scheduled')===1&&$events($jid,'saas.moved')===($recurs?2:1)

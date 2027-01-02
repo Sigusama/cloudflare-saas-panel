@@ -21,7 +21,7 @@ node tests/browser-init.js
 
 可用 `TEST_PHP` 和 `CHROME_BIN` 指定可执行文件路径。脚本在本机随机端口启动 PHP，默认使用临时 SQLite、模拟账号和已有 DNS 快照。它会登录面板并执行完整脚本，检查空安装、无 SaaS 配置、单配置及多配置的初始化，模拟慢响应和请求失败，验证中英文桌面与窄屏页面。测试期间不启动 Worker，禁止 PHP 发出 Cloudflare 请求，结束后清理临时目录。
 
-如需在 MySQL 上运行相同的浏览器测试，请使用独立的本机测试实例，锁等待时间 `innodb_lock_wait_timeout` 不超过 8 秒。设置 `TEST_BROWSER_MYSQL_PREFIX`（如 `qa45`）及 `TEST_DB_PORT`、`TEST_DB_USER`、`TEST_DB_PASSWORD`，提前创建五个空库，分别以 `_inventory_test`、`_empty_test`、`_zones_test`、`_single_test`、`_multiple_test` 结尾。脚本只连接 127.0.0.1，拒绝已有表的库，结束后不会自行删除 MySQL 库。
+如需在 MySQL 上运行相同的浏览器测试，请使用独立的本机测试实例，锁等待时间 `innodb_lock_wait_timeout` 不超过 8 秒。设置 `TEST_BROWSER_MYSQL_PREFIX`（如 `qa45`）及 `TEST_DB_PORT`、`TEST_DB_USER`、`TEST_DB_PASSWORD`，提前创建六个空库，分别以 `_moved_test`、`_inventory_test`、`_empty_test`、`_zones_test`、`_single_test`、`_multiple_test` 结尾。脚本只连接 127.0.0.1，拒绝已有表的库，结束后不会自行删除 MySQL 库。
 
 `tests/run.php` 会启动独立的 PHP CLI 进程制造真实锁竞争，需启用 `proc_open`。测试通过进程管道控制锁的获取和释放，核对超时后的入口保护、扫描进度及审计次数。MySQL 可另设 `TEST_DB_PEER_NAME`，指定同实例下另一个以 `_test` 结尾的测试库，校验不同库的命名锁相互独立。
 
@@ -35,6 +35,8 @@ node tests/browser-init.js
 
 `tests/dns-concurrency.php` 随 `tests/run.php` 执行。用两个模拟账号分别承载入口和目标，通过不同数据库连接执行 DNS 读取与 Worker 删除。测试在返回旧响应和写入快照两个位置安排并发，核对已占用的入口不会进入清理候选，并检查清理暂停、删除凭据、审计和旧预览确认。SQLite 还需验证提交期间的写锁。请分别使用 MySQL 与 SQLite 的独立空库运行。
 
+`tests/browser-moved.js` 在独立的 `moved` 站点核对列表、首页计数、详情、变更历史和真实的重试提交。打开详情等待复查的用例只替换第一次详情响应，其余状态和审计均通过本机 PHP 接口查询。
+
 `tests/browser-logs.js` 随整页测试运行。在 `multiple` 站点验证 65 条日志、超过 30 个任务、同一任务的多页错误、没有任务编号的 DNS 错误、空结果、重试与切换域名。慢响应测试在浏览器已读取响应后暂停旧请求，确保更换筛选后不会被覆盖。
 
 `tests/audit-pages.php` 随 PHP 集成测试运行，使用另一数据库连接追加事件，核对同一秒写入的日志可无遗漏、无重复地翻页。`tests/http-api-review.php` 检查公开接口的组合筛选、只读密钥权限、日志脱敏及无效参数。
@@ -45,7 +47,7 @@ PHP 集成、HTTP、浏览器建库及锁竞争子进程均加载 `tests/strict-
 
 ### 数据库与 HTTP
 
-设置 `PANEL_TEST_MOVED_CLOCK=1` 后运行 `tests/run.php` 可追加约两分钟的真实计时回归。测试同时运行四条模拟任务，反复创建 Worker，在第 60 秒让一个主机名再次变成 `moved`，按两次实际读取的时间差验证最短 120 秒间隔。默认回归通过推进隔离任务的截止时间覆盖相同状态转换。
+设置 `PANEL_TEST_MOVED_CLOCK=1` 后运行 `tests/run.php` 可追加约两分钟的真实计时回归。测试同时运行五条模拟任务，反复创建 Worker，在第 60 秒让普通重试和 DNS 父任务重试各有一个主机名再次变成 `moved`，按两次实际读取的时间差验证最短 120 秒间隔。默认回归通过推进隔离任务的截止时间覆盖相同状态转换。
 
 在同一个 MySQL 实例上，请依次运行 PHP 集成测试和 HTTP 测试。即使库名不同，两个进程也会竞争实例级命名锁 `cf_panel_worker`，并行运行时管理接口可能返回 `409 operation_busy`。需要并行时可使用独立的 MySQL 实例。
 

@@ -92,7 +92,13 @@ if (document.body.hasAttribute('data-panel')) {
     }
     const labels = {queued: L('排队中'), waiting: L('等待验证 / 重试'), active: L('接入完成'), completed: L('已完成'), failed: L('执行失败'), needs_attention: L('待处理'), paused: L('已暂停'), rolled_back: L('已回滚'), rollback_failed: L('回滚失败'), cleanup_pending: L('清理待完成'), pending: L('等待中'), precheck: L('预检'), hostname: L('创建主机名'), routing: L('配置入口'), diagnose: L('访问检查'), cleanup: L('清理 TXT'), rollback: L('回滚'), cancelled: L('已取消'),changing:L('配置切换中'),change_precheck:L('切换预检'),change_origin:L('切换回源'),change_routing:L('切换入口'),change_diagnose:L('检查新配置'),change_restore:L('恢复本次变更'),applying:L('应用中'),applied:L('已生效'),restoring:L('恢复中'),removing:L('移除中'),remove:L('恢复解析并移除'),unmanaged:L('已移除管理')};
     labels.moved=L('已移出接入区（moved）');
+    labels.change_pending=L('切换待处理');
     const badge = state => `<span class="badge ${escapeHtml(state)}">${escapeHtml(labels[state] ?? state)}</span>`;
+    const domainBadge=(domain,zoneRow=false)=>{
+        if(domain.pending_change_id)return badge('change_pending');
+        if(zoneRow&&domain.status==='active'&&domain.dns_mode!=='preferred')return L('<span class="badge active">DNS 已保存</span>');
+        return badge(domain.status);
+    };
     titles.inventory=[L('导入已有 SaaS'),L('首次读取、纳管已有配置时使用；日常新增、编辑和模式切换在域名管理中完成。')];
     Object.assign(labels,{inspect:L('只读检查已有配置'),not_managed:L('原有验证记录保留')});
     const inventoryPhase={pending:L('待读取'),reading:L('读取中'),completed:L('已读取'),failed:L('读取失败'),retry:L('等待重试'),not_configured:L('未配置（普通 DNS 不受影响）')};
@@ -382,6 +388,11 @@ if (document.body.hasAttribute('data-panel')) {
     Object.assign(labels,{not_required:L('不需要'),withdrawn:L('未接入'),change_provision:L('准备 SaaS 主机名'),change_validation:L('验证 SaaS 主机名与证书')});
     const dnsModeNames={dns_only:L('关云 · 仅 DNS'),proxied:L('开小黄云'),preferred:L('优选')};
     const modeIcon=mode=>mode==='preferred'?'<svg class="mode-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m11 2-7 9h5l-1 7 8-10h-5l1-6Z"/></svg>':'<svg class="mode-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15a4 4 0 0 1-.5-8 5.5 5.5 0 0 1 10.4-1.2A4.6 4.6 0 0 1 15 15H5Z"/></svg>';
+    function recordModeLabel(item){
+        if(item.pending_change_id)return L.tpl`上次生效模式 · ${dnsModeNames[item.dns_mode]}`;
+        if(item.dns_mode==='preferred')return item.entry_name;
+        return item.dns_mode==='proxied'?L('Cloudflare 代理 · TTL 自动'):L('直连源站 · 仅 DNS');
+    }
     function modeButtons(item){return L.tpl`<div class="dns-mode-switch compact" role="group" aria-label="${escapeHtml(item.hostname)} DNS 模式">${Object.entries(dnsModeNames).map(([mode,name])=>`<button type="button" class="${mode===item.dns_mode?'selected':''}" aria-label="${name}" aria-pressed="${mode===item.dns_mode}" data-record-mode="${mode}" data-record-id="${item.id}" data-record-version="${item.config_version}" ${item.status!=='active'||mode===item.dns_mode||mode!=='preferred'&&!item.applied_config.origin.source_ip&&!item.applied_config.origin.source_hostname?'disabled':''} title="${mode!=='preferred'&&!item.applied_config.origin.source_ip&&!item.applied_config.origin.source_hostname?L('请编辑记录，填写回源 IP 或 CNAME'):name}">${modeIcon(mode)}<span>${{dns_only:L('关云'),proxied:L('开云'),preferred:L('优选')}[mode]}</span></button>`).join('')}</div>`;}
     $$('[data-dns-mode]').forEach(button=>{const mode=button.dataset.dnsMode;button.innerHTML=modeIcon(mode)+`<span>${dnsModeNames[mode]}</span>`;button.setAttribute('aria-label',dnsModeNames[mode]);});
     const empty = L('<p class="muted">暂无配置，添加后可在接入时选择。</p>');
@@ -741,7 +752,11 @@ if (document.body.hasAttribute('data-panel')) {
     async function renderDomains(sequence) {
         const [all,zones]=await Promise.all([api('/api/v1/domains?per_page=1'),api('/api/v1/zones')]);
         if(sequence!==domainLoad)return; zoneItems=zones.items;
-        $('#stat-total').textContent=all.total;$('#stat-active').textContent=all.stats.active??0;$('#stat-running').textContent=all.stats.running??0;$('#stat-attention').textContent=all.stats.attention??0;
+        const pending=Number(all.stats.change_pending??0);
+        $('#stat-total').textContent=all.total;
+        $('#stat-active').textContent=Number(all.stats.active??0)-pending;
+        $('#stat-running').textContent=all.stats.running??0;
+        $('#stat-attention').textContent=Number(all.stats.attention??0)+pending;
         const zone=zoneItems.find(z=>Number(z.id)===selectedZoneId);
         if(selectedZoneId&&!zone){
             resetZone(0);
@@ -769,7 +784,7 @@ if (document.body.hasAttribute('data-panel')) {
         syncState.textContent=data.dns_snapshot.cleanup_paused
             ? L('DNS 同步未完成，相关清理已暂停，请重新同步全部 DNS')+(data.dns_snapshot.loaded?' · '+L('显示上次完整列表')+' '+data.dns_snapshot.synced_at+' UTC':'')
             : data.dns_snapshot.loaded?L.tpl`已载入 ${data.dns_snapshot.record_count} 条 Cloudflare DNS · ${data.dns_snapshot.synced_at} UTC · 同步只读取，保留原解析`:L.tpl`DNS 尚未载入${syncError?'：'+syncError:L('，请点击同步全部 DNS')}`;
-        $('#domain-rows').innerHTML = data.items.map(item => item.managed===false?observedRecordRow(item,zone): L.tpl`<tr><td><span class="badge">${escapeHtml(item.observed_dns_records?.length?[...new Set(item.observed_dns_records.map(record=>record.type))].join(' / '):(item.record_type==='预设'?L('预设'):item.record_type))}</span></td><td><strong>${escapeHtml(item.hostname===zone.name?'@':item.hostname.slice(0,-zone.name.length-1))}</strong><small>${escapeHtml(item.hostname)}</small></td><td><code>${escapeHtml(item.source)}</code><small>${escapeHtml((item.applied_config.origin.source_ip||item.applied_config.origin.source_hostname)?L('独立源站'):item.origin_name)}</small></td><td>${modeButtons(item)}</td><td>${(item.observed_dns_records??item.dns_records).map(r=>`<span class="dns-target">${escapeHtml(r.type)} → ${escapeHtml(r.content)}</span>`).join('')}<small>${escapeHtml(item.dns_mode==='preferred'?item.entry_name:(item.dns_mode==='proxied'?L('Cloudflare 代理 · TTL 自动'):L('直连源站 · 仅 DNS')))}</small></td><td>${item.status==='active'&&item.dns_mode!=='preferred'?L('<span class="badge active">DNS 已保存</span>'):badge(item.status)}<small>${escapeHtml(labels[item.job_stage]??item.job_stage)} · TXT ${escapeHtml(labels[item.cleanup_status]??item.cleanup_status)}</small>${item.last_error?`<small class="record-error">${escapeHtml(L.message(item.last_error))}</small>`:''}</td><td><div class="actions"><button class="secondary small" data-edit-record="${item.id}" ${item.status!=='active'?L('disabled title="接入完成后可编辑；未完成任务请在详情中处理"'):''}>编辑</button><button class="text-button small" data-detail="${item.id}">详情</button>${item.status==='active'?L.tpl`<button class="text-button small danger-button" data-record-delete="${item.id}">删除</button>`:''}</div></td></tr>`).join('');
+        $('#domain-rows').innerHTML = data.items.map(item => item.managed===false?observedRecordRow(item,zone): L.tpl`<tr><td><span class="badge">${escapeHtml(item.observed_dns_records?.length?[...new Set(item.observed_dns_records.map(record=>record.type))].join(' / '):(item.record_type==='预设'?L('预设'):item.record_type))}</span></td><td><strong>${escapeHtml(item.hostname===zone.name?'@':item.hostname.slice(0,-zone.name.length-1))}</strong><small>${escapeHtml(item.hostname)}</small></td><td><code>${escapeHtml(item.source)}</code><small>${escapeHtml((item.applied_config.origin.source_ip||item.applied_config.origin.source_hostname)?L('独立源站'):item.origin_name)}</small></td><td>${modeButtons(item)}</td><td>${(item.observed_dns_records??item.dns_records).map(r=>`<span class="dns-target">${escapeHtml(r.type)} → ${escapeHtml(r.content)}</span>`).join('')}<small>${escapeHtml(recordModeLabel(item))}</small></td><td>${domainBadge(item,true)}<small>${escapeHtml(labels[item.job_stage]??item.job_stage)} · TXT ${escapeHtml(labels[item.cleanup_status]??item.cleanup_status)}</small>${item.last_error?`<small class="record-error">${escapeHtml(L.message(item.last_error))}</small>`:''}</td><td><div class="actions"><button class="secondary small" data-edit-record="${item.id}" ${item.status!=='active'?L('disabled title="接入完成后可编辑；未完成任务请在详情中处理"'):''}>编辑</button><button class="text-button small" data-detail="${item.id}">详情</button>${item.status==='active'?L.tpl`<button class="text-button small danger-button" data-record-delete="${item.id}">删除</button>`:''}</div></td></tr>`).join('');
         if(data.dns_snapshot.pending_deletes?.length){
             syncState.textContent=L('正在核对 DNS 删除结果，旧记录已隐藏，相关清理已暂停');
             for(const task of data.dns_snapshot.pending_deletes){
@@ -788,7 +803,7 @@ if (document.body.hasAttribute('data-panel')) {
         for(const button of $$('#domain-rows [data-detail]')){
             const row=visibleRecords.get(button.dataset.detail);
             if(row?.last_error||['failed','needs_attention','rollback_failed'].includes(row?.status)){
-                button.textContent=L('处理失败');button.className='secondary small';
+                button.textContent=row.pending_change_id?L('详情'):L('处理失败');button.className='secondary small';
             }
         }
         updateSelection();
@@ -1077,7 +1092,8 @@ if (document.body.hasAttribute('data-panel')) {
         if(progress.retry_pending)parts.push(L('等待重试'));
         return parts;
     }
-    function showDomainDetail(detail) {
+    function showDomainDetail(detail,keepLogs=false) {
+        const logs=keepLogs?$('#detail-logs'):null;
         $('#detail-title').textContent = detail.hostname;
         const actions = ['diagnose','retry','pause','resume','cancel','rollback'];
         const actionNames = {diagnose:L('重新诊断'),retry:L('重试任务'),pause:L('暂停'),resume:L('继续'),cancel:L('取消任务'),rollback:L('回滚最近变更')};
@@ -1086,19 +1102,41 @@ if (document.body.hasAttribute('data-panel')) {
         }
         const verificationLabels = {present:L('待清理'),deleted:L('已删除'),retained:L('保留原有记录'),external_change:L('发现外部修改')};
         const verificationRows = detail.verification_records.map(record => `<tr><td>${record.purpose === 'ownership' ? L('域名所有权') : L('证书验证')}</td><td>${escapeHtml(record.name)}</td><td>${Number(record.owned) ? L('面板创建') : L('原有记录')}</td><td>${escapeHtml(verificationLabels[record.status] ?? record.status)}</td></tr>`).join('');
-        const validationBadge=state=>badge(detail.status==='rolled_back'&&state==='not_required'?'withdrawn':state);
-        const jobRows = detail.jobs.map(job => `<tr><td>#${job.id}</td><td>${escapeHtml(labels[job.stage] ?? job.stage)}</td><td>${badge(job.status)}</td><td>${escapeHtml(job.progress?.failure_count??"—")}</td><td>${escapeHtml(job.progress?.retry_count??"—")}</td><td>${escapeHtml(L.message(job.last_error ?? '—'))}</td></tr>`).join('');
-        $('#detail-content').innerHTML = L.tpl`<div class="actions">${actions.map(a => `<button class="secondary small" data-domain-action="${a}" data-domain-id="${detail.id}">${actionNames[a]}</button>`).join('')}</div><p class="hint">回滚将恢复本面板对该域名的接入变更，并移除本面板创建的云端主机名。</p><div class="stats"><div class="stat"><span>域名</span>${badge(detail.status)}</div><div class="stat"><span>主机名验证</span>${validationBadge(detail.hostname_status)}</div><div class="stat"><span>证书</span>${validationBadge(detail.ssl_status)}</div><div class="stat"><span>TXT 清理</span>${badge(detail.cleanup_status)}</div></div>${detail.last_error ? `<p class="hint">${escapeHtml(L.message(detail.last_error))}</p>` : ''}<h3>验证记录</h3><div class="table-wrap"><table><thead><tr><th>用途</th><th>记录名称</th><th>归属</th><th>处理结果</th></tr></thead><tbody>${verificationRows || L('<tr><td colspan="4">暂无验证记录</td></tr>')}</tbody></table></div><h3>任务历史</h3><div class="table-wrap"><table><thead><tr><th>任务</th><th>步骤</th><th>状态</th><th>失败次数</th><th>自动重试</th><th>原因</th></tr></thead><tbody>${jobRows}</tbody></table></div><h3>域名日志</h3><div id="detail-logs"></div><details><summary>原始诊断与变更数据</summary><div id="detail-json"></div></details>`;
+        const validationBadge=state=>state==='active'?badge('applied'):badge(detail.status==='rolled_back'&&state==='not_required'?'withdrawn':state);
+        const pending=detail.configuration_changes.find(c=>c.id===detail.pending_change_id);
+        const jobRows = detail.jobs.map(job => `<tr><td>#${job.id}</td><td>${escapeHtml(labels[job.stage] ?? job.stage)}</td><td>${badge(pending?.job_id===job.id?'change_pending':job.status)}</td><td>${escapeHtml(job.progress?.failure_count??"—")}</td><td>${escapeHtml(job.progress?.retry_count??"—")}</td><td>${escapeHtml(L.message(job.last_error ?? '—'))}</td></tr>`).join('');
+        $('#detail-content').innerHTML = L.tpl`<div class="actions">${actions.map(a => `<button class="secondary small" data-domain-action="${a}" data-domain-id="${detail.id}">${actionNames[a]}</button>`).join('')}</div><p class="hint">回滚将恢复本面板对该域名的接入变更，并移除本面板创建的云端主机名。</p><div class="stats"><div class="stat"><span>域名</span>${domainBadge(detail)}</div><div class="stat"><span>主机名验证</span>${validationBadge(detail.hostname_status)}</div><div class="stat"><span>证书</span>${validationBadge(detail.ssl_status)}</div><div class="stat"><span>TXT 清理</span>${badge(detail.cleanup_status)}</div></div>${detail.last_error ? `<p class="hint">${escapeHtml(L.message(detail.last_error))}</p>` : ''}<h3>验证记录</h3><div class="table-wrap"><table><thead><tr><th>用途</th><th>记录名称</th><th>归属</th><th>处理结果</th></tr></thead><tbody>${verificationRows || L('<tr><td colspan="4">暂无验证记录</td></tr>')}</tbody></table></div><h3>任务历史</h3><div class="table-wrap"><table><thead><tr><th>任务</th><th>步骤</th><th>状态</th><th>失败次数</th><th>自动重试</th><th>原因</th></tr></thead><tbody>${jobRows}</tbody></table></div><h3>域名日志</h3><div id="detail-logs"></div><details><summary>原始诊断与变更数据</summary><div id="detail-json"></div></details>`;
         const pre = document.createElement('pre'); pre.textContent = JSON.stringify({diagnostic: detail.diagnostic_json ? JSON.parse(detail.diagnostic_json) : null, changes: detail.changes}, null, 2); $('#detail-json').append(pre);
         const applied=detail.applied_config;
         $('.actions',$('#detail-content')).insertAdjacentHTML('afterbegin',L.tpl`<button class="primary small" data-open-change="${detail.id}" ${detail.status!=='active'?'disabled':''}>切换入口与回源</button><button class="secondary small" data-open-remove="${detail.id}">移除管理</button>`);
         $('.hint',$('#detail-content')).textContent=Number(detail.adopted)?L('此记录从 CF 原有配置纳管，后台定期只读检查；原有主机名、回源及验证记录保留外部归属。明确提交配置切换后进入常规管理流程。'):L('回滚优先恢复最近一次入口/回源变更；没有配置变更时撤销原始接入，并移除本面板创建的主机名。');
-        const mode=applied.dns_mode??'preferred';const currentTarget=mode==='preferred'?(applied.entry.hostname?applied.entry.hostname+' → '+JSON.parse(applied.entry.targets).join(' / '):(applied.entry.kind==='standard'?applied.profile.cname_target:JSON.parse(applied.entry.targets).join(' / '))):(applied.origin.source_ip??applied.origin.source_hostname);
-        const changeHistory=document.createElement('section');changeHistory.innerHTML=L.tpl`<h3>当前生效配置 · 版本 ${detail.config_version}</h3><p>${escapeHtml(dnsModeNames[mode])} · ${escapeHtml(currentTarget)} → ${escapeHtml(applied.origin.source_ip??applied.origin.source_hostname??applied.origin.hostname)}</p><h3>配置变更历史</h3>`;
-        const history=document.createElement('pre');history.textContent=detail.configuration_changes.map(change=>`#${change.id} ${labels[change.status]??change.status}  ${change.created_at}\n${L.message(change.last_error??'')}`).join('\n')||L('暂无配置变更');changeHistory.append(history);$('#detail-content').insertBefore(changeHistory,$('#detail-logs').previousElementSibling);
+        const mode=applied.dns_mode??'preferred';
+        const origin=applied.origin.source_ip??applied.origin.source_hostname??applied.origin.hostname;
+        const route=[];
+        if(mode==='preferred'){
+            const entry=applied.entry;
+            if(entry.hostname)route.push(entry.hostname);
+            route.push(entry.kind==='standard'?applied.profile.cname_target:JSON.parse(entry.targets).join(' / '));
+        }
+        route.push(origin);
+        const configTitle=pending?L.tpl`上次生效配置 · 版本 ${detail.config_version}`:L.tpl`当前生效配置 · 版本 ${detail.config_version}`;
+        const changeHistory=document.createElement('section');
+        changeHistory.innerHTML=L.tpl`<h3>${escapeHtml(configTitle)}</h3><p>${escapeHtml(dnsModeNames[mode])} · ${escapeHtml(route.join(' → '))}</p><h3>配置变更历史</h3>`;
+        const history=document.createElement('pre');
+        history.className='change-history';
+        history.textContent=detail.configuration_changes.map(change=>{
+            const status=change===pending?'change_pending':change.status;
+            return `#${change.id} ${labels[status]??status}  ${change.created_at}\n${L.message(change.last_error??'')}`;
+        }).join('\n')||L('暂无配置变更');
+        changeHistory.append(history);$('#detail-content').insertBefore(changeHistory,$('#detail-logs').previousElementSibling);
         renderTaskProgress(detail);
         if(!$('#detail-dialog').open)$('#detail-dialog').showModal();
-        initDomainLogs(detail);
+        if(logs){
+            // Preserve the page, filters and audit snapshot while the same job changes state.
+            $('#detail-logs').replaceWith(logs);
+            const task=detail.jobs[0],option=$('#detail-log-job option[value="'+task.id+'"]',logs);
+            if(option)option.textContent=logJobLabel(task);
+        }else initDomainLogs(detail);
     }
     function renderTaskProgress(detail) {
         const job=detail.jobs[0],root=$('#detail-content');
@@ -1118,7 +1156,7 @@ if (document.body.hasAttribute('data-panel')) {
         };
         const header=add(panel,'header','');
         const stage=key=>labels[key]??key;
-        add(header,'strong','#'+job.id+' · '+stage(job.stage)+' · '+stage(job.status));
+        add(header,'strong','#'+job.id+' · '+stage(job.stage)+' · '+stage(detail.pending_change_id?'change_pending':job.status));
         const meta=add(panel,'div','','job-meta');
         if(job.progress)for(const part of attemptSummary(progress))add(meta,'span',part);
         if(job.checks||progress.validation_deadline)add(meta,'span',L('验证检查次数')+' '+job.checks);
@@ -1218,6 +1256,27 @@ if (document.body.hasAttribute('data-panel')) {
             if(failed&&action('cancel'))action('cancel').dataset.stopMoved='1';
             const phases={approved:L('等待核对当前解析'),resuming:L('正在核验主机名和证书，均生效后将等待 120 秒再复查'),switching:L('核对临时解析'),refresh:L('重新验证主机名'),verify:L('等待主机名和证书就绪'),returning:L('核对原 CNAME 的恢复结果'),stabilizing:L('等待 120 秒后只读复查主机名和证书')};
             add(panel,'p',L('主机名恢复')+' · '+(phases[detail.moved_recovery]??L('请核对任务日志')));
+            // The normal page refresh is suspended while a dialog is open.
+            // Only read local state. A closed or replaced dialog must never be reopened.
+            if(running&&job.kind==='change'){
+                const visible=()=>panel.isConnected&&$('#detail-dialog').open;
+                const check=async()=>{
+                    if(!visible())return;
+                    if(document.hidden)return schedule();
+                    const fresh=await api('/api/v1/domains/'+detail.id);
+                    if(!visible()||fresh.id!==detail.id)return;
+                    const latest=fresh.jobs[0],same=latest?.id===job.id;
+                    if(same&&['waiting','queued'].includes(latest.status)
+                        &&(!fresh.moved_recovery||fresh.moved_recovery===detail.moved_recovery)){
+                        schedule();
+                        return;
+                    }
+                    showDomainDetail(fresh,same);
+                    await loadDomains();
+                };
+                const schedule=()=>setTimeout(()=>check().catch(error=>{if(visible())toast(error.message,true);}),5000);
+                schedule();
+            }
         }else if(detail.hostname_status==='moved'||detail.moved_watch){
             if(!Number(detail.hostname_created)||Number(detail.adopted)){
                 add(panel,'p',L('SaaS 主机名已移出接入区（moved），外部资源仅可在 Cloudflare 核对'));
@@ -1240,7 +1299,7 @@ if (document.body.hasAttribute('data-panel')) {
                         scheduleRefresh();
                         return;
                     }
-                    showDomainDetail(fresh);
+                    showDomainDetail(fresh,fresh.jobs[0]?.id===job.id);
                     await loadDomains();
                 };
                 const scheduleRefresh=()=>setTimeout(()=>{
@@ -1307,6 +1366,9 @@ if (document.body.hasAttribute('data-panel')) {
         });
         actions.insertAdjacentElement('afterend',panel);
     }
+    function logJobLabel(task){
+        return '#'+task.id+' · '+(labels[task.stage]??task.stage)+' · '+(labels[task.status]??task.status);
+    }
     function initDomainLogs(detail) {
         const dialog=$('#detail-dialog'), root=$('#detail-logs');
         root.append($('#domain-log-template').content.cloneNode(true));
@@ -1325,7 +1387,7 @@ if (document.body.hasAttribute('data-panel')) {
             }
         }
         for (const task of detail.jobs) {
-            addJob(task.id,'#'+task.id+' · '+(labels[task.stage]??task.stage)+' · '+(labels[task.status]??task.status));
+            addJob(task.id,logJobLabel(task));
         }
         function selectTask(id) {
             addJob(id);

@@ -43,10 +43,10 @@ final class ZoneRecords
             usort($raw,static fn($a,$b)=>[$a['hostname'],$a['record_type'],$a['id']]<=>[$b['hostname'],$b['record_type'],$b['id']]);$keys=array_merge($keys,$raw);
             if($search!==''){$needle=mb_strtolower(mb_substr($search,0,253));$keys=array_values(array_filter($keys,static function($row)use($needle,$observed):bool{$rr=$row['managed']?($observed[$row['hostname']]??[]):[$row['record']];return str_contains(mb_strtolower($row['hostname'].' '.implode(' ',array_column($rr,'type')).' '.implode(' ',array_column($rr,'content'))),$needle);}));}
             $total=count($keys);$keys=array_slice($keys,($page-1)*$per,$per);$ids=array_column(array_filter($keys,fn($row)=>$row['managed']),'id');
-            $items=$ids?$this->db->all('SELECT d.*,p.name AS profile_name,e.name AS entry_name,o.name AS origin_name,j.stage AS job_stage FROM domains d JOIN profiles p ON p.id=d.profile_id JOIN entries e ON e.id=d.entry_id JOIN origins o ON o.id=d.origin_id LEFT JOIN jobs j ON j.id=(SELECT MAX(jj.id) FROM jobs jj WHERE jj.domain_id=d.id) WHERE '.$where.' AND d.id IN ('.implode(',',array_fill(0,count($ids),'?')).')',[...$params,...$ids]):[];
+            $items=$ids?$this->db->all(DomainService::LIST_QUERY.'WHERE '.$where.' AND d.id IN ('.implode(',',array_fill(0,count($ids),'?')).')',[...$params,...$ids]):[];
         }else{
         if ($search!=='') { $where.=' AND d.hostname LIKE ?';$params[]='%'.mb_substr($search,0,253).'%'; }
-        $items=$this->db->all('SELECT d.*,p.name AS profile_name,e.name AS entry_name,o.name AS origin_name,j.stage AS job_stage FROM domains d JOIN profiles p ON p.id=d.profile_id JOIN entries e ON e.id=d.entry_id JOIN origins o ON o.id=d.origin_id LEFT JOIN jobs j ON j.id=(SELECT MAX(jj.id) FROM jobs jj WHERE jj.domain_id=d.id) WHERE '.$where.' ORDER BY d.id DESC LIMIT '.$per.' OFFSET '.(($page-1)*$per),$params);
+        $items=$this->db->all(DomainService::LIST_QUERY.'WHERE '.$where.' ORDER BY d.id DESC LIMIT '.$per.' OFFSET '.(($page-1)*$per),$params);
         $total=(int)$this->db->value('SELECT COUNT(*) FROM domains d WHERE '.$where,$params);
         }
         foreach ($items as &$item) {
