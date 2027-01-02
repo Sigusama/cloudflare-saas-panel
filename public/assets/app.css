@@ -196,6 +196,8 @@ dialog::backdrop { background: #27314066; }
 .job-progress.is-failed { background: #fff9f3; border-color: #f0cfaa; }
 .job-progress header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .job-progress p { margin: 8px 0 0; overflow-wrap: anywhere; }
+.origin-review { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.origin-review p + .actions { margin-top: 12px; }
 .job-progress .job-meta { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; font-size: 13px; color: #454b56; }
 #detail-content .actions { flex-wrap: wrap; }
 #detail-content .delete-failed { border-color: #d5a0a0; color: #a22424; }

@@ -15,10 +15,12 @@ use Panel\Services\{Diagnostics,JobPolicy,OriginReadback,ZoneRecords};
     $wire=new class($fake) extends CloudflareClient {
         public int $stale=0,$fail=0,$patches=0,$reads=0;
         public ?array $prior=null;
+        public ?Closure $onOriginGet=null;
         public function __construct(private FakeCloudflare $fake){parent::__construct('test-only');}
         public function request(string $method,string $path,?array $body=null,array $query=[]):array
         {
             if(preg_match('~/custom_hostnames/(host-\d+)$~D',$path,$m)){
+                if($method==='GET'&&$this->onOriginGet){($this->onOriginGet)($m[1]);}
                 if($method==='PATCH'){
                     $this->prior=$this->fake->hostnames[$m[1]];
                     ++$this->patches;
@@ -197,6 +199,7 @@ use Panel\Services\{Diagnostics,JobPolicy,OriginReadback,ZoneRecords};
             &&$snapshot===$db->value('SELECT remote_json FROM domains WHERE id=?',[$id]),'external state and trusted snapshot preserved '.$case);
     }
     require __DIR__.'/origin-audit.php';
+    require __DIR__.'/origin-review.php';
     $other=$configs->save('entries',['name'=>'different target','kind'=>'cname','targets'=>['other.example.test']],'test');
     [$id,$hid,$jid]=$start('mixed',['entry_id'=>$other]);tick($worker,$db,3);
     $restore=$service->action($id,'rollback','test')['job_id'];

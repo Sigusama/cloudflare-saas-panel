@@ -148,6 +148,12 @@ final class Kernel
                 if ($method==='GET'&&preg_match('#^/api/admin/domains/(\d+)/log-updates$#D',$path,$m)) {
                     $this->json($domains->logUpdates((int)$m[1],$_GET));return;
                 }
+                if($method==='POST'&&preg_match('#^/api/admin/domains/origin/(preview|confirm)$#D',$path,$match)){
+                    $review=new \Panel\Services\OriginReview($db,$cloud);
+                    if($match[1]==='preview'){$this->json($review->preview($actor,$input,$_SESSION));return;}
+                    $result=$review->confirm($actor,$input,$_SESSION);
+                    $this->json($result,$result['action']==='abandon'?200:202);return;
+                }
                 if($method==='POST'&&preg_match('#^/api/admin/domains/moved/(preview|confirm)$#D',$path,$match)){
                     $recovery=new \Panel\Services\MovedRecovery($db,$cloud);
                     if($match[1]==='preview'){$this->json($recovery->preview($actor,$input,$_SESSION));return;}

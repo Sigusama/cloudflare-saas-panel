@@ -17,6 +17,12 @@ final class DomainChange
     {
         return DnsMode::desired($domain,$config);
     }
+    public static function desiredOrigin(array $to,array $before):array
+    {
+        $server=$to['origin']['mode']==='custom'?$to['origin']['hostname']:'';
+        return $server===$before['custom_origin_server']?$before:['custom_origin_server'=>$server,'custom_origin_sni'=>''];
+    }
+
     private function remote(array $domain,array $config,?array $job=null,array ...$allowed):array
     {
         try{
@@ -52,7 +58,18 @@ final class DomainChange
         $from=json_decode($change['from_config'],true);$to=json_decode($change['to_config'],true);
         $readback=new OriginReadback($this->db,$this->cloud);
         if($readback->early($job)){return;}
+        $rewrite=$context['origin_readback']['rewrite']??null;
         $job=$readback->beginCheck($job);
+        if($rewrite!==null){
+            if(($rewrite['plan']??null)!==OriginReview::planKey($domain,$job,$change)
+                ||$job['stage']!=='change_origin'||$job['kind']!=='change'||$change['status']!=='applying'
+                ||(int)$change['job_id']!==(int)$job['id']||($context['source_config_version']??null)!==(int)$domain['config_version']
+                ||!DomainConfig::equivalent($from,(new DomainConfig($this->db))->applied($domain))
+                ||$this->db->value("SELECT id FROM dns_changes WHERE domain_id=? AND state='planned'",[$domain['id']])){
+                throw new AppException('回源变更依据已失效，请刷新详情后重新核对',409,'origin_review_changed');
+            }
+            OriginReview::checkTarget($this->db,$domain,$job,$to);
+        }
         $context=JobPolicy::context($job);
         // Check every forward step before even reconciling a planned DNS write.
         // Restoration uses the previous applied snapshot and must stay available.
@@ -133,8 +150,7 @@ final class DomainChange
                 $this->advance($domain,$job,'change_origin','主机名和证书验证通过，继续应用优选入口');break;
             case 'change_origin':
                 $before=json_decode($change['remote_before_json'],true);
-                $server=$to['origin']['mode']==='custom'?$to['origin']['hostname']:'';
-                $desired=$server===$before['custom_origin_server']?$before:['custom_origin_server'=>$server,'custom_origin_sni'=>''];
+                $desired=self::desiredOrigin($to,$before);
                 if($before===$desired){
                     $this->remote($domain,$to,$job,$desired);
                     $this->db->run('UPDATE domain_changes SET remote_after_json=? WHERE id=?',[Validator::json($desired),$change['id']]);
@@ -142,7 +158,7 @@ final class DomainChange
                     $this->assertDnsBaseline($domain,$job,$change);
                     (new EntryAlias($this->db))->verify($to,$this->cloud);
                     (new ManagedOrigin($this->db))->verify($domain,$to,$this->cloud);
-                    if(!$readback->apply($domain,$job,$change,$to['profile'],$before,$desired)){return;}
+                    if(!$readback->apply($domain,$job,$change,$to['profile'],$before,$desired,$rewrite)){return;}
                 }
                 $this->advance($domain,$job,'change_routing','回源已确认，继续切换访问入口');break;
             case 'change_routing':

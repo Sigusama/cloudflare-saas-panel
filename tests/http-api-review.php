@@ -12,6 +12,15 @@ expectHttp($reviewCreate['status']===202&&!empty($reviewCreate['json']['data']['
 $reviewDomain=(int)$reviewCreate['json']['data']['items'][0]['domain_id'];$reviewJob=(int)$reviewCreate['json']['data']['items'][0]['job_id'];
 $movedPath='/api/admin/domains/moved/';
 $movedInput=['domain_id'=>$reviewDomain,'job_id'=>$reviewJob];
+$originPath='/api/admin/domains/origin/';
+foreach(['rewrite','abandon'] as $decision){
+    $originInput=$movedInput+['action'=>$decision];
+    $originConfirm=['action'=>$decision,'confirm'=>true,'preview_token'=>'absent'];
+    expectHttp(requestHttp($originPath.'preview','POST',$originInput,$reviewAuth,false)['status']===403,'public token denied origin preview '.$decision);
+    expectHttp(requestHttp($originPath.'confirm','POST',$originConfirm,$reviewAuth,false)['status']===403,'public token denied origin decision '.$decision);
+    expectHttp(requestHttp($originPath.'preview','POST',$originInput,$headers)['status']===409,'unrelated onboarding cannot be reviewed '.$decision);
+    expectHttp(requestHttp($originPath.'confirm','POST',$originConfirm,$headers)['status']===409,'session preview required '.$decision);
+}
 expectHttp(requestHttp($movedPath.'preview','POST',$movedInput,$reviewAuth,false)['status']===403,'public API token cannot preview administrator recovery');
 expectHttp(requestHttp($movedPath.'confirm','POST',['confirm'=>true,'preview_token'=>'absent'],$reviewAuth,false)['status']===403,'public API token cannot confirm administrator recovery');
 expectHttp(requestHttp($movedPath.'preview','POST',$movedInput,$headers)['status']===409,'administrator cannot recover unrelated or unowned resources');

@@ -5,12 +5,18 @@ namespace Panel\Services;
 
 use Panel\Core\{AppException,Database,Validator};
 
-/** One origin PATCH per direction. A stale GET is not permission to repeat it. */
+/** One PATCH per authorized intent. A stale GET is never permission to repeat it. */
 final class OriginReadback
 {
     public const DELAYS=[2,5,10];
 
     public function __construct(private Database $db,private Cloud $cloud) {}
+
+    public static function binding(array $domain,array $change,array $profile,array $from,array $to):string
+    {
+        $path='/zones/'.$profile['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id'];
+        return hash('sha256',Validator::json([(int)$change['id'],$domain['hostname'],(int)$profile['account_id'],$path,$from,$to]));
+    }
 
     private static function conflict():never
     {
@@ -44,6 +50,9 @@ final class OriginReadback
         if(!$previous||$previous['stage']!==$job['stage']||$previous['confirmed']){return $job;}
         $state=$previous;
         $phase=$previous['in_flight']??null;
+        // The caller holds the approval in memory for this step only. Consume it
+        // before network I/O. A replacement Worker can only resume readback.
+        unset($state['rewrite']);
         $state['in_flight']='readback_unfinished';
         if($phase!==null){
             $state['recovery']=['count'=>($previous['recovery']['count']??0)+1,'at'=>gmdate('c'),'reason'=>$phase,
@@ -119,12 +128,12 @@ final class OriginReadback
     }
 
     /** Only called for an actual change of origin. A true result authorizes the next step. */
-    public function apply(array $domain,array $job,array $change,array $profile,array $from,array $to):bool
+    public function apply(array $domain,array $job,array $change,array $profile,array $from,array $to,?array $rewrite=null):bool
     {
         $restore=$job['stage']==='change_restore';
         $client=$this->cloud->client((int)$profile['account_id']);
         $path='/zones/'.$profile['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id'];
-        $binding=hash('sha256',Validator::json([(int)$change['id'],$domain['hostname'],(int)$profile['account_id'],$path,$from,$to]));
+        $binding=self::binding($domain,$change,$profile,$from,$to);
         $previous=JobPolicy::context($job)['origin_readback']??null;
         $state=$previous;
         if($state&&$state['stage']!==$job['stage']){
@@ -140,16 +149,26 @@ final class OriginReadback
             if(!$restore){MovedRecovery::detect($this->db,$domain,$job,$remote);}
             return $remote;
         };
-        if(!$state){
+        if($rewrite!==null){
+            if($restore||!$state||$state['confirmed']||empty($state['intent_at'])||empty($rewrite['remote'])){self::conflict();}
+            $verify=function()use($rewrite,$domain,$read,$from,$to){
+                $version=OriginReview::remoteVersion($domain,$read(),$from,$to);
+                if($version!==$rewrite['remote']||($rewrite['expires']??0)<=time()){
+                    throw new AppException('回源写入授权已失效，请重新核对',409,'origin_review_changed');
+                }
+            };
+            $verify();
+        }
+        if(!$state||$rewrite!==null){
             // Jobs from before beta.67 have no marker. Treat ambiguous writes as sent.
             $failure=JobPolicy::context($job)['restore_failure']??[];
-            $legacy=$restore
+            $legacy=$rewrite===null&&($restore
                 ? (($failure['message']??'')==='旧回源尚未恢复，稍后重试'||($failure['code']??'')==='cloudflare_network')
-                : !empty($change['remote_write_planned']);
+                : !empty($change['remote_write_planned']));
             $state=['stage'=>$job['stage'],'binding'=>$binding,'scheduled'=>0,'due_ms'=>0,'confirmed'=>false];
             // An automatic rollback is a new write, but recovery totals belong to the job.
             if(isset($previous['recovery'])){$state['recovery']=$previous['recovery'];}
-            if(!$legacy){
+            if(!$legacy&&$rewrite===null){
                 $remote=$read();
                 if(SaasGuard::fields($remote)===$to){
                     if(!$restore){self::conflict();}
@@ -173,6 +192,8 @@ final class OriginReadback
             if(!$legacy){
                 $body=['custom_origin_server'=>$to['custom_origin_server']];
                 if($from['custom_origin_sni']!==$to['custom_origin_sni']){$body['custom_origin_sni']=$to['custom_origin_sni'];}
+                // An external edit during the local intent commit must also stop the PATCH.
+                if($rewrite!==null){$verify();}
                 $response=null;
                 try{$response=$client->request('PATCH',$path,$body);}
                 catch(AppException $e){

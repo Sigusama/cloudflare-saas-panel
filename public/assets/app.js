@@ -93,6 +93,7 @@ if (document.body.hasAttribute('data-panel')) {
     const labels = {queued: L('排队中'), waiting: L('等待验证 / 重试'), active: L('接入完成'), completed: L('已完成'), failed: L('执行失败'), needs_attention: L('待处理'), paused: L('已暂停'), rolled_back: L('已回滚'), rollback_failed: L('回滚失败'), cleanup_pending: L('清理待完成'), pending: L('等待中'), precheck: L('预检'), hostname: L('创建主机名'), routing: L('配置入口'), diagnose: L('访问检查'), cleanup: L('清理 TXT'), rollback: L('回滚'), cancelled: L('已取消'),changing:L('配置切换中'),change_precheck:L('切换预检'),change_origin:L('切换回源'),change_routing:L('切换入口'),change_diagnose:L('检查新配置'),change_restore:L('恢复本次变更'),applying:L('应用中'),applied:L('已生效'),restoring:L('恢复中'),removing:L('移除中'),remove:L('恢复解析并移除'),unmanaged:L('已移除管理')};
     labels.moved=L('已移出接入区（moved）');
     labels.change_pending=L('切换待处理');
+    labels.abandoned=L('已放弃');
     const badge = state => `<span class="badge ${escapeHtml(state)}">${escapeHtml(labels[state] ?? state)}</span>`;
     const domainBadge=(domain,zoneRow=false)=>{
         if(domain.pending_change_id)return badge('change_pending');
@@ -1053,7 +1054,7 @@ if (document.body.hasAttribute('data-panel')) {
         if($('#bulk-dialog').open)$('#bulk-dialog').close();
         const op=await api(`/api/v1/dns-operations/${id}`);
         const root=$('#detail-content'),progress=op.progress;
-        const status={queued:L('已排队'),waiting:L('等待重试'),waiting_domain:L('优选处理中'),completed:L('已完成'),needs_attention:L('需处理'),failed:L('执行失败')};
+        const status={queued:L('已排队'),waiting:L('等待重试'),waiting_domain:L('优选处理中'),completed:L('已完成'),needs_attention:L('需处理'),failed:L('执行失败'),cancelled:L('已取消')};
         $('#detail-title').textContent=L('DNS 修改任务 #')+op.id;
         root.replaceChildren();
         const paragraph=(content,style='')=>{
@@ -1093,7 +1094,7 @@ if (document.body.hasAttribute('data-panel')) {
         const origin=progress.origin_readback;
         if(origin&&origin.scheduled)parts.push(L('回源只读复核')+' '+origin.scheduled+' / '+origin.limit);
         if(origin){
-            parts.push(origin.confirmed?L('回源已核验'):L('回源待核验'));
+            parts.push(origin.status==='abandoned'?L('已放弃'):origin.confirmed?L('回源已核验'):L('回源待核验'));
             parts.push(L('中断恢复次数')+' '+(origin.recovery_count??0));
         }
         return parts;
@@ -1178,7 +1179,7 @@ if (document.body.hasAttribute('data-panel')) {
         if(progress.next_run)add(meta,'span',L('下次执行')+' '+progress.next_run+' UTC');
         if(progress.validation_deadline)add(meta,'span',L('验证截止')+' '+new Date(progress.validation_deadline).toLocaleString());
         // Keep past diagnostics accessible without presenting them as current errors.
-        const previous=!job.last_error&&(detail.moved_watch||detail.moved_recovery||running||job.status==='completed');
+        const previous=!job.last_error&&(detail.moved_watch||detail.moved_recovery||running||job.status==='completed'||progress.origin_readback?.status==='abandoned');
         let diagnostics=panel;
         if(previous&&detail.status!=='removing'&&(failure||progress.change_failure||progress.restore_failure||progress.last_https_failure)){
             diagnostics=add(panel,'details','','previous-failures');
@@ -1275,7 +1276,70 @@ if (document.body.hasAttribute('data-panel')) {
         }
         if(readback&&!readback.confirmed){
             if(action('rollback'))action('rollback').hidden=true;
-            add(panel,'p',L('仅复核回源和 SNI，不会重复写入。')+(readback.next_check?' '+new Date(readback.next_check).toLocaleString():''));
+            if(job.stage==='change_origin'&&action('cancel'))action('cancel').hidden=true;
+            if(readback.status==='abandoned'){
+                add(panel,'p',L('已放弃本次变更，继续使用原配置。云端资源已保留。'));
+            }else if(readback.rewrite_queued){
+                add(panel,'p',L('已授权一次写入，执行前将再次核对云端回源和 SNI。'));
+            }else{
+                add(panel,'p',L('仅复核回源和 SNI，不会重复写入。')+(readback.next_check?' '+new Date(readback.next_check).toLocaleString():''));
+            }
+            if(readback.can_review&&failed&&detail.hostname_status!=='moved'&&!detail.moved_recovery&&!detail.moved_watch){
+                if(action('retry'))action('retry').textContent=L('只读重试');
+                $('[data-open-change]',actions).hidden=true;
+                $('.hint',root).textContent=L('只读重试不会补发请求。重新写入或放弃前，请先核对当前值。');
+                const box=add(panel,'div','','origin-review');
+                const visible=()=>box.isConnected&&$('#detail-dialog').open;
+                const options=()=>{
+                    box.replaceChildren();
+                    const group=add(box,'div','','actions');
+                    for(const [key,label] of [['rewrite',L('重新确认并写入')],['abandon',L('放弃本次变更')]]){
+                        const button=add(group,'button',label,key==='rewrite'?'primary small':'secondary small');
+                        button.dataset.originReview=key;
+                        button.addEventListener('click',()=>busy(button,async()=>{
+                            for(const el of group.children)el.disabled=true;
+                            const note=add(box,'p',L('正在核对云端回源和 SNI…'),'hint');
+                            try{
+                                const plan=await api('/api/admin/domains/origin/preview','POST',{
+                                    domain_id:Number(detail.id),job_id:Number(job.id),action:key
+                                });
+                                if(!visible()||plan.domain_id!==Number(detail.id)||plan.job_id!==Number(job.id)
+                                    ||plan.hostname!==detail.hostname||plan.action!==key)return;
+                                box.replaceChildren();
+                                add(box,'strong',label+' · '+plan.hostname);
+                                const pair=fields=>(fields.custom_origin_server||L('默认回源'))+' · SNI '+(fields.custom_origin_sni||L('未设置'));
+                                add(box,'p',L('云端当前值')+'　'+pair(plan.current));
+                                add(box,'p',L('本次目标值')+'　'+pair(plan.target));
+                                add(box,'p',key==='rewrite'?L('仅授权一次写入。若云端发生变化，将停止执行。'):
+                                    L('仅结束本次切换，保留原配置、预检创建的回源和所有云端记录。'),'hint');
+                                const buttons=add(box,'div','','actions');
+                                const ok=add(buttons,'button',key==='rewrite'?L('确认写入一次'):L('确认放弃'),'primary small');
+                                ok.dataset.originConfirm=key;
+                                const cancel=add(buttons,'button',L('取消'),'secondary small');
+                                cancel.addEventListener('click',options);
+                                ok.addEventListener('click',()=>busy(ok,async()=>{
+                                    cancel.disabled=true;
+                                    try{
+                                        await api('/api/admin/domains/origin/confirm','POST',{
+                                            action:key,confirm:true,preview_token:plan.preview_token
+                                        });
+                                    }finally{if(visible())options();}
+                                    toast(key==='rewrite'?L('已提交一次回源写入'):L('已放弃本次变更'));
+                                    if(visible()){
+                                        const fresh=await api('/api/v1/domains/'+detail.id);
+                                        if(visible())showDomainDetail(fresh,true);
+                                    }
+                                    await loadDomains();
+                                }));
+                            }finally{
+                                note.remove();
+                                for(const el of group.children)el.disabled=false;
+                            }
+                        }));
+                    }
+                };
+                options();
+            }
         }
         const restore=progress.restore_review;
         if(restore&&failed&&action('retry')){

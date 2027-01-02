@@ -417,6 +417,9 @@ final class DomainService
                 ($action==='diagnose'&&($domain['status']==='rolled_back'||$this->failedSource($domain,$job)!==null))){
                 throw new AppException('当前记录处于撤销流程，请在详情中核对任务状态',409,'cleanup_required');
             }
+            if($action==='cancel'&&$job['stage']==='change_origin'&&!(JobPolicy::context($job)['origin_readback']['confirmed']??true)){
+                throw new AppException('回源仍待核验，请在域名详情核对后放弃本次变更',409,'origin_unconfirmed');
+            }
             if ($action === 'pause') {
                 if (!in_array($job['status'], ['queued','waiting'], true)) { throw new AppException('当前任务不能暂停', 409); }
                 $this->db->run("UPDATE jobs SET status='paused' WHERE id=?", [$job['id']]);
@@ -456,6 +459,8 @@ final class DomainService
                 }
                 MovedRecovery::prepareRetry($context,$domain,$job);
                 $restart=$job['status']!=='paused';
+                // Ordinary retry never revives an unused authorization.
+                if($restart||$action==='retry'){unset($context['origin_readback']['rewrite']);}
                 if($restart&&$job['kind']==='change'&&$job['stage']!=='change_restore'){
                     $to=$this->db->value('SELECT to_config FROM domain_changes WHERE job_id=? AND domain_id=?',[$job['id'],$id]);
                     if($to){

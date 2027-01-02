@@ -1,6 +1,13 @@
 # 验证状态与后续规划
 
-当前应用版本为 `0.1.0-beta.68`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+当前应用版本为 `0.1.0-beta.69`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+## beta.69 回源变更确认与放弃
+
+- `tests/origin-review.php` 在 SQLite 与 MySQL 隔离库中运行真实 Worker 进程，使用模拟 Cloudflare。确认写入前强制中断，验证旧值达到 3 次延迟复核上限后需要管理员确认。覆盖重复确认、预览过期、任务变更、云端回源和 SNI 改动、写入意图提交后再改动、再次中断及 DNS 父任务状态。
+- 普通重试保持只读。管理员确认后同一任务最多再写一次。放弃后原记录和预检资源保留，可重新提交新的切换，旧审计保持不变。
+- SQLite 和 MySQL 分别通过 2,285 和 2,288 项后端检查、383 和 381 项 HTTP 检查。每套库校验 224 组 OpenAPI 请求与响应，覆盖全部 21 个公开操作。使用 beta.68 模拟安装执行升级检查，每套库 356 条历史审计及配置、安装锁和数据库摘要均未改变。
+- 两套库的 Chrome 回归各通过 107 组检查，包含中英文桌面和手机宽度下的预览、取消、外部冲突提示、确认写入、放弃及日志翻页保留。没有访问真实 Cloudflare 账号，未在此轮构建或发布 Docker 镜像。
 
 ## beta.68 回源写入与接管审计
 

@@ -134,7 +134,9 @@ final class JobPolicy
             'origin_readback'=>$origin?[
                 'stage'=>$origin['stage'],'scheduled'=>$origin['scheduled'],'limit'=>count(OriginReadback::DELAYS),
                 'confirmed'=>$origin['confirmed'],
-                'status'=>$origin['confirmed']?'confirmed':'pending_verification',
+                'status'=>isset($origin['abandoned_at'])?'abandoned':($origin['confirmed']?'confirmed':'pending_verification'),
+                'can_review'=>OriginReview::eligible($job),
+                'rewrite_queued'=>isset($origin['rewrite']),
                 'intent_at'=>$origin['intent_at']??null,
                 'receipt_at'=>$origin['receipt_at']??null,
                 'recovery_count'=>(int)($origin['recovery']['count']??0),

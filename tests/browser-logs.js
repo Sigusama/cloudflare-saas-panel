@@ -2,7 +2,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 
-module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
+module.exports=async function checkDomainLogs({page,url,locale,expectMoved,expectOrigin}) {
     const one=s=>page.locator(s), en=locale==='en';
     const open=async id=>{
         await one('#domain-rows [data-detail="'+id+'"]').click();
@@ -333,6 +333,78 @@ module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
         console.log('PASS origin verification updates while waiting and keeps the audit page',locale,page.viewportSize().width);
     }finally{
         await page.unroute(detailUrl,originDetail);await page.unroute(updatesUrl,originUpdates);
+    }
+    const reviewPath=url+'/api/admin/domains/origin/*';
+    let decision='pending',domainName,taskId;
+    const submitted=[];
+    const reviewDetail=async route=>{
+        const response=await route.fetch(),payload=await response.json(),d=payload.data;
+        const j=d.jobs[0],abandoned=decision==='abandon',queued=decision==='rewrite';
+        domainName=d.hostname;taskId=Number(j.id);
+        Object.assign(d,{status:queued?'changing':'active',hostname_status:'active',moved_watch:null,moved_recovery:null});
+        Object.assign(j,{kind:'change',stage:'change_origin',status:queued?'queued':abandoned?'cancelled':'needs_attention',
+            last_error:queued||abandoned?null:'origin_unconfirmed'});
+        j.progress.origin_readback={stage:'change_origin',scheduled:3,limit:3,confirmed:false,
+            status:abandoned?'abandoned':'pending_verification',can_review:!abandoned&&!queued,rewrite_queued:queued,
+            intent_at:'2027-01-01T00:00:00Z',recovery_count:1,last_recovery_stage:'change_origin',
+            last_recovery_reason:'write_unconfirmed',last_recovery_at:'2027-01-01T00:00:01Z'};
+        await route.fulfill({response,json:payload});
+    };
+    let issue=0;
+    const reviewApi=async route=>{
+        const request=route.request(),body=request.postDataJSON();
+        assert.equal(request.method(),'POST');
+        if(request.url().endsWith('/preview')){
+            assert.deepEqual(body,{action:body.action,domain_id:2,job_id:taskId});
+            await route.fulfill({json:{success:true,data:{...body,hostname:domainName,preview_token:'origin-'+(++issue),
+                current:{custom_origin_server:'old.test',custom_origin_sni:'before.test'},
+                target:{custom_origin_server:'new.test',custom_origin_sni:''}}}});
+        }else{
+            assert.deepEqual(body,{confirm:true,action:body.action,preview_token:'origin-'+issue});
+            submitted.push(body.action);
+            if(submitted.length===1){
+                await route.fulfill({status:409,json:{success:false,error:{code:'dns_external_change',message:'SNI changed'}}});
+            }else{
+                decision=body.action;
+                await route.fulfill({json:{success:true,data:{action:decision,job_id:taskId,domain_id:2}}});
+            }
+        }
+    };
+    await page.route(detailUrl,reviewDetail);await page.route(reviewPath,reviewApi);
+    try{
+        const box=one('.origin-review');
+        await open(2);await check(1,all);await next.click();await check(2,all);
+        const write=one('[data-origin-review="rewrite"]'), abandon=one('[data-origin-review="abandon"]');
+        assert.equal(await write.textContent(),en?'Review and write again':'重新确认并写入');
+        assert.equal(await abandon.textContent(),en?'Abandon change':'放弃本次变更');
+        await write.click();
+        const ok=one('[data-origin-confirm="rewrite"]');
+        await ok.waitFor();
+        for(const value of ['old.test','before.test','new.test',en?'Not set':'未设置'])assert.ok((await box.textContent()).includes(value));
+        await box.getByRole('button',{name:en?'Cancel':'取消',exact:true}).click();
+        assert.equal(submitted.length,0);
+        expectOrigin(true);
+        try{
+            await write.click();await ok.click();await write.waitFor();
+            await one('#toast.error:visible').waitFor();
+            assert.equal(await one('#toast').textContent(),'SNI changed');
+            assert.deepEqual(submitted,['rewrite']);await check(2,all);
+            await one('#toast').evaluate(el=>{el.hidden=true;});
+        }finally{expectOrigin(false);}
+        await write.click();await ok.click();
+        await one('.job-progress').getByText(en?/One write approved/:/已授权一次写入/).waitFor();
+        await check(2,all);await close();
+        decision='pending';
+        await open(2);await check(1,all);
+        await abandon.click();await one('[data-origin-confirm="abandon"]').click();
+        await one('.job-progress').getByText(en?/Change abandoned\./:/已放弃本次变更，/).waitFor();
+        assert.equal(await box.count(),0);
+        assert.equal(await one('[data-domain-action="retry"]:visible').count(),0);
+        assert.deepEqual(submitted,['rewrite','rewrite','abandon']);
+        await close();
+        console.log('PASS origin review, cancellation, drift, single write and abandonment',locale,page.viewportSize().width);
+    }finally{
+        await page.unroute(detailUrl,reviewDetail);await page.unroute(reviewPath,reviewApi);
     }
     console.log('PASS domain audit pages, task/error filters, archived history and domain isolation',locale,page.viewportSize().width);
 };
