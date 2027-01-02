@@ -93,6 +93,14 @@ module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
     };
     await enter('1');await check(1,[]); // Real job, different domain.
     await enter('2');await check(1,old);
+    if(!en&&page.viewportSize().width===1280){
+        await page.waitForFunction(()=>document.querySelector('#detail-log-job').selectedOptions[0].textContent.startsWith('#2 · 已完成 · '),
+            null,{timeout:12000});
+        assert.equal(await job.inputValue(),'2');
+        assert.equal(await job.locator('[value="1"]').textContent(),'#1','foreign task stays unlabelled');
+        await check(1,old);
+        console.log('PASS manual task outside latest 30 gets a scoped label without changing the selection');
+    }
     await job.selectOption('');await check(1,all);
     await next.click();await check(2,all);
     const refreshed=page.waitForRequest(request=>pattern(new URL(request.url())));

@@ -216,6 +216,22 @@ final class DomainService
         };
         $this->db->run('UPDATE domains SET status=COALESCE(?,status),last_error=NULL WHERE id=?',[$status,$id]);
     }
+    /** Session-only log polling. Keep task metadata out of the public logs:read response. */
+    public function logUpdates(int $id,array $filters):array
+    {
+        $scope=['domain_id'=>$id,'count_only'=>'1']+array_intersect_key($filters,array_flip(['job_id','errors_only','after_id']));
+        $count=(new Audit($this->db))->page($scope,1,1);
+        $sql='SELECT id,stage,status FROM jobs WHERE domain_id=?';
+        $jobs=$this->db->all($sql.' ORDER BY id DESC LIMIT 30',[$id]);
+        // A manually selected job may predate the latest 30.
+        $selected=(int)($scope['job_id']??0);
+        if($selected && !in_array($selected,array_column($jobs,'id'),true)){
+            $older=$this->db->one($sql.' AND id=?',[$id,$selected]);
+            if($older){$jobs[]=$older;}
+        }
+        return ['total'=>$count['total'],'latest_id'=>$count['latest_id'],'jobs'=>$jobs];
+    }
+
     public function detail(int $id): array
     {
         $domain = $this->db->one('SELECT d.*,'.self::PENDING_CHANGE_ID.' AS pending_change_id

@@ -160,6 +160,17 @@ $count=$readAudit($watch.'&count_only=1');
 $added=$readAudit($watch.'&max_id='.$count['latest_id']);
 expectHttp($count['total']===1&&$count['items']===[]&&$count['latest_id']>$anchor
     &&array_column($added['items'],'message')===['Concurrent append'],'filtered log count and bounded new page agree');
+$updates='/api/admin/domains/'.$reviewDomain.'/log-updates?after_id='.$count['latest_id'].'&errors_only=1';
+expectHttp(requestHttp($updates,'GET',null,$reviewAuth,false)['status']===403
+    &&requestHttp($updates,'GET',null,$logAuth,false)['status']===403
+    &&requestHttp($updates,'GET',null,[],false)['status']===401,'task label polling requires an administrator session');
+$summary=requestHttp($updates)['json']['data'];
+expectHttp($summary['total']===0&&$summary['latest_id']===null&&!isset($summary['items'])
+    &&$summary['jobs']===$database->all('SELECT id,stage,status FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 30',[$reviewDomain])
+    &&!isset($count['jobs']),'empty update returns only local task labels without changing the public log response');
+$foreign=requestHttp($updates.'&job_id='.$jid.'&domain_id='.$fid)['json']['data'];
+expectHttp($foreign['jobs']===$summary['jobs']&&$foreign['total']===0&&!in_array($jid,array_column($foreign['jobs'],'id'))
+    &&requestHttp($updates.'&job_id=invalid')['status']===422,'job label lookup stays within the domain and validates supplied IDs');
 $none=$readAudit('&count_only=1&after_id='.$count['latest_id']);
 expectHttp($none['total']===0&&$none['latest_id']===null&&$readAudit('&count_only=1&after_id=0')['total']===5,
     'new log count accepts an empty baseline and reports no matching ID for an empty range');

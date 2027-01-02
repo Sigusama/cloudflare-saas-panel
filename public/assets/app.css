@@ -222,8 +222,8 @@ dialog::backdrop { background: #27314066; }
 #detail-logs .pagination { padding: 9px 12px; flex-wrap: wrap; gap: 6px; }
 #detail-log-page, #detail-log-new-page { margin-right: auto; font-size: 12px; }
 @media (max-width: 760px) {
-    .domain-log-tools { grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; }
-    .domain-log-tools select { grid-column: 1 / -1; }
+    .domain-log-tools { grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; padding-inline: 6px; }
+    .domain-log-tools select { grid-column: 1 / -1; font-size: 12px; padding-inline: 5px; text-overflow: ellipsis; }
     #detail-log-new { font-size: 11px; padding: 3px; }
 }
 @media (max-width: 520px) {

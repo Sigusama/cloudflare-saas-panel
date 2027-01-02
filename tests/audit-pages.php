@@ -39,6 +39,14 @@ use Panel\Services\Audit;
         &&$audit->page($new+['job_id'=>$job['id'],'count_only'=>'1'],1,30)['total']===0,'count returns only matching IDs without loading bodies');
     $peer->write($actor,'job.error','More during click',$job['domain_id'],$job['id']);
     $peer->write($actor,'domain.retry','Not an error',$job['domain_id'],$job['id']);
+    $domains=new \Panel\Services\DomainService($db);
+    $updates=$domains->logUpdates((int)$job['domain_id'],['job_id'=>$job['id'],'after_id'=>$count['latest_id'],'errors_only'=>'1']);
+    $task=array_column($updates['jobs'],null,'id')[$job['id']];
+    check($updates['total']===1&&$task===$db->one('SELECT id,stage,status FROM jobs WHERE id=?',[$job['id']])
+        &&!array_key_exists('items',$updates),'polling returns a matching error count and task label without log bodies');
+    $quiet=$domains->logUpdates((int)$job['domain_id'],['job_id'=>$job['id'],'after_id'=>$updates['latest_id'],'errors_only'=>'1']);
+    check($quiet['total']===0&&$quiet['latest_id']===null&&$quiet['jobs']===$updates['jobs'],
+        'task labels are independent of new matching errors');
     $shown=$audit->page($new+['max_id'=>$count['latest_id']],1,30);
     $later=$audit->page(['after_id'=>$count['latest_id']]+$new,1,30);
     check($shown['total']===1&&$later['total']===1&&$shown['items'][0]['message']==='New log'

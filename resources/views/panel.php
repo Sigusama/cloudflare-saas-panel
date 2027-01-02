@@ -224,12 +224,14 @@ GET  /api/v1/logs</pre><p class="hint"><?= e(tr('完整参数与示例见仓库 
             <button class="secondary small" type="button" id="detail-log-new-next" disabled><?= e(tr('下一页')) ?></button>
         </div>
     </details>
-    <div id="detail-log-rows" class="domain-log-rows" tabindex="0" aria-label="<?= e(tr('域名日志')) ?>"></div>
-    <div class="pagination">
-        <span id="detail-log-page" role="status"></span>
-        <button class="secondary small" type="button" id="detail-log-retry" hidden><?= e(tr('重试')) ?></button>
-        <button class="secondary small" type="button" id="detail-log-prev" disabled><?= e(tr('上一页')) ?></button>
-        <button class="secondary small" type="button" id="detail-log-next" disabled><?= e(tr('下一页')) ?></button>
+    <div id="detail-log-history">
+        <div id="detail-log-rows" class="domain-log-rows" tabindex="0" aria-label="<?= e(tr('域名日志')) ?>"></div>
+        <div class="pagination">
+            <span id="detail-log-page" role="status"></span>
+            <button class="secondary small" type="button" id="detail-log-retry" hidden><?= e(tr('重试')) ?></button>
+            <button class="secondary small" type="button" id="detail-log-prev" disabled><?= e(tr('上一页')) ?></button>
+            <button class="secondary small" type="button" id="detail-log-next" disabled><?= e(tr('下一页')) ?></button>
+        </div>
     </div>
 </template>
 <dialog id="change-dialog"><div class="dialog-head"><div><div class="eyebrow">CONFIGURATION CHANGE</div><h2><?= e(tr('切换入口与回源')) ?></h2></div><button class="text-button" data-close="change-dialog" aria-label="<?= e(tr('关闭')) ?>">×</button></div><p id="change-current" class="hint"></p><form id="change-form"><input name="domain_id" type="hidden"><input name="expected_version" type="hidden"><label><?= e(tr('优选目标')) ?><select name="entry_id" id="change-entry" required></select></label><label><?= e(tr('回源预设')) ?><select name="origin_id" id="change-origin" required></select></label><p id="change-target" class="hint"></p><div class="form-grid"><label><?= e(tr('检查路径')) ?><input name="check_path" required placeholder="/health"></label><label><?= e(tr('预期状态码')) ?><input name="check_statuses" required placeholder="200,204"></label></div><label><?= e(tr('响应关键字（可选）')) ?><input name="check_keyword" maxlength="512"></label><label class="checkbox"><input type="checkbox" name="replace_existing"><?= e(tr('允许以当前 DNS 为基线接管已偏离面板配置的入口记录')) ?></label><p class="hint"><?= e(tr('保存后由后台切换并检查访问；检查失败会恢复本次入口和回源变更。不会修改同一预设下的其他域名。')) ?></p><div class="dialog-actions"><button type="button" class="secondary" data-close="change-dialog"><?= e(tr('取消')) ?></button><button class="primary"><?= e(tr('提交切换任务')) ?></button></div></form></dialog>

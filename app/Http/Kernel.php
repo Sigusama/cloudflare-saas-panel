@@ -142,6 +142,9 @@ final class Kernel
                 $this->json((new Audit($db))->page($_GET,$page,$per));return;
             }
             if ($admin) {
+                if ($method==='GET'&&preg_match('#^/api/admin/domains/(\d+)/log-updates$#D',$path,$m)) {
+                    $this->json($domains->logUpdates((int)$m[1],$_GET));return;
+                }
                 if($method==='POST'&&preg_match('#^/api/admin/domains/moved/(preview|confirm)$#D',$path,$match)){
                     $recovery=new \Panel\Services\MovedRecovery($db,$cloud);
                     if($match[1]==='preview'){$this->json($recovery->preview($actor,$input,$_SESSION));return;}

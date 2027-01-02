@@ -1092,6 +1092,7 @@ if (document.body.hasAttribute('data-panel')) {
         if(progress.retry_pending)parts.push(L('等待重试'));
         return parts;
     }
+    const logDetails=new WeakMap();
     function showDomainDetail(detail,keepLogs=false) {
         const logs=keepLogs?$('#detail-logs'):null;
         $('#detail-title').textContent = detail.hostname;
@@ -1142,13 +1143,9 @@ if (document.body.hasAttribute('data-panel')) {
             if(before.top<bounds.bottom && before.bottom>bounds.top){
                 dialog.scrollTop+=logs.getBoundingClientRect().top-before.top;
             }
-            const select=$('#detail-log-job',logs);
-            for(const task of detail.jobs){
-                const option=$('option[value="'+task.id+'"]',select),label=logJobLabel(task);
-                if(!option)select.add(new Option(label,task.id),1);
-                else if(option.textContent!==label)option.textContent=label;
-            }
+            syncLogJobLabels(logs,detail.jobs);
         }else initDomainLogs(detail);
+        logDetails.set($('#detail-logs'),detail);
     }
     function renderTaskProgress(detail) {
         const job=detail.jobs[0],root=$('#detail-content');
@@ -1379,7 +1376,21 @@ if (document.body.hasAttribute('data-panel')) {
         actions.insertAdjacentElement('afterend',panel);
     }
     function logJobLabel(task){
-        return '#'+task.id+' · '+(labels[task.stage]??task.stage)+' · '+(labels[task.status]??task.status);
+        // Keep status visible when a narrow native select clips the end of a long stage.
+        return '#'+task.id+' · '+(labels[task.status]??task.status)+' · '+(labels[task.stage]??task.stage);
+    }
+    function syncLogJobLabels(root,tasks){
+        const select=$('#detail-log-job',root);
+        for(const task of tasks){
+            const option=$('option[value="'+task.id+'"]',select),label=logJobLabel(task);
+            if(option){
+                if(option.textContent!==label)option.textContent=label;
+            }else{
+                const before=Array.from(select.options).find(o=>o.value==='other'||(o.value&&Number(o.value)<task.id));
+                select.add(new Option(label,task.id),before);
+            }
+        }
+        select.title=select.selectedOptions[0].textContent;
     }
     // The original pager never advances its upper bound. New entries have their
     // own pager, bounded at the latest ID the reader explicitly chose to load.
@@ -1388,6 +1399,7 @@ if (document.body.hasAttribute('data-panel')) {
         const rows=$('#detail-log-new-rows',root), summary=$('#detail-log-new-page',root);
         const prev=$('#detail-log-new-prev',root), next=$('#detail-log-new-next',root);
         const errorLine=$('#detail-log-new-error',root), dialog=$('#detail-dialog');
+        const history=$('#detail-log-history',root);
         let loaded=baseline, offered=baseline, page=1, pages=1, timer, request;
         const active=()=>root.isConnected && dialog.open && !request?.signal.aborted;
         function schedule() {
@@ -1398,13 +1410,28 @@ if (document.body.hasAttribute('data-panel')) {
             if(document.hidden)return schedule();
             const current=request=new AbortController();
             try {
-                const query=new URLSearchParams({...filters,after_id:loaded,count_only:1});
-                const count=await api('/api/v1/logs?'+query,'GET',undefined,{},current.signal);
-                if(current.signal.aborted || !active() || !count.total)return;
-                offered=count.latest_id;
-                const label=count.total===1?L('有 1 条新日志'):L.tpl`有 ${count.total} 条新日志`;
-                if(button.textContent!==label)button.textContent=label;
-                button.hidden=false;
+                const detail=logDetails.get(root);
+                const {domain_id,...scope}=filters;
+                const query=new URLSearchParams({...scope,after_id:loaded});
+                const count=await api('/api/admin/domains/'+domain_id+'/log-updates?'+query,'GET',undefined,{},current.signal);
+                if(current.signal.aborted || !active())return;
+                if(count.total){
+                    offered=count.latest_id;
+                    const label=count.total===1?L('有 1 条新日志'):L.tpl`有 ${count.total} 条新日志`;
+                    if(button.textContent!==label)button.textContent=label;
+                    button.hidden=false;
+                }
+                // A task can finish without producing an event matching the current filter.
+                // Discard labels from a poll started before a newer detail rendering.
+                if(logDetails.get(root)!==detail)return;
+                syncLogJobLabels(root,count.jobs);
+                const previous=detail.jobs[0], latest=count.jobs[0];
+                if(!latest || detail.moved_recovery || detail.moved_watch)return;
+                if(previous?.id===latest.id && previous.stage===latest.stage && previous.status===latest.status)return;
+                const fresh=await api('/api/v1/domains/'+domain_id,'GET',undefined,{},current.signal);
+                if(!current.signal.aborted && active() && logDetails.get(root)===detail && fresh.id===domain_id){
+                    showDomainDetail(fresh,true);
+                }
             } catch {
                 // A missed count can wait for the next poll. Keep the last offer and the reader's place.
             } finally {
@@ -1430,6 +1457,8 @@ if (document.body.hasAttribute('data-panel')) {
                 button.hidden=loaded===offered;
                 updates.hidden=false;
                 updates.open=true;
+                // Only retire an empty baseline after the first successful load.
+                history.hidden=baseline===0 && result.items.length>0;
                 rows.scrollTop=0;
             } catch (error) {
                 if(current.signal.aborted || !active())return;
@@ -1454,6 +1483,7 @@ if (document.body.hasAttribute('data-panel')) {
             request?.abort();
             button.onclick=prev.onclick=next.onclick=null;
             button.disabled=updates.open=false;
+            history.hidden=false;
             updates.hidden=button.hidden=errorLine.hidden=true;
             button.textContent=summary.textContent=errorLine.textContent='';
             rows.removeAttribute('aria-busy');
@@ -1472,16 +1502,11 @@ if (document.body.hasAttribute('data-panel')) {
         let page=1, maxId, request, stopWatching;
 
         // Details include the latest 30 jobs. Older IDs can also come from the log or manual input.
-        function addJob(id,label='#'+id) {
-            if (!Array.from(job.options).some(option=>option.value===String(id))) {
-                job.add(new Option(label,id),job.options.length-1);
-            }
-        }
-        for (const task of detail.jobs) {
-            addJob(task.id,logJobLabel(task));
-        }
+        syncLogJobLabels(root,detail.jobs);
         function selectTask(id) {
-            addJob(id);
+            if (!Array.from(job.options).some(option=>option.value===String(id))) {
+                job.add(new Option('#'+id,id),job.options.length-1);
+            }
             job.value=String(id);
             reset();
             job.focus();
@@ -1552,6 +1577,7 @@ if (document.body.hasAttribute('data-panel')) {
             stopWatching?.();
             stopWatching=undefined;
             maxId=undefined;
+            job.title=job.selectedOptions[0].textContent;
             search.hidden=job.value!=='other';
             refresh.disabled=!search.hidden;
             rows.replaceChildren();

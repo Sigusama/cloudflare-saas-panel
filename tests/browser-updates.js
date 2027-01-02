@@ -12,11 +12,12 @@ module.exports=async function checkLogUpdates({browser,url,password,php,flags,op
             await context.addCookies([{url,name:'panel_locale',value:locale}]);
             const page=await context.newPage(), errors=[], requests=[];
             const one=s=>page.locator(s), en=locale==='en';
+            const isCount=u=>u.pathname.endsWith('/log-updates');
             page.setDefaultTimeout(12000);
             page.on('pageerror',e=>errors.push(e.message));
             page.on('request',request=>{
                 const target=new URL(request.url());
-                if(target.pathname==='/api/v1/logs')requests.push(target.searchParams);
+                if(target.pathname==='/api/v1/logs'||isCount(target))requests.push(target);
             });
             await page.clock.install();
             await page.route('**/*',r=>new URL(r.request().url()).origin===url?r.continue():r.abort());
@@ -39,14 +40,19 @@ module.exports=async function checkLogUpdates({browser,url,password,php,flags,op
             const prompt=one('#detail-log-new'), updates=one('#detail-log-updates'), fresh=one('#detail-log-new-rows');
             const ids=area=>area.locator('[data-log-id]').evaluateAll(nodes=>nodes.map(n=>Number(n.dataset.logId)));
             const ready=()=>one('#detail-log-rows:not([aria-busy])').waitFor();
-            const isCount=u=>u.pathname==='/api/v1/logs'&&u.searchParams.has('count_only');
-            const isNew=u=>u.pathname==='/api/v1/logs'&&u.searchParams.has('after_id')&&!isCount(u);
+            const isNew=u=>u.pathname==='/api/v1/logs'&&u.searchParams.has('after_id');
             const poll=async n=>{
                 const response=page.waitForResponse(r=>isCount(new URL(r.url())));
                 await page.clock.fastForward(5100);
                 const data=(await (await response).json()).data;
-                assert.deepEqual(data.items,[]);
+                assert.deepEqual(Object.keys(data).sort(),['jobs','latest_id','total']);
+                assert.ok(data.jobs.every(j=>Object.keys(j).sort().join(',')==='id,stage,status'));
                 assert.equal(data.total,n);
+                if(!n){
+                    assert.equal(data.latest_id,null);
+                    assert.ok(await prompt.isHidden());
+                    return;
+                }
                 const text=en?(n===1?'1 new log':n+' new logs'):'有 '+n+' 条新日志';
                 await prompt.filter({hasText:text}).waitFor();
                 assert.equal(await prompt.innerText(),text);
@@ -94,8 +100,9 @@ module.exports=async function checkLogUpdates({browser,url,password,php,flags,op
             // Dialog scrollTop rounds to device pixels, while text layout uses subpixels.
             assert.ok(Math.abs(after.top-position.top)<1,'status refresh shifted the log viewport');
             assert.ok(await one('#detail-logs').evaluate(el=>el.clientWidth>=el.scrollWidth-1));
-            assert.ok(requests.slice(countBefore).every(q=>q.get('count_only')==='1' && q.get('after_id')===String(baseline)
-                && q.get('job_id')==='2' && q.get('errors_only')==='1' && q.get('domain_id')==='1'));
+            assert.ok(requests.slice(countBefore).every(u=>u.pathname==='/api/admin/domains/1/log-updates'
+                && u.searchParams.get('after_id')===String(baseline) && u.searchParams.get('job_id')==='2'
+                && u.searchParams.get('errors_only')==='1'));
             assert.equal(await updates.isVisible(),false);
             assert.equal(await fresh.textContent(),'');
             assert.deepEqual(write('snapshot'),batch);
@@ -146,7 +153,7 @@ module.exports=async function checkLogUpdates({browser,url,password,php,flags,op
                 assert.deepEqual(await ids(rows),[]);
                 const last=write('empty');
                 await poll(1);
-                assert.equal(requests.at(-1).get('after_id'),'0');
+                assert.equal(requests.at(-1).searchParams.get('after_id'),'0');
                 await prompt.click();
                 await fresh.getByText('empty error 1',{exact:true}).waitFor();
                 assert.deepEqual(await ids(rows),[]);
@@ -162,9 +169,10 @@ module.exports=async function checkLogUpdates({browser,url,password,php,flags,op
             await page.evaluate(()=>{
                 const original=Response.prototype.json;
                 Response.prototype.json=async function(){
-                    if(!new URL(this.url).searchParams.has('count_only'))return original.call(this);
+                    if(!new URL(this.url).pathname.endsWith('/log-updates'))return original.call(this);
                     Response.prototype.json=original;
                     const body=await original.call(this);
+                    body.data.jobs[0].status='stale_status';
                     await new Promise(resolve=>{window.releaseCount=resolve;});
                     return body;
                 };
@@ -177,16 +185,123 @@ module.exports=async function checkLogUpdates({browser,url,password,php,flags,op
             const paused=requests.length;
             await page.clock.fastForward(5500);
             assert.equal(requests.length,paused);
+            assert.doesNotMatch(await job.textContent(),/stale_status/);
             assert.ok(await prompt.isHidden());
             assert.ok(await updates.isHidden());
             await job.selectOption('2');
             await ready();
+            const previousRow=await one('#domain-rows [data-detail="2"]').elementHandle();
             await page.click('[data-close="detail-dialog"]');
             const closed=requests.length;
             await page.clock.fastForward(11000);
+            // Closing the dialog resumes list refreshes. Let the in-flight Zone
+            // read finish before mutating domain 2 or taking the next audit baseline.
+            await page.waitForFunction(row=>!row.isConnected,previousRow);
             assert.equal(requests.length,closed);
             assert.deepEqual(errors,[]);
             console.log('PASS stale counts ignored and polling stopped for custom input and closed dialog',locale,width);
+
+            // A normal diagnosis (no moved recovery) must stay current even on an
+            // empty error filter, with no refresh or reconstruction of the reading pane.
+            const start=write('start');
+            await page.click('#domain-rows [data-detail="2"]');
+            await ready();
+            const task=await job.locator('option').nth(1).getAttribute('value');
+            await job.selectOption(task);
+            await ready();
+            const labelIs=async status=>{
+                const stage=en?'Access check':'访问检查';
+                const title='#'+task+' · '+status+' · '+stage;
+                await page.waitForFunction(({option,header})=>
+                    document.querySelector('#detail-log-job').selectedOptions[0]?.textContent===option &&
+                    document.querySelector('#detail-content .job-progress header strong')?.textContent===header,
+                    {option:title,header:'#'+task+' · '+stage+' · '+status});
+                assert.equal(await job.inputValue(),task);
+                assert.equal(await job.getAttribute('title'),title);
+                assert.ok(await job.evaluate((el,prefix)=>{
+                    const style=getComputedStyle(el),ctx=document.createElement('canvas').getContext('2d');
+                    ctx.font=style.fontSize+' '+style.fontFamily;
+                    return ctx.measureText(prefix).width+parseFloat(style.paddingInlineStart)+24<el.clientWidth;
+                },'#'+task+' · '+status),'task status clipped by native select');
+                assert.equal(await job.locator('[value="'+task+'"]').count(),1);
+            };
+            await labelIs(en?'Queued':'排队中');
+            await one('#detail-log-next').click();
+            await ready();
+            const oldPage=await ids(rows),oldLabel=await one('#detail-log-page').innerText();
+            assert.equal(oldPage.length,17);
+            await rows.evaluate(area=>{
+                area.scrollIntoView({block:'center'});
+                area.focus({preventScroll:true});
+                area.scrollTop=151;
+                window.getSelection().selectAllChildren(area.querySelectorAll('p')[4]);
+                window.originalLogs=Array.from(area.children);
+            });
+            const saved=await reading();
+            assert.ok(saved.selected && saved.focused && saved.scroll>0);
+            let previous=start;
+            for(const [action,status,n] of [['pause',en?'Paused':'已暂停',1],['resume',en?'Queued':'排队中',2]]){
+                const snapshot=write(action);
+                assert.deepEqual(snapshot.slice(0,-1),previous);
+                await poll(n);
+                await labelIs(status);
+                assert.equal(await one('#detail-log-page').innerText(),oldLabel);
+                assert.deepEqual(await ids(rows),oldPage);
+                const current=await reading();
+                assert.ok(current.focused && Math.abs(current.top-saved.top)<1);
+                assert.equal(current.scroll,saved.scroll);
+                assert.equal(current.selected,saved.selected);
+                assert.ok(await rows.evaluate(area=>window.originalLogs.every((node,i)=>node===area.children[i])));
+                assert.deepEqual(write('snapshot'),snapshot);
+                previous=snapshot;
+            }
+            console.log('PASS ordinary task labels update without moving, replacing or deselecting page 2',locale,width);
+
+            await errorsOnly.check();
+            await ready();
+            const empty=one('#detail-log-history');
+            assert.deepEqual(await ids(rows),[]);
+            assert.ok(await empty.isVisible());
+            assert.ok(await prompt.isHidden());
+            const waiting=write('wait');
+            assert.deepEqual(waiting.slice(0,-1),previous);
+            await poll(1);
+            await labelIs(en?'Awaiting verification / retry':'等待验证 / 重试');
+            assert.ok(await empty.isVisible());
+            await page.route(isNew,r=>r.abort(),{times:1});
+            await prompt.click();
+            await one('#detail-log-new-error').waitFor();
+            assert.ok(await empty.isVisible() && await prompt.isEnabled());
+            await prompt.click();
+            await fresh.getByText('Transient diagnostic error',{exact:true}).waitFor();
+            assert.ok(await rows.isHidden() && await one('#detail-log-page').isHidden());
+            assert.ok(await one('#detail-log-prev').isHidden() && await one('#detail-log-next').isHidden());
+            assert.doesNotMatch(await one('#detail-logs').innerText(),/没有符合条件的日志|No matching logs|共 0 条|0 total/);
+            const errorIds=await ids(fresh);
+            assert.equal(errorIds.length,1);
+            await updates.locator('summary').click();
+            assert.ok(await empty.isHidden());
+            await updates.locator('summary').click();
+            console.log('PASS empty history and zero pager retire together only after a successful click',locale,width);
+
+            await fresh.evaluate(area=>{
+                area.focus({preventScroll:true});
+                window.getSelection().selectAllChildren(area.querySelector('p'));
+            });
+            const completed=write('finish');
+            assert.deepEqual(completed.slice(0,-1),waiting);
+            await poll(0);
+            await labelIs(en?'Completed':'已完成');
+            assert.ok(await errorsOnly.isChecked() && await prompt.isHidden() && await empty.isHidden());
+            assert.deepEqual(await ids(fresh),errorIds);
+            assert.ok(await fresh.evaluate(area=>area===document.activeElement && window.getSelection().toString()==='Transient diagnostic error'));
+            await one('#detail-log-refresh').click();
+            await ready();
+            assert.ok(await updates.isHidden() && await empty.isVisible());
+            assert.deepEqual(await ids(rows),errorIds);
+            assert.deepEqual(write('snapshot'),completed);
+            assert.deepEqual(errors,[]);
+            console.log('PASS completion with zero matching logs updates status, retains error and restores merged history',locale,width);
         }finally{await context.close();}
     }
 };

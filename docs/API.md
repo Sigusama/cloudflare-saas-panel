@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.64`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.65`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## 如何判断切换是否需要处理
 
@@ -328,6 +328,7 @@ Authorization: Bearer <API_KEY>
 - 从 beta.64 起，`after_id` 指定不包含自身的下限，首次结果为空时用 `0`。`count_only=1` 只统计符合当前筛选的日志，返回空数组 `data.items`、总数 `data.total` 和最大匹配编号 `data.latest_id`。没有匹配项时最大编号为 `null`。省略 `count_only` 或传 `0` 时按原格式返回日志正文。
 - 例如先请求 `GET /api/v1/logs?domain_id=42&job_id=123&errors_only=1&after_id=920&count_only=1`。若返回 3 条且最大编号是 935，点击提示后请求 `GET /api/v1/logs?domain_id=42&job_id=123&errors_only=1&after_id=920&max_id=935`。翻页保持上下限不变。读取成功后从 `after_id=935` 继续统计，期间写入的更大编号留给下一次提示。
 - `domain_id`、`job_id` 和 `max_id` 使用正整数，`after_id` 使用非负整数。无效编号或无效的 `errors_only`、`count_only` 值返回 HTTP 422。
+- beta.65 的面板任务标签更新使用管理员会话。公开日志接口的响应保持不变。通过 API 查询任务状态时，使用带有 `domains:read` 权限的密钥请求 `GET /api/v1/jobs/{id}`。
 - 主机名状态 `moved` 与证书状态独立。用 `event=saas.` 查找检测、恢复授权、验证与结果。域名详情的 `moved_recovery` 在恢复中返回当前阶段，否则为 `null`。预览与确认需要面板管理员会话和 CSRF，公开 API Key 无权发起。
 - beta.61 增加域名详情字段 `moved_watch`。无观察任务时为 `null`。有任务时，`status` 为 `waiting`（只读复查）、`ready`（可继续）、`timeout`（已达上限）或 `blocked`（需重新核对）。`polls` 为本轮后台检查次数，`next_at` 和 `expires` 为 Unix 秒，无对应时间时为 `null`。读取详情不会发起云端检查。
 - 预览后的主机名或证书变化导致恢复方式改变时，旧确认返回 409 `moved_status_changed`。重新读取详情即可看到核验后的状态。等待与就绪分别记录 `saas.status_waiting`、`saas.continue_ready`，冲突记录 `saas.recovery_blocked`，超时记录 `saas.recheck_error`。重复读取不会重复写审计。
