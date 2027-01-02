@@ -155,7 +155,15 @@ expectHttp($taskErrors['total']===2&&array_column($taskErrors['items'],'event')=
     'task and error filters intersect and preserve historical failures');
 expectHttp($readAudit('&errors_only=1&event=job.')['total']===2&&$readAudit('&errors_only=0')['total']===5
     &&$readAudit('&job_id='.$jid)['total']===0,'fresh reads include appends and a foreign job cannot escape domain scope');
-foreach(['errors_only=2','max_id=-1','job_id=invalid','domain_id=0'] as $invalid){
+$watch='&job_id='.$reviewJob.'&errors_only=1&after_id='.$anchor;
+$count=$readAudit($watch.'&count_only=1');
+$added=$readAudit($watch.'&max_id='.$count['latest_id']);
+expectHttp($count['total']===1&&$count['items']===[]&&$count['latest_id']>$anchor
+    &&array_column($added['items'],'message')===['Concurrent append'],'filtered log count and bounded new page agree');
+$none=$readAudit('&count_only=1&after_id='.$count['latest_id']);
+expectHttp($none['total']===0&&$none['latest_id']===null&&$readAudit('&count_only=1&after_id=0')['total']===5,
+    'new log count accepts an empty baseline and reports no matching ID for an empty range');
+foreach(['errors_only=2','max_id=-1','job_id=invalid','domain_id=0','after_id=-1','after_id=bad','count_only=2'] as $invalid){
     expectHttp(requestHttp('/api/v1/logs?'.$invalid)['status']===422,'invalid audit filters fail closed: '.$invalid);
 }
 $limit=max(10,min(1000,(int)(getenv('API_RATE_LIMIT')?:60)));$window=intdiv(time(),60);

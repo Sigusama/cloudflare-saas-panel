@@ -11,7 +11,7 @@ module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
     const close=async()=>one('[data-close="detail-dialog"]').click();
     const job=one('#detail-log-job'), errors=one('#detail-log-errors');
     const rows=one('#detail-log-rows'), prev=one('#detail-log-prev'), next=one('#detail-log-next');
-    const pattern=url+'/api/v1/logs?*';
+    const pattern=u=>u.origin===url && u.pathname==='/api/v1/logs' && !u.searchParams.has('count_only');
     const history=async()=>{
         const response=await page.request.get(url+'/api/v1/logs?domain_id=2&per_page=100');
         assert.equal(response.status(),200);
@@ -61,7 +61,7 @@ module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
     assert.deepEqual(layout,{compact:true,visible:true,separated:true},'log metadata must fit without page-header spacing, clipping or overlap');
     assert.match(await rows.textContent(),/<img src=x onerror=alert\(1\)>/);
     assert.equal(await rows.locator('img').count(),0);
-    const second=page.waitForRequest(pattern);
+    const second=page.waitForRequest(request=>pattern(new URL(request.url())));
     await next.click();await check(2,all);
     assert.equal(new URL((await second).url()).searchParams.get('max_id'),String(all[0].id));
     await next.click();await check(3,all);
@@ -95,7 +95,7 @@ module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
     await enter('2');await check(1,old);
     await job.selectOption('');await check(1,all);
     await next.click();await check(2,all);
-    const refreshed=page.waitForRequest(pattern);
+    const refreshed=page.waitForRequest(request=>pattern(new URL(request.url())));
     await one('#detail-log-refresh').click();await check(1,all);
     assert.ok(!new URL((await refreshed).url()).searchParams.has('max_id'));
 
@@ -111,7 +111,7 @@ module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
         await page.evaluate(()=>{
             const original=Response.prototype.json;
             Response.prototype.json=async function(){
-                if(new URL(this.url).pathname!=='/api/v1/logs')return original.call(this);
+                if(new URL(this.url).pathname!=='/api/v1/logs'||new URL(this.url).searchParams.has('count_only'))return original.call(this);
                 Response.prototype.json=original;
                 const body=await original.call(this);
                 await new Promise(resolve=>{window.releaseOldLogResponse=resolve;});

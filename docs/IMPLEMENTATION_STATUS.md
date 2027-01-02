@@ -1,6 +1,12 @@
 # 验证状态与后续规划
 
-当前应用版本为 `0.1.0-beta.63`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+当前应用版本为 `0.1.0-beta.64`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+## beta.64 域名详情新日志提示
+
+SQLite 与 MySQL 隔离库分别通过 2,011 项后端检查和 84 组 Chrome 回归。浏览器停在指定任务的错误日志第 2 页，另一进程追加 34 条记录，其中 31 条符合筛选。提示出现前后，原页记录、选中文字、焦点与滚动值一致。点击后新日志分两页展示，期间追加的 1 条留到下一次提示。另验证首次结果为空、加载失败后重试、任务状态同时刷新、切换筛选与关闭详情后忽略过期响应。
+
+两库分别验证全新安装与 beta.63 源码升级。每次升级前后的 343 条历史审计、关联、任务、凭据和配置摘要一致。四组 HTTP 测试各验证 215 对请求与响应，覆盖 21 个公开 API 操作。使用模拟 Cloudflare，Docker 仅校验两种数据库的 Compose 配置。
 
 ## beta.63 切换待处理
 

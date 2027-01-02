@@ -11,6 +11,8 @@ use Panel\Services\Audit;
     $audit=new Audit($db);
     $actor='history-page-test';
     $filter=['domain_id'=>(string)$job['domain_id'],'actor'=>$actor];
+    $empty=$audit->page($filter+['after_id'=>'0','count_only'=>'1'],1,30);
+    check($empty['total']===0&&$empty['items']===[]&&$empty['latest_id']===null,'empty log watch starts at zero');
     $db->transaction(static function()use($db,$actor,$job){
         for($i=1;$i<=64;$i++){
             $db->run("INSERT INTO audit_logs(actor,event,message,domain_id,job_id,created_at) VALUES(?,?,?,?,?,?)",
@@ -31,6 +33,16 @@ use Panel\Services\Audit;
         'historical task errors paginate independently of other events');
     check($audit->page($filter+['errors_only'=>'1'],1,30)['total']===33&&$audit->page($pinned,4,30)['items']===[],
         'a fresh read includes the new unassigned error and an out-of-range page is empty');
+    $new=$filter+['after_id'=>$pinned['max_id'],'errors_only'=>'1'];
+    $count=$audit->page($new+['count_only'=>'1'],1,30);
+    check($count['total']===1&&$count['items']===[]&&$count['latest_id']>$pinned['max_id']
+        &&$audit->page($new+['job_id'=>$job['id'],'count_only'=>'1'],1,30)['total']===0,'count returns only matching IDs without loading bodies');
+    $peer->write($actor,'job.error','More during click',$job['domain_id'],$job['id']);
+    $peer->write($actor,'domain.retry','Not an error',$job['domain_id'],$job['id']);
+    $shown=$audit->page($new+['max_id'=>$count['latest_id']],1,30);
+    $later=$audit->page(['after_id'=>$count['latest_id']]+$new,1,30);
+    check($shown['total']===1&&$later['total']===1&&$shown['items'][0]['message']==='New log'
+        &&$later['items'][0]['message']==='More during click','events arriving during the load are reserved for the next prompt');
     check($snapshot===$db->all('SELECT * FROM audit_logs WHERE actor=? AND id<=? ORDER BY id DESC',[$actor,$pinned['max_id']]),
         'audit reads preserve every original row');
 })($db);

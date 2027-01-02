@@ -207,13 +207,24 @@ GET  /api/v1/logs</pre><p class="hint"><?= e(tr('完整参数与示例见仓库 
             <option value="other"><?= e(tr('输入任务编号…')) ?></option>
         </select>
         <label class="checkbox"><input type="checkbox" id="detail-log-errors"><?= e(tr('仅查看错误')) ?></label>
+        <span class="domain-log-notice" role="status"><button type="button" id="detail-log-new" class="text-button" aria-controls="detail-log-updates" hidden></button></span>
         <button class="secondary small" type="button" id="detail-log-refresh"><?= e(tr('刷新')) ?></button>
     </div>
     <form id="detail-log-search" hidden>
         <input inputmode="numeric" pattern="[1-9][0-9]*" maxlength="19" required aria-label="<?= e(tr('任务编号')) ?>" placeholder="<?= e(tr('任务编号')) ?>">
         <button class="secondary small"><?= e(tr('筛选日志')) ?></button>
     </form>
-    <div id="detail-log-rows" tabindex="0" aria-label="<?= e(tr('域名日志')) ?>"></div>
+    <div id="detail-log-new-error" class="hint" role="alert" hidden></div>
+    <details id="detail-log-updates" hidden>
+        <summary><?= e(tr('已加载的新日志')) ?></summary>
+        <div id="detail-log-new-rows" class="domain-log-rows" tabindex="0" aria-label="<?= e(tr('已加载的新日志')) ?>"></div>
+        <div class="pagination">
+            <span id="detail-log-new-page" role="status"></span>
+            <button class="secondary small" type="button" id="detail-log-new-prev" disabled><?= e(tr('上一页')) ?></button>
+            <button class="secondary small" type="button" id="detail-log-new-next" disabled><?= e(tr('下一页')) ?></button>
+        </div>
+    </details>
+    <div id="detail-log-rows" class="domain-log-rows" tabindex="0" aria-label="<?= e(tr('域名日志')) ?>"></div>
     <div class="pagination">
         <span id="detail-log-page" role="status"></span>
         <button class="secondary small" type="button" id="detail-log-retry" hidden><?= e(tr('重试')) ?></button>

@@ -39,7 +39,9 @@ node tests/browser-init.js
 
 `tests/browser-logs.js` 随整页测试运行。在 `multiple` 站点验证 65 条日志、超过 30 个任务、同一任务的多页错误、没有任务编号的 DNS 错误、空结果、重试与切换域名。慢响应测试在浏览器已读取响应后暂停旧请求，确保更换筛选后不会被覆盖。
 
-`tests/audit-pages.php` 随 PHP 集成测试运行，使用另一数据库连接追加事件，核对同一秒写入的日志可无遗漏、无重复地翻页。`tests/http-api-review.php` 检查公开接口的组合筛选、只读密钥权限、日志脱敏及无效参数。
+`tests/browser-updates.js` 在临时 `moved` 站点调用 `tests/browser-log-writer.php` 追加测试审计。浏览器停在错误日志第二页，检查自动刷新、提示条数、点击加载、独立分页、加载失败重试与过期响应。写入脚本仅接受浏览器测试的临时目录与模拟站点。
+
+`tests/audit-pages.php` 随 PHP 集成测试运行，使用另一数据库连接追加事件，核对同一秒写入的日志可无遗漏、无重复地翻页。`tests/http-api-review.php` 检查公开接口的组合筛选、增量计数、只读密钥权限、日志脱敏及无效参数。
 
 `tests/legacy-dns.php` 覆盖旧版 DNS 快照缺少字段、挂起的变更、跨账号与 Zone 隔离、同名替换保护、无 Zone 入口和审计保留。测试与清理预览都不得回填或更改旧快照。
 

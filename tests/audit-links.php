@@ -49,6 +49,9 @@ use Panel\Services\{Audit,AuditLinks,BulkRecords,DnsOperations,ObservedDns,ZoneD
         if($i){check(!str_contains($first['items'][0]['message'],$name),'redacted hostname can be searched without returning it');}
     }
     check($find('bulk.submitted',['hostname'=>'audit58.test'])['total']===1,'matching two names counts one batch');
+    $notice=$find('bulk.submitted',['hostname'=>'audit58.test','count_only'=>'1','after_id'=>'0']);
+    check($notice['total']===1&&$notice['items']===[]&&$notice['latest_id']===$find('bulk.submitted')['items'][0]['id'],
+        'new log count includes each batch once even if multiple members match');
     check(!$find('dns.submitted',['hostname'=>'audit_a.audit58.test'])['total']&&!$find('bulk.submitted',['hostname'=>'%'])['total']
         &&!$find('dns.submitted',['hostname'=>'[redacted]'])['total'],'wildcards and redaction markers do not match unrelated hostnames');
     $before=$rows();$members=[];

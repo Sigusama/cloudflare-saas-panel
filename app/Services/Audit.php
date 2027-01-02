@@ -22,9 +22,13 @@ final class Audit
     public function page(array $filters,int $page,int $per):array
     {
         $where=[];$params=[];$direct=[];$directParams=[];$ids=[];$search=null;
-        foreach (['domain_id','job_id','max_id'] as $field) {
+        foreach (['domain_id','job_id','max_id','after_id'] as $field) {
             if (!isset($filters[$field])||$filters[$field]==='') { continue; }
-            $id=filter_var($filters[$field],FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            $id=filter_var($filters[$field],FILTER_VALIDATE_INT,['options'=>['min_range'=>$field==='after_id'?0:1]]);
+            if ($field==='after_id') {
+                if ($id===false) { throw new AppException('日志起始编号必须是非负整数'); }
+                $where[]='id>?';$params[]=$id;continue;
+            }
             if ($id===false) { throw new AppException('日志筛选编号必须是正整数'); }
             if($field==='max_id'){$where[]='id<=?';$params[]=$id;continue;}
             $ids[$field]=$id;$direct[]=$field.'=?';$directParams[]=$id;
@@ -60,6 +64,14 @@ final class Audit
             $where[]='created_at'.$operator.'?';$params[]=gmdate('Y-m-d H:i:s',$time);
         }
         $condition=$where?' WHERE '.implode(' AND ',$where):'';
+        $countOnly=$filters['count_only']??'0';
+        if (!in_array($countOnly,['0','1'],true)) { throw new AppException('仅统计数量参数必须是 0 或 1'); }
+        if ($countOnly==='1') {
+            // Count and upper bound share a single read. Do not fetch messages while polling.
+            $row=$this->db->one('SELECT COUNT(*) AS total,MAX(id) AS latest_id FROM audit_logs'.$condition,$params);
+            return ['items'=>[],'page'=>$page,'per_page'=>$per,'total'=>(int)$row['total'],
+                'latest_id'=>$row['latest_id']===null?null:(int)$row['latest_id']];
+        }
         $offset=($page-1)*$per;
         $items=$this->db->all('SELECT * FROM audit_logs'.$condition.' ORDER BY id DESC LIMIT '.$per.' OFFSET '.$offset,$params);
         // Keep the first count consistent with the first row even if a Worker appends an event.

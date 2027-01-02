@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.63",
+    "version": "0.1.0-beta.64",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -2752,6 +2752,18 @@
             "description": "Inclusive audit ID upper bound. For stable paging, pass the newest ID from page 1 on subsequent requests with the same filters."
           },
           {
+            "name": "after_id",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 0 },
+            "description": "Exclusive audit ID lower bound. Use 0 if the first page was empty. Combine with max_id to page through a fixed range of new events."
+          },
+          {
+            "name": "count_only",
+            "in": "query",
+            "schema": { "type": "string", "enum": ["0", "1"], "default": "0" },
+            "description": "Set to 1 to return an empty items array, total matching count and latest_id under the same filters. Use latest_id as max_id when loading those events."
+          },
+          {
             "name": "hostname",
             "in": "query",
             "required": false,
@@ -5059,6 +5071,11 @@
       "LogsResult": {
         "type": "object",
         "properties": {
+          "latest_id": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "description": "Only returned for count_only=1. Highest matching ID or null when no events match."
+          },
           "page": {
             "type": "integer"
           },

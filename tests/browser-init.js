@@ -808,6 +808,7 @@ async function fixture(browser,mode) {
         }
         if(mode==='moved'){
             await require('./browser-moved.js')({browser,url,password});
+            await require('./browser-updates.js')({browser,url,password,php,flags,options});
             return;
         }
         await checkPanel(browser,mode,'zh-CN',1280,url,password);
