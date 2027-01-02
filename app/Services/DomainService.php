@@ -239,8 +239,7 @@ final class DomainService
         if (!$domain) { throw new AppException('域名不存在', 404); }
         $domain=self::normalizeWithdrawal($domain);
         $domain['jobs'] = $this->db->all('SELECT * FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 30', [$id]);
-        foreach($domain['jobs'] as &$job){$job['progress']=JobPolicy::describe($job);}
-        unset($job);
+        $domain['jobs']=array_map(JobPolicy::present(...),$domain['jobs']);
         $domain['verification_records'] = $this->db->all('SELECT * FROM verification_records WHERE domain_id=?', [$id]);
         $domain['changes'] = $this->db->all('SELECT * FROM dns_changes WHERE domain_id=? ORDER BY id DESC LIMIT 100', [$id]);
         $domain['applied_config']=(new DomainConfig($this->db))->applied($domain);
@@ -483,6 +482,10 @@ final class DomainService
                 $this->markQueued($id,$job['kind'],$context);
                 if(!$fromDns){DnsOperations::followDomain($this->db,$id,(int)$job['id'],$actor);}
             } elseif ($action === 'rollback') {
+                $readback=JobPolicy::context($job)['origin_readback']??null;
+                if($readback&&(!$readback['confirmed']||($readback['stage']==='change_restore'&&$job['status']!=='completed'))){
+                    throw new AppException('请先重试原任务核对回源，不能重复提交回滚',409,'origin_unconfirmed');
+                }
                 $source=$this->failedSource($domain,$job);
                 if($source!==null){return $this->queueCleanup($id,$source,false,$actor);}
                 if(!empty($domain['adopted'])&&!$this->db->value('SELECT id FROM domain_changes WHERE domain_id=?',[$id])){throw new AppException('纳管尚未改动云端，无接入前解析可回滚；可选择仅移除面板管理',409);}

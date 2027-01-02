@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.66",
+    "version": "0.1.0-beta.67",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -3864,6 +3864,18 @@
                 ]
               },
               "failure": { "$ref": "#/components/schemas/JobFailure" },
+              "origin_readback": {
+                "type": ["object", "null"],
+                "description": "Read-only verification of an origin write. Scheduled checks are separate from failure retries.",
+                "required": ["stage", "scheduled", "limit", "confirmed", "next_check"],
+                "properties": {
+                  "stage": {"enum": ["change_origin", "change_restore"]},
+                  "scheduled": {"type": "integer", "minimum": 0, "maximum": 3},
+                  "limit": {"type": "integer", "const": 3},
+                  "confirmed": {"type": "boolean"},
+                  "next_check": {"type": ["string", "null"], "format": "date-time"}
+                }
+              },
               "change_failure": {
                 "$ref": "#/components/schemas/JobFailure",
                 "description": "Failure that triggered automatic rollback. Older jobs may have only an audit message."

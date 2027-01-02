@@ -1,6 +1,10 @@
 # 验证状态与后续规划
 
-当前应用版本为 `0.1.0-beta.66`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+当前应用版本为 `0.1.0-beta.67`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+## beta.67 回源延迟复核
+
+`tests/origin-readback.php` 在隔离库运行真实 Worker，模拟 Cloudflare 写入响应丢失、旧值延迟、暂时读取失败、外部修改和同名资源替换。核对延迟、次数上限、暂停恢复、重试和审计。未使用真实账号测试本版。
 
 ## beta.66 云端核验与异常恢复
 

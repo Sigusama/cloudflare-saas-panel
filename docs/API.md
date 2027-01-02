@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.66`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.67`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## 如何判断切换是否需要处理
 
@@ -564,6 +564,12 @@ Web 每次最多选择 20 条，逐条预览并仅确认通过项；每条确认
 ## TXT 清理状态
 
 域名详情返回 `cleanup_status` 与每条验证记录的归属、验证用途和清理结果。业务访问成功但删除失败时保留 `cleanup_pending`，后台继续重试；不会因删除失败重新创建业务 DNS。
+
+## beta.67 回源复核
+
+`GET /api/v1/jobs/{id}` 的 `data.progress.origin_readback` 在没有回源写入时为 null。存在时，`stage` 区分切换和回滚，`scheduled` 为已安排的延迟检查次数，`limit` 为 3，`confirmed` 表示回源与 SNI 已复核，`next_check` 是下次检查时间或 null。回源核对成功后仍需等待整个任务完成。
+
+首次读到旧值后依次等待 2、5、10 秒，限流时尊重更长的 Retry-After。复核不计入普通自动重试。超过上限时任务为 `needs_attention`，错误码为 `origin_unconfirmed`。请先核对主机名、回源和 SNI，再重试同一任务。手动重试不会重置这次写入的复核额度。其他配置变化会触发 `dns_external_change`。请勿自动循环调用重试或重复提交回滚。
 
 ## beta.66 回滚核验
 

@@ -19,6 +19,19 @@ expectHttp(requestHttp($movedPath.'confirm','POST',['confirm'=>true,'preview_tok
 $reviewJobResponse=requestHttp('/api/v1/jobs/'.$reviewJob,'GET',null,$reviewAuth,false);
 expectHttp($reviewJobResponse['status']===200&&(int)$reviewJobResponse['json']['data']['domain_id']===$reviewDomain,'public job endpoint returns the exact queued task');
 expectHttp($reviewJobResponse['json']['data']['progress']['retry_limit']===8,'job endpoint documents the automatic retry ceiling');
+$savedContext=$database->value('SELECT context_json FROM jobs WHERE id=?',[$reviewJob]);
+$reviewContext=json_decode($savedContext??'{}',true);
+$reviewContext['origin_readback']=['binding'=>'internal-only','stage'=>'change_origin','scheduled'=>2,'due_ms'=>(time()+5)*1000,'confirmed'=>false];
+$database->run('UPDATE jobs SET context_json=? WHERE id=?',[json_encode($reviewContext),$reviewJob]);
+$checking=requestHttp('/api/v1/jobs/'.$reviewJob,'GET',null,$reviewAuth,false);
+$originProgress=$checking['json']['data']['progress']['origin_readback'];
+expectHttp($originProgress['scheduled']===2&&$originProgress['limit']===3&&!$originProgress['confirmed']
+    &&$originProgress['next_check']&&!str_contains($checking['text'],'internal-only')
+    &&$checking['json']['data']['progress']['retry_count']===0,'origin readback progress is independent of retries and excludes the private binding');
+$detailChecking=requestHttp('/api/v1/domains/'.$reviewDomain,'GET',null,$reviewAuth,false);
+expectHttp($detailChecking['json']['data']['jobs'][0]['progress']['origin_readback']===$originProgress
+    &&!str_contains($detailChecking['text'],'internal-only'),'domain and job responses share the sanitized origin check');
+$database->run('UPDATE jobs SET context_json=? WHERE id=?',[$savedContext,$reviewJob]);
 foreach(['pause','resume','pause','retry','cancel'] as $reviewAction){expectHttp(requestHttp('/api/v1/domains/'.$reviewDomain.'/'.$reviewAction,'POST',[],$reviewAuth,false)['status']===202,'public task control accepts supported transition: '.$reviewAction);}
 expectHttp(requestHttp('/api/v1/domains/'.$reviewDomain.'/diagnose','POST',[],$reviewAuth,false)['status']===409,'diagnosis cannot obscure a cancelled onboarding job');
 // Preview mode has no worker. Model a completed installation for active-only actions.

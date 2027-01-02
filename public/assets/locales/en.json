@@ -1,4 +1,10 @@
 {
+  "回源只读复核": "Scheduled origin checks",
+  "仅复核回源和 SNI，不会重复写入。": "The worker only checks the origin and SNI. It will not repeat the write.",
+  "回源或 SNI 与确认内容不符，已停止写入，请核对云端配置": "Origin or SNI mismatch. Writes stopped. Check the Cloudflare configuration.",
+  "回源只读复核已达上限，请核对 Cloudflare 后手动重试，不会再次写入回源": "Origin verification limit reached. Check Cloudflare and retry manually. The origin will not be written again.",
+  "请先重试原任务核对回源，不能重复提交回滚": "Retry the original job to check the origin before requesting another rollback.",
+  "新回源及 SNI 已核对": "New origin and SNI verified",
   "继续原任务": "Continue original task",
   "正在核验主机名和证书，均生效后将等待 120 秒再复查": "Checking the hostname and certificate. Once both are active, the worker will wait 120 seconds before checking again.",
   "普通重试会保留当前解析。主机名和证书均生效后，等待 120 秒再复查，通过后才继续原任务。": "Retry keeps the current DNS records. Once the hostname and certificate are active, the worker waits 120 seconds and checks again before continuing.",

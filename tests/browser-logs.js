@@ -291,5 +291,38 @@ module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
     }finally{
         await page.unroute(detailUrl,restoreDetail);await page.unroute(retryUrl,approveRestore);
     }
+    // A second delayed check can leave the stage and job status unchanged.
+    let scheduled=1;
+    const originDetail=async route=>{
+        const response=await route.fetch(),payload=await response.json(),d=payload.data;
+        d.status='changing';d.hostname_status='active';d.moved_recovery=null;d.moved_watch=null;
+        const current=d.jobs[0];
+        Object.assign(current,{kind:'change',stage:'change_origin',status:'waiting',last_error:null});
+        current.progress.origin_readback={stage:'change_origin',scheduled,limit:3,confirmed:false,
+            next_check:new Date(Date.now()+5000).toISOString()};
+        await route.fulfill({response,json:payload});
+    };
+    const updatesUrl=url+'/api/admin/domains/2/log-updates?*';
+    const originUpdates=async route=>{
+        const response=await route.fetch(),payload=await response.json();
+        Object.assign(payload.data.jobs[0],{stage:'change_origin',status:'waiting'});
+        await route.fulfill({response,json:payload});
+    };
+    await page.route(detailUrl,originDetail);await page.route(updatesUrl,originUpdates);
+    try{
+        await open(2);await check(1,all);
+        const label=en?'Scheduled origin checks':'回源只读复核';
+        const meta=one('#detail-dialog .job-progress .job-meta');
+        assert.ok((await meta.textContent()).includes(label+' 1 / 3'));
+        assert.equal(await one('#detail-dialog [data-domain-action="rollback"]:visible').count(),0);
+        await next.click();await check(2,all);
+        scheduled=2;
+        await page.waitForFunction(s=>document.querySelector('#detail-dialog .job-progress .job-meta')?.textContent.includes(s),
+            label+' 2 / 3',{timeout:13000});
+        await check(2,all);await close();
+        console.log('PASS origin verification updates while waiting and keeps the audit page',locale,page.viewportSize().width);
+    }finally{
+        await page.unroute(detailUrl,originDetail);await page.unroute(updatesUrl,originUpdates);
+    }
     console.log('PASS domain audit pages, task/error filters, archived history and domain isolation',locale,page.viewportSize().width);
 };

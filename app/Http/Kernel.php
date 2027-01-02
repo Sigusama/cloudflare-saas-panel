@@ -138,8 +138,7 @@ final class Kernel
             if (preg_match('#^/api/v1/jobs/(\d+)$#D',$path,$m)&&$method==='GET') {
                 $job=$db->one('SELECT * FROM jobs WHERE id=?',[(int)$m[1]]);
                 if (!$job) { throw new AppException('任务不存在',404); }
-                $job['progress']=\Panel\Services\JobPolicy::describe($job);
-                $this->json($job);return;
+                $this->json(\Panel\Services\JobPolicy::present($job));return;
             }
             if ($path==='/api/v1/logs'&&$method==='GET') {
                 [$page,$per]=$this->pagination();

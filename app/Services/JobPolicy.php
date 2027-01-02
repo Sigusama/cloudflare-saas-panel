@@ -113,11 +113,29 @@ final class JobPolicy
         ];
     }
 
+    public static function present(array $job):array
+    {
+        $job['progress']=self::describe($job);
+        // Keep legacy context fields available to existing clients.
+        if($job['progress']['origin_readback']!==null){
+            $context=self::context($job);
+            unset($context['origin_readback']);
+            $job['context_json']=Validator::json($context);
+        }
+        return $job;
+    }
+
     public static function describe(array $job):array
     {
         $context=self::context($job);
         $running=in_array($job['status'],['queued','waiting'],true);
+        $origin=$context['origin_readback']??null;
         return self::counts($job,$context)+[
+            'origin_readback'=>$origin?[
+                'stage'=>$origin['stage'],'scheduled'=>$origin['scheduled'],'limit'=>count(OriginReadback::DELAYS),
+                'confirmed'=>$origin['confirmed'],
+                'next_check'=>$running&&!$origin['confirmed']&&$origin['due_ms']>0?gmdate('c',(int)ceil($origin['due_ms']/1000)):null,
+            ]:null,
             'retry_available_at'=>isset($context['manual_retry_at'])?gmdate('c',$context['manual_retry_at']+self::RETRY_COOLDOWN):null,
             'next_run'=>$running?$job['run_at']:null,
             'validation_deadline'=>isset($context['validation_deadline'])&&in_array($job['stage'],self::VERIFY,true)?gmdate('c',$context['validation_deadline']):null,

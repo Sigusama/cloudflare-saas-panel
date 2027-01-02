@@ -1090,6 +1090,8 @@ if (document.body.hasAttribute('data-panel')) {
             L('自动重试')+' '+progress.retry_count+' / '+progress.retry_limit
         ];
         if(progress.retry_pending)parts.push(L('等待重试'));
+        const origin=progress.origin_readback;
+        if(origin&&origin.scheduled)parts.push(L('回源只读复核')+' '+origin.scheduled+' / '+origin.limit);
         return parts;
     }
     const logDetails=new WeakMap();
@@ -1252,6 +1254,11 @@ if (document.body.hasAttribute('data-panel')) {
         }
         for(const el of $$('[data-domain-action]',actions)){
             el.dataset.jobId=job.id;el.dataset.jobStatus=job.status;
+        }
+        const readback=progress.origin_readback;
+        if(readback&&!readback.confirmed){
+            if(action('rollback'))action('rollback').hidden=true;
+            add(panel,'p',L('仅复核回源和 SNI，不会重复写入。')+(readback.next_check?' '+new Date(readback.next_check).toLocaleString():''));
         }
         const restore=progress.restore_review;
         if(restore&&failed&&action('retry')){
@@ -1448,7 +1455,9 @@ if (document.body.hasAttribute('data-panel')) {
                 syncLogJobLabels(root,count.jobs);
                 const previous=detail.jobs[0], latest=count.jobs[0];
                 if(!latest || detail.moved_recovery || detail.moved_watch)return;
-                if(previous?.id===latest.id && previous.stage===latest.stage && previous.status===latest.status)return;
+                const origin=previous?.progress?.origin_readback;
+                const rechecking=previous?.status==='waiting'&&origin&&!origin.confirmed;
+                if(!rechecking&&previous?.id===latest.id && previous.stage===latest.stage && previous.status===latest.status)return;
                 const fresh=await api('/api/v1/domains/'+domain_id,'GET',undefined,{},current.signal);
                 if(!current.signal.aborted && active() && logDetails.get(root)===detail && fresh.id===domain_id){
                     showDomainDetail(fresh,true);
