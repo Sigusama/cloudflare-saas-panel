@@ -138,9 +138,14 @@ final class ManagedOrigin
             if ($row['state']==='applied') { throw new AppException('自动回源记录被外部删除，请检查后重试',409); }
             $this->db->run("UPDATE managed_sources SET state='planned',after_json=? WHERE id=?",[Validator::json($desired),$row['id']]);
             $found=$dns->create($profile['zone_id'],$desired);
-            (new Audit($this->db))->write('worker','source.created','自动创建代理回源：'.$origin['hostname'].' → '.($ip??$source),(int)$domain['id'],(int)$job['id']);
         }
-        $this->db->run("UPDATE managed_sources SET state='applied',record_id=?,after_json=? WHERE id=?",[$found['id'],Validator::json($found),$row['id']]);
+        $this->db->writeWithRetry(function()use($found,$row,$domain,$job,$origin,$ip,$source){
+            $saved=$this->db->run("UPDATE managed_sources SET state='applied',record_id=?,after_json=? WHERE id=? AND state='planned'",
+                [$found['id'],Validator::json($found),$row['id']]);
+            if($saved->rowCount()){
+                (new Audit($this->db))->write('worker','source.created','自动创建代理回源：'.$origin['hostname'].' → '.($ip??$source),(int)$domain['id'],(int)$job['id']);
+            }
+        });
     }
 
     /** Only call after the remote custom hostname has been deleted (or confirmed absent). */
@@ -164,8 +169,12 @@ final class ManagedOrigin
             foreach($records as $record){
                 $dns->delete($row['zone_id'],$record['id']);
             }
-            $this->db->run("UPDATE managed_sources SET state='deleted' WHERE id=?",[$row['id']]);
-            (new Audit($this->db))->write('worker','source.deleted','清理自动回源：'.$row['hostname'],(int)$domain['id'],(int)$job['id']);
+            $this->db->writeWithRetry(function()use($row,$domain,$job){
+                $saved=$this->db->run("UPDATE managed_sources SET state='deleted' WHERE id=? AND state<>'deleted'",[$row['id']]);
+                if($saved->rowCount()){
+                    (new Audit($this->db))->write('worker','source.deleted','清理自动回源：'.$row['hostname'],(int)$domain['id'],(int)$job['id']);
+                }
+            });
         }
     }
 }

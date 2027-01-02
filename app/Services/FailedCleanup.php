@@ -25,13 +25,8 @@ final class FailedCleanup
         $path='/zones/'.$profile['zone_id'].'/custom_hostnames';
         $remote=null;
         if($initial&&$domain['cf_hostname_id']&&$domain['hostname_created']){
-            $client=$this->cloud->client((int)$profile['account_id']);
-            try{$remote=$client->request('GET',$path.'/'.$domain['cf_hostname_id'])['result'];}
-            catch(AppException $error){if($error->status!==404){throw $error;}}
-            if($remote&&(($remote['id']??null)!==$domain['cf_hostname_id']||($remote['hostname']??null)!==$domain['hostname']
-                ||($remote['custom_origin_server']??'')!==$origin||!empty($remote['custom_origin_sni']))){
-                throw new AppException('已有 SaaS 主机名或回源被外部修改，请重新核对',409);
-            }
+            $expected=SaasGuard::expected($this->db,$domain,$config);
+            $remote=SaasGuard::inspect($this->cloud,$domain,$profile,$expected);
         }
         if($initial&&!$domain['cf_hostname_id']&&!empty(JobPolicy::context($source)['creation_pending'])){
             $matches=$this->cloud->client((int)$profile['account_id'])->pages($path,['hostname'=>$domain['hostname']]);
@@ -44,8 +39,7 @@ final class FailedCleanup
         $dns=$this->cloud->dns((int)$domain['dns_account_id']);
         $this->changes->rollback($domain,$job,$dns,$sourceId);
         if($remote){
-            try{$client->request('DELETE',$path.'/'.$domain['cf_hostname_id']);}
-            catch(AppException $error){if($error->status!==404){throw $error;}}
+            SaasGuard::remove($this->cloud,$domain,$profile,$expected);
             $this->audit->write('worker','cleanup.hostname','已清理本次接入创建的主机名',$id,(int)$job['id']);
         }
         if($initial&&(!$domain['cf_hostname_id']||$domain['hostname_created'])){

@@ -399,13 +399,16 @@ final class DomainService
         $this->db->run('UPDATE jobs SET context_json=? WHERE id=?',[Validator::json($newContext),$next['job_id']]);
         return ['job_id'=>$next['job_id']];
     }
-    public function action(int $id, string $action, string $actor,?int $expectedJob=null,?string $expectedStatus=null,bool $fromDns=false): array
+    public function action(int $id, string $action, string $actor,?int $expectedJob=null,?string $expectedStatus=null,bool $fromDns=false,?string $restoreProof=null): array
     {
-        return $this->db->transaction(function () use ($id,$action,$actor,$expectedJob,$expectedStatus,$fromDns): array {
+        return $this->db->transaction(function () use ($id,$action,$actor,$expectedJob,$expectedStatus,$fromDns,$restoreProof): array {
             $domain = $this->db->one('SELECT * FROM domains WHERE id=? FOR UPDATE', [$id]);
             if (!$domain||$domain['deleted_at']) { throw new AppException('域名不存在或已移除管理', 404); }
             $job = $this->db->one('SELECT * FROM jobs WHERE domain_id=? ORDER BY id DESC LIMIT 1', [$id]);
             if (!$job) { throw new AppException('任务不存在', 404); }
+            if($restoreProof!==null&&($action!=='retry'||$expectedJob===null||$expectedStatus!=='needs_attention')){
+                throw new AppException('关联任务已变化，请在域名详情中核对',409);
+            }
             $stopMoved=$action==='cancel'&&MovedRecovery::pending($job)&&in_array($job['status'],JobPolicy::FAILED,true);
             if(MovedRecovery::pending($job)&&!$stopMoved&&!in_array($action,['retry','resume'],true)){
                 throw new AppException('请先完成主机名恢复并核对临时解析',409,'moved_pending');
@@ -443,6 +446,15 @@ final class DomainService
                 if (!in_array($job['status'], ['paused','needs_attention','failed'], true)) { throw new AppException('当前任务不需要恢复', 409); }
                 // Explicit retries can also repair imports that failed on versions with inspect-only jobs.
                 $context=json_decode($job['context_json']??'{}',true);
+                if($restoreProof!==null){
+                    if(!isset($context['restore_review']['fingerprint'])||!hash_equals($context['restore_review']['fingerprint'],$restoreProof)){
+                        throw new AppException('DNS 快照已更新，请重新选择后预览',409,'dns_version_conflict');
+                    }
+                    $context['restore_approval']=$restoreProof;
+                    (new Audit($this->db))->write($actor,'dns.restore_approved','确认恢复记录 #'.$context['restore_review']['change_id'],$id,(int)$job['id']);
+                }elseif($job['status']!=='paused'){
+                    unset($context['restore_approval']);
+                }
                 MovedRecovery::prepareRetry($context,$domain,$job);
                 $restart=$job['status']!=='paused';
                 if($restart&&$job['kind']==='change'&&$job['stage']!=='change_restore'){

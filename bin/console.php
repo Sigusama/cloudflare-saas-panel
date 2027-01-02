@@ -17,7 +17,10 @@ try {
             if(getenv('DB_DRIVER')&&getenv('DB_DRIVER')!==($config['db']['driver']??'mysql')){
                 throw new RuntimeException('DB_DRIVER does not match the installed database.');
             }
-            Installer::verifyInstallation(new Database($config['db']),$config['key']);
+            $installed=new Database($config['db']);
+            Installer::verifyInstallation($installed,$config['key']);
+            // Older versions still need to run their pending migrations.
+            if(!$installed->pendingMigrations()){$installed->verifyOperationalSchema();}
             echo "OK installed storage\n";
             exit(0);
         }

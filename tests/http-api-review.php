@@ -25,6 +25,10 @@ expectHttp(requestHttp('/api/v1/domains/'.$reviewDomain.'/diagnose','POST',[],$r
 $database->run("UPDATE jobs SET status='completed' WHERE id=?",[$reviewJob]);
 $database->run("UPDATE domains SET status='active' WHERE id=?",[$reviewDomain]);
 foreach(['diagnose','cancel','rollback'] as $reviewAction){expectHttp(requestHttp('/api/v1/domains/'.$reviewDomain.'/'.$reviewAction,'POST',[],$reviewAuth,false)['status']===202,'public task control accepts supported transition: '.$reviewAction);}
+foreach(['event=auth.login&hostname=0','event=auth.login&actor=0','event=auth%25login','event=auth_login'] as $literal){
+    $filtered=requestHttp('/api/v1/logs?'.$literal,'GET',null,$reviewAuth,false);
+    expectHttp($filtered['status']===200&&$filtered['json']['data']['total']===0,'literal public log filter '.$literal);
+}
 $filteredLogs=requestHttp('/api/v1/logs?domain_id='.$reviewDomain.'&event=domain.&page=1&per_page=2','GET',null,$reviewAuth,false);
 expectHttp($filteredLogs['status']===200&&count($filteredLogs['json']['data']['items'])<=2&&!array_filter($filteredLogs['json']['data']['items'],fn($row)=>(int)$row['domain_id']!==$reviewDomain||!str_starts_with($row['event'],'domain.')),'public log filters and pagination return only the requested domain events');
 expectHttp(requestHttp('/api/v1/logs?since=invalid-date','GET',null,$reviewAuth,false)['status']===422,'public logs reject invalid date filters');
@@ -53,6 +57,9 @@ $fixture=requestHttp('/api/v1/domains','POST',[...$payload,'hostnames'=>[$fixtur
 $fid=(int)$fixture['domain_id'];$jid=(int)$fixture['job_id'];
 $database->run("UPDATE jobs SET status='needs_attention',attempts=1,last_error='fixture failure' WHERE id=?",[$jid]);
 $initial=requestHttp('/api/v1/jobs/'.$jid,'GET',null,$reviewAuth,false)['json']['data']['progress'];
+expectHttp(requestHttp('/api/v1/domains/'.$fid.'/retry','POST',[
+    'expected_job_id'=>$jid,'expected_job_status'=>'needs_attention','restore_fingerprint'=>str_repeat('a',64)
+],$reviewAuth,false)['status']===409,'a normal retry cannot approve a nonexistent DNS restoration');
 expectHttp($initial['failure_count']===1&&$initial['retry_count']===0&&!$initial['retry_pending'],'first failure counts zero automatic retries on the job endpoint');
 $database->run("UPDATE jobs SET status='waiting' WHERE id=?",[$jid]);
 $backoff=requestHttp('/api/v1/jobs/'.$jid,'GET',null,$reviewAuth,false)['json']['data']['progress'];

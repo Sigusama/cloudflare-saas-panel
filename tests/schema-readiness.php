@@ -33,6 +33,11 @@ use Panel\Services\{AccountCleanup,Cloud};
         check($blocked(fn()=>$worker->once(),'schema_mismatch'),'a mismatched ledger cannot silently reset historical target versions');
     }finally{$db->run('ALTER TABLE entries RENAME COLUMN fixture_target_version TO target_version');}
     $fresh->requireCurrentSchema();
+    $db->run('ALTER TABLE dns_operations RENAME TO incomplete_operations');
+    try{
+        check($blocked(fn()=>$worker->once(),'schema_mismatch')&&$blocked(fn()=>$fresh->requireCurrentSchema(),'schema_mismatch'),
+            'complete migration ledger cannot hide missing DNS operation table');
+    }finally{$db->run('ALTER TABLE incomplete_operations RENAME TO dns_operations');}
     $links=$db->driver==='sqlite'?'004_audit_links.sql':'013_audit_links.sql';
     $db->run('DROP TABLE audit_links');
     check($blocked(fn()=>$fresh->requireCurrentSchema(),'schema_mismatch'),'missing audit link index stops a worker with a complete ledger');

@@ -85,7 +85,7 @@ use Panel\Services\{Audit,BulkRecords,DnsOperations,ObservedDns,RemovalDns,ZoneD
         if($mysql){
             $db->pdo->exec("CREATE TEMPORARY TABLE audit_logs (
                 id BIGINT AUTO_INCREMENT PRIMARY KEY,actor VARCHAR(100),event VARCHAR(100),
-                message TEXT,domain_id BIGINT,job_id BIGINT,CHECK(event <> '$event')) ENGINE=InnoDB");
+                message TEXT,domain_id BIGINT,job_id BIGINT,created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,CHECK(event <> '$event')) ENGINE=InnoDB");
         }else{
             $db->pdo->exec("CREATE TEMP TRIGGER audit_fault BEFORE INSERT ON main.audit_logs WHEN NEW.event='$event' BEGIN SELECT RAISE(ABORT,'test abort'); END");
         }

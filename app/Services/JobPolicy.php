@@ -123,6 +123,7 @@ final class JobPolicy
             'validation_deadline'=>isset($context['validation_deadline'])&&in_array($job['stage'],self::VERIFY,true)?gmdate('c',$context['validation_deadline']):null,
             'failure'=>$context['last_failure']??null,
             'change_failure'=>$context['change_failure']??null,
+            'restore_review'=>$context['restore_review']??null,
             'restore_failure'=>$context['restore_failure']??null,
             'https_attempts'=>$context['https_attempts']??[],
             'last_https_failure'=>$context['last_https_failure']??null,

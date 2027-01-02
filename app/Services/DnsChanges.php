@@ -238,7 +238,25 @@ final class DnsChanges
         $scopeParams=$onlyJob!==null?[$domain['id'],$onlyJob]:[$domain['id']];
         $priorRecords=array_map(static fn($r):array=>json_decode($r['before_json'],true),$this->db->all("SELECT before_json FROM dns_changes WHERE domain_id=? AND action='delete' AND purpose<>'cleanup' AND state<>'archived' AND before_json IS NOT NULL".($onlyJob!==null?' AND job_id=?':''),$scopeParams));
         $scoped=$onlyJob!==null&&isset(JobPolicy::context($job)['cleanup_job_id']);
-        foreach ($this->db->all("SELECT * FROM dns_changes WHERE domain_id=? AND state='applied' AND purpose<>'cleanup'".($onlyJob!==null?' AND job_id=?':'').' ORDER BY id DESC',$onlyJob!==null?[$domain['id'],$onlyJob]:[$domain['id']]) as $change) {
+        $restore=new DnsRestore($this->db);
+        // A beta.65 inverse CREATE might already be marked rolled_back without
+        // the new ID. Only recheck the original routing baseline of this change.
+        if($onlyJob!==null&&($job['stage']??'')==='change_restore'){
+            $baseline=$this->db->value('SELECT baseline_dns_json FROM domain_changes WHERE job_id=? AND domain_id=?',[$onlyJob,$domain['id']]);
+            $old=array_column(json_decode($baseline?:'[]',true),null,'id');
+            foreach($this->db->all("SELECT * FROM dns_changes WHERE job_id=? AND domain_id=? AND action='delete'
+                AND purpose='routing' AND state='rolled_back' AND after_json IS NULL",[$onlyJob,$domain['id']]) as $lost){
+                if(!isset($old[$lost['record_id']])){continue;}
+                $records=$dns->records($lost['zone_id'],$domain['hostname']);
+                $matches=array_values(array_filter($records,fn($r)=>self::same($r,$old[$lost['record_id']])));
+                if(count($matches)===1){
+                    $candidate=$restore->review($job,$lost,$old[$lost['record_id']],$records,$matches[0]);
+                    $restore->finish($domain,$job,$lost,$candidate);
+                }
+            }
+        }
+        foreach ($this->db->all("SELECT * FROM dns_changes WHERE domain_id=? AND state='applied' AND purpose<>'cleanup'".($onlyJob!==null?' AND job_id=?':'').' ORDER BY id DESC',$scopeParams) as $change) {
+            $restored=null;
             if ($change['action']==='create') {
                 $after=json_decode($change['after_json'],true);
                 $current=$dns->get($change['zone_id'],$change['record_id']);
@@ -265,7 +283,7 @@ final class DnsChanges
                 $before=json_decode($change['before_json'],true);
                 if($scoped&&$this->db->value("SELECT id FROM dns_changes WHERE job_id=? AND action='create' AND zone_id=? AND record_id=? AND id<?",[$onlyJob,$change['zone_id'],$change['record_id'],$change['id']])){
                     // This temporary route was both created and removed by the failed job.
-                    $this->db->run("UPDATE dns_changes SET state='rolled_back' WHERE id=?",[$change['id']]);
+                    $restore->finish($domain,$job,$change,null);
                     continue;
                 }
                 $records=$dns->records($change['zone_id'],$before['name']);
@@ -275,15 +293,13 @@ final class DnsChanges
                     $compatible=in_array($before['type'],['A','AAAA','CNAME'],true)&&!array_filter($addresses,static fn($r):bool=>$r['type']==='NS'||($before['type']==='CNAME'?!in_array($r['type'],['CNAME'],true):!in_array($r['type'],['A','AAAA'],true)));
                     if ($compatible) { foreach($addresses as $record) { if (!array_filter($priorRecords,static fn($old):bool=>self::same($record,$old)&&(int)($record['ttl']??1)===(int)($old['ttl']??1)&&($record['comment']??'')===($old['comment']??''))) { $compatible=false;break; } } }
                     if ($records!==[]&&!$compatible) { throw new AppException('回滚目标已有不同记录，已停止：'.$before['name']); }
-                    $restored=$dns->create($change['zone_id'],self::payload($before));
-                    $this->db->run("UPDATE dns_changes SET after_json=? WHERE id=?",[Validator::json($restored),$change['id']]);
+                    $restored=$restore->create($job,$change,$before,$records,$dns);
+                }else{
+                    if(count($matches)!==1){throw new AppException('回滚目标已有不同记录，已停止：'.$before['name'],409,'dns_external_change');}
+                    $restored=$restore->review($job,$change,$before,$records,reset($matches));
                 }
             }
-            if($change['purpose']==='verification'&&$change['action']==='create'){
-                $this->db->run("UPDATE verification_records SET status='deleted' WHERE domain_id=? AND zone_id=? AND record_id=? AND owned=1",[$domain['id'],$change['zone_id'],$change['record_id']]);
-            }
-            $this->db->run("UPDATE dns_changes SET state='rolled_back' WHERE id=?",[$change['id']]);
-            $this->audit->write('worker','dns.rollback','已恢复 DNS 变更 #'.$change['id'],(int)$domain['id'],(int)$job['id']);
+            $restore->finish($domain,$job,$change,$restored);
         }
     }
 }

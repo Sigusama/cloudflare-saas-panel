@@ -258,5 +258,38 @@ module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
         expectMoved(false);
         await page.unroute(detailUrl,mockDetail);await page.unroute(movedUrl,mockReview);await page.unroute(retryUrl,mockRetry);
     }
+    const fingerprint='b'.repeat(64);
+    let submission=null,reviewJob;
+    const restoreDetail=async route=>{
+        const response=await route.fetch(),payload=await response.json(),d=payload.data;
+        d.status='rollback_failed';d.hostname_status='not_required';
+        const current=d.jobs[0];reviewJob=current.id;
+        Object.assign(current,{kind:'change_rollback',stage:'change_restore',status:'needs_attention'});
+        current.progress.restore_review={change_id:66,fingerprint,record_id:'restored-66',
+            record:{name:d.hostname,type:'A',content:'192.0.2.66',ttl:300,proxied:false}};
+        await route.fulfill({response,json:payload});
+    };
+    const approveRestore=async route=>{
+        submission=route.request().postDataJSON();
+        await route.fulfill({status:202,json:{success:true,data:{job_id:reviewJob}}});
+    };
+    await page.route(detailUrl,restoreDetail);await page.route(retryUrl,approveRestore);
+    try{
+        await open(2);
+        const button=one('#detail-dialog [data-restore-proof]');
+        assert.equal(await button.textContent(),en?'Confirm restoration and continue':'确认恢复结果并继续');
+        for(const accept of [false,true]){
+            const prompt=page.waitForEvent('dialog'),click=button.click(),box=await prompt;
+            assert.match(box.message(),/restored-66/);assert.match(box.message(),/192\.0\.2\.66/);
+            if(accept)await box.accept();else await box.dismiss();
+            await click;
+            if(!accept)assert.equal(submission,null);
+        }
+        await one('#detail-dialog[open]').waitFor({state:'hidden'});
+        assert.deepEqual(submission,{expected_job_id:reviewJob,expected_job_status:'needs_attention',restore_fingerprint:fingerprint});
+        console.log('PASS DNS restore review, cancel and explicit bound confirmation',locale,page.viewportSize().width);
+    }finally{
+        await page.unroute(detailUrl,restoreDetail);await page.unroute(retryUrl,approveRestore);
+    }
     console.log('PASS domain audit pages, task/error filters, archived history and domain isolation',locale,page.viewportSize().width);
 };

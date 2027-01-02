@@ -233,15 +233,29 @@ final class Database
         if($missing){
             throw new AppException('数据库缺少迁移 '.implode(', ',$missing).'，请备份后执行 php bin/console.php migrate',503,'migration_required');
         }
-        // A restored migration ledger alone cannot prove entry versions survived.
+        $this->verifyOperationalSchema();
+    }
+
+    /** Check physical tables even when a restored ledger claims all migrations ran. */
+    public function verifyOperationalSchema():void
+    {
         try{
             $this->run('SELECT target_version,routing_version,activation_version FROM entries WHERE 1=0');
             $this->run('SELECT audit_id,member_no,operation_id,domain_id,job_id,hostname FROM audit_links WHERE 1=0');
+            $this->run('SELECT id,zone_ref,record_id,hostname,action,actor,before_json,after_json,options_json,status,
+                write_planned,domain_id,job_id,attempts,last_error,run_at,created_at,updated_at FROM dns_operations WHERE 1=0');
+            $this->run('SELECT j.id,j.domain_id,j.stage,j.kind,j.status,j.run_at,j.attempts,j.checks,j.context_json,
+                d.hostname,d.cf_hostname_id,d.applied_config,d.remote_json,d.config_version,d.deleted_at,
+                a.id,a.domain_id,a.job_id,a.actor,a.message,a.event,a.created_at
+                FROM jobs j,domains d,audit_logs a WHERE 1=0');
+            $this->run('SELECT c.id,c.action,c.purpose,c.record_id,c.before_json,c.after_json,c.state,
+                v.record_id,v.status,s.record_id,s.after_json,s.state,h.from_config,h.to_config,h.baseline_dns_json
+                FROM dns_changes c,verification_records v,managed_sources s,domain_changes h WHERE 1=0');
             if($this->driver==='mysql'){$this->run('SELECT legacy_ci FROM idempotency_requests WHERE 1=0');}
         }
         catch(\PDOException $e){
             if(!in_array((int)($e->errorInfo[1]??0),[1054,1146],true)
-                &&!($this->driver==='sqlite'&&preg_match('/no such (column|table): (target_version|routing_version|activation_version|entries|audit_links|audit_id|member_no|operation_id|domain_id|job_id|hostname)/',$e->getMessage()))){throw $e;}
+                &&!($this->driver==='sqlite'&&preg_match('/no such (column|table):/',$e->getMessage()))){throw $e;}
             throw new AppException('数据库字段与迁移记录不一致，请核对数据库备份后恢复',503,'schema_mismatch');
         }
     }

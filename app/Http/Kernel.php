@@ -127,7 +127,11 @@ final class Kernel
                 $this->json($result,202);return;
             }
             if (preg_match('#^/api/v1/domains/(\d+)/(retry|resume|pause|rollback|diagnose|cancel)$#D',$path,$m)&&$method==='POST') {
-                $result=$db->operationalLock(fn():array=>$auth->idempotent($actor,$_SERVER['HTTP_IDEMPOTENCY_KEY']??null,$input,fn():array=>$domains->action((int)$m[1],$m[2],$actor,isset($input['expected_job_id'])?(int)$input['expected_job_id']:null,isset($input['expected_job_status'])?(string)$input['expected_job_status']:null),$method.' '.$path));
+                $restoreProof=$input['restore_fingerprint']??null;
+                if($restoreProof!==null&&(!is_string($restoreProof)||!preg_match('/^[0-9a-f]{64}$/D',$restoreProof))){
+                    throw new AppException('DNS 快照已更新，请重新选择后预览',422,'dns_version_conflict');
+                }
+                $result=$db->operationalLock(fn():array=>$auth->idempotent($actor,$_SERVER['HTTP_IDEMPOTENCY_KEY']??null,$input,fn():array=>$domains->action((int)$m[1],$m[2],$actor,isset($input['expected_job_id'])?(int)$input['expected_job_id']:null,isset($input['expected_job_status'])?(string)$input['expected_job_status']:null,restoreProof:$restoreProof),$method.' '.$path));
                 $this->json($result,202);
                 return;
             }

@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Cloudflare SaaS Panel Public API",
-    "version": "0.1.0-beta.65",
+    "version": "0.1.0-beta.66",
     "description": "Public integration API. Create a scoped API key in the administrator UI and pass Authorization: Bearer <API_KEY>. API keys are installation-wide, limited by scopes rather than by account. Mutations are asynchronous unless explicitly described otherwise. Preview is not submission. Administrator /api/admin endpoints and login/install flows are documented separately in docs/API.md. API rate limits apply per key per minute (default 60, configured 10–1000). Error messages can be localized; machine codes and field names are stable.",
     "license": {
       "name": "GNU Affero General Public License v3.0 only",
@@ -1603,7 +1603,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "description": "Valid transitions depend on current task state. Invalid state returns 409. This operation only queues or updates panel work; query the returned job_id to follow execution. Optionally pass expected_job_id and expected_job_status to reject a stale action. Manual retry starts a fresh 30-minute validation window. Resuming a pause keeps the original deadline. Repeated retries are throttled for 10 seconds.",
+        "description": "Invalid transitions return 409. Manual retry starts a fresh 30-minute validation window. Resuming a pause keeps the original deadline. Repeated retries are throttled for 10 seconds. For a pending DNS restore review, verify the candidate in Cloudflare and send restore_fingerprint with expected_job_id and expected_job_status=needs_attention only after explicit confirmation. A plain retry does not approve a new record ID.",
         "requestBody": {
           "required": false,
           "content": {
@@ -1620,6 +1620,11 @@
                   },
                   "expected_job_status": {
                     "type": "string"
+                  },
+                  "restore_fingerprint": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$",
+                    "description": "Optional fingerprint from progress.restore_review for a confirmed DNS restoration."
                   }
                 },
                 "additionalProperties": true
@@ -3862,6 +3867,17 @@
               "change_failure": {
                 "$ref": "#/components/schemas/JobFailure",
                 "description": "Failure that triggered automatic rollback. Older jobs may have only an audit message."
+              },
+              "restore_review": {
+                "type": ["object", "null"],
+                "description": "Unconfirmed inverse DNS write. Verify ownership and record contents before approving.",
+                "required": ["change_id", "fingerprint", "record_id", "record"],
+                "properties": {
+                  "change_id": {"type": "integer"},
+                  "fingerprint": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+                  "record_id": {"type": "string"},
+                  "record": {"type": "object"}
+                }
               },
               "restore_failure": {
                 "$ref": "#/components/schemas/JobFailure",

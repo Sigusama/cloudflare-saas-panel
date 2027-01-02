@@ -1574,5 +1574,13 @@
   "暂无可核验的历史引用。仍有解析、部署或未完成任务时会保留保护。": "No eligible past references. Entries with records, deployments or pending tasks stay protected.",
   "正在核验云端资源…": "Checking cloud resources…",
   "{0} 的原主机名（{1} / {2}）、同名 SaaS 和业务 DNS（{3}）均未找到。确认时会再次核验，预览 5 分钟内有效。": "No original hostname ({1} / {2}), matching SaaS hostname or business DNS record ({3}) was found for {0}. Confirmation checks again. This preview expires in 5 minutes.",
-  "已解除这条历史引用的保护。入口仍保留，可另行预览闲置资源。": "Past reference released. The entry remains available. Preview unused resources separately."
+  "已解除这条历史引用的保护。入口仍保留，可另行预览闲置资源。": "Past reference released. The entry remains available. Preview unused resources separately.",
+  "核对 DNS 恢复结果": "Review the restored DNS record",
+  "回滚请求的响应丢失。请在 Cloudflare 核对记录编号和内容。同名重建的记录请勿确认。": "The restore response was lost. Check the record ID and contents in Cloudflare. Do not approve a record recreated separately.",
+  "确认恢复结果并继续": "Confirm restoration and continue",
+  "确认这是本次恢复的原解析？": "Is this the original record restored by this operation?",
+  "重新核对": "Check again",
+  "回滚发现外部改动，已停止，请核对当前解析": "Rollback stopped because DNS changed externally. Review the current records.",
+  "回滚创建结果待核验，请在域名详情核对记录 ID 和内容后确认": "Review the restored record ID and contents in domain details before confirming.",
+  "未收到记录编号，请重新核对": "No record ID was returned. Check again."
 }

@@ -1253,6 +1253,27 @@ if (document.body.hasAttribute('data-panel')) {
         for(const el of $$('[data-domain-action]',actions)){
             el.dataset.jobId=job.id;el.dataset.jobStatus=job.status;
         }
+        const restore=progress.restore_review;
+        if(restore&&failed&&action('retry')){
+            const title=L('核对 DNS 恢复结果');
+            const description=restore.record_id+'\n'+JSON.stringify(restore.record,null,2);
+            add(panel,'strong',title);
+            add(panel,'pre',description);
+            add(panel,'p',L('回滚请求的响应丢失。请在 Cloudflare 核对记录编号和内容。同名重建的记录请勿确认。'));
+            const confirm=add(actions,'button',L('确认恢复结果并继续'),'primary small');
+            confirm.dataset.domainId=detail.id;
+            confirm.dataset.domainAction='retry';
+            confirm.dataset.jobId=job.id;
+            confirm.dataset.jobStatus=job.status;
+            confirm.dataset.restoreProof=restore.fingerprint;
+            confirm.dataset.restorePrompt=title+'\n'+description+'\n'+L('确认这是本次恢复的原解析？');
+            action('retry').textContent=L('重新核对');
+            const delay=Date.parse(progress.retry_available_at)-Date.now();
+            if(delay>0){
+                confirm.disabled=true;
+                setTimeout(()=>{confirm.disabled=false;},Math.min(delay,10000));
+            }
+        }
         if(progress.retry_available_at&&action('retry')&&!action('retry').hidden){
             const ms=Date.parse(progress.retry_available_at)-Date.now();
             if(ms>0){
@@ -1988,7 +2009,9 @@ if (document.body.hasAttribute('data-panel')) {
         if (button.dataset.domainAction) busy(button, async () => {
             if(button.dataset.stopMoved&&!window.confirm(L('仅停止恢复，不会修改云端记录。当前解析可能仍指向临时入口，确认停止？')))return;
             if (button.dataset.domainAction === 'rollback' && !window.confirm(button.dataset.cleanup?L('确认撤销本次任务并清理它创建的资源？原解析将恢复，本地记录保留。'):L('恢复最近一次配置变更？如果没有配置变更，将撤销原始接入。'))) return;
-            await api(`/api/v1/domains/${button.dataset.domainId}/${button.dataset.domainAction}`, 'POST', {expected_job_id:Number(button.dataset.jobId),expected_job_status:button.dataset.jobStatus},{'Idempotency-Key':crypto.randomUUID()}); toast(L('操作已受理')); $('#detail-dialog').close(); await loadDomains();
+            if(button.dataset.restoreProof&&!window.confirm(button.dataset.restorePrompt))return;
+            const review=button.dataset.restoreProof?{restore_fingerprint:button.dataset.restoreProof}:{};
+            await api(`/api/v1/domains/${button.dataset.domainId}/${button.dataset.domainAction}`, 'POST', {...review,expected_job_id:Number(button.dataset.jobId),expected_job_status:button.dataset.jobStatus},{'Idempotency-Key':crypto.randomUUID()}); toast(L('操作已受理')); $('#detail-dialog').close(); await loadDomains();
         });
         if(button.dataset.openChange) busy(button,async()=>{const detail=await api(`/api/v1/domains/${button.dataset.openChange}`);const form=$('#change-form');form.reset();$('[name="domain_id"]',form).value=detail.id;$('[name="expected_version"]',form).value=detail.config_version;options($('#change-entry'),config.entries.filter(r=>Number(r.active)));const origins=config.origins.filter(r=>Number(r.active)&&r.profile_id===detail.profile_id);changeSourceOrigin=detail.applied_config.origin;if(changeSourceOrigin.source_ip||changeSourceOrigin.source_hostname)origins.push(changeSourceOrigin);options($('#change-origin'),origins);$('#change-entry').value=detail.entry_id;$('#change-origin').value=detail.origin_id;fillCheck(form,detail.applied_config.check);$('#change-current').textContent=L.tpl`${detail.hostname} · 当前入口：${detail.applied_config.entry.name}；当前回源：${detail.applied_config.origin.source_ip??detail.applied_config.origin.source_hostname??detail.applied_config.origin.hostname}`;showChangeTarget();$('#detail-dialog').close();$('#change-dialog').showModal();});
         if(button.dataset.openRemove){$('[name="domain_id"]',$('#remove-form')).value=button.dataset.openRemove;$('#detail-dialog').close();$('#remove-dialog').showModal();}

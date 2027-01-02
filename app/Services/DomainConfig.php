@@ -59,7 +59,7 @@ final class DomainConfig
         $a['check']=self::checkOptions($a['check']??[]);$b['check']=self::checkOptions($b['check']??[]);
         $a['dns_mode']=DnsMode::of($a);$b['dns_mode']=DnsMode::of($b);
         unset($a['entry']['name'],$b['entry']['name'],$a['origin']['name'],$b['origin']['name']);
-        unset($a['observed_dns'],$b['observed_dns']);
+        unset($a['observed_dns'],$b['observed_dns'],$a['retained_saas'],$b['retained_saas'],$a['origin_sni'],$b['origin_sni']);
         unset($a['observed_address_records'],$b['observed_address_records'],$a['observed_dns_mode'],$b['observed_dns_mode']);
         return $a==$b;
     }

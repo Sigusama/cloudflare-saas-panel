@@ -37,7 +37,7 @@ final class Audit
         if (!in_array($errorsOnly,['0','1'],true)) { throw new AppException('仅查看错误参数必须是 0 或 1'); }
         // Read the original event even if the job has subsequently succeeded.
         if ($errorsOnly==='1') { $where[]="event IN ('job.error','dns.error','dns.recovery','change.auto_restore','worker.timeout','saas.recheck_error','saas.recovery_blocked')"; }
-        if (!empty($filters['hostname'])) {
+        if (isset($filters['hostname'])&&$filters['hostname']!=='') {
             // Long labels are redacted in message text. Resolve the stable DNS #id
             // prefix against the operation without exposing its hostname in the log.
             $operationId=$this->db->driver==='sqlite'
@@ -55,10 +55,13 @@ final class Audit
             $where[]='(('.implode(' AND ',$direct).') OR id IN (SELECT l.audit_id'.$scope.'))';
             array_push($params,...$directParams,...$linkParams);
         }
-        if (!empty($filters['event'])) { $where[]='event LIKE ?';$params[]=mb_substr((string)$filters['event'],0,100).'%'; }
-        if (!empty($filters['actor'])) { $where[]='actor=?';$params[]=mb_substr((string)$filters['actor'],0,100); }
+        if (isset($filters['event'])&&$filters['event']!=='') {
+            $where[]="event LIKE ? ESCAPE '!'";
+            $params[]=strtr(mb_substr((string)$filters['event'],0,100),['!'=>'!!','%'=>'!%','_'=>'!_']).'%';
+        }
+        if (isset($filters['actor'])&&$filters['actor']!=='') { $where[]='actor=?';$params[]=mb_substr((string)$filters['actor'],0,100); }
         foreach (['since'=>'>=','until'=>'<='] as $field=>$operator) {
-            if (empty($filters[$field])) { continue; }
+            if (!isset($filters[$field])||$filters[$field]==='') { continue; }
             $time=strtotime((string)$filters[$field]);
             if ($time===false) { throw new AppException('日志时间格式不正确'); }
             $where[]='created_at'.$operator.'?';$params[]=gmdate('Y-m-d H:i:s',$time);

@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Panel\Jobs;
 
 use Panel\Core\{Database, Validator, AppException};
-use Panel\Services\MovedRecovery;
+use Panel\Services\{MovedRecovery,SaasGuard};
 use Panel\Services\{Cloud, Audit, DnsGuard, DnsChanges, DomainService, Diagnostics,DomainConfig,DomainChange,ManagedOrigin,DnsMode,SaasProvision,OriginCheck,ObservedDns,JobPolicy,RemovalDns};
 
 final class Worker
@@ -121,6 +121,8 @@ final class Worker
     {
         $remote=$this->cloud->client((int)$profile['account_id'])->request('GET','/zones/'.$profile['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id'])['result'];
         if($job){MovedRecovery::detect($this->db,$domain,$job,$remote);}
+        $config=(new DomainConfig($this->db))->applied($domain);
+        SaasGuard::verify($domain,$remote,SaasGuard::expected($this->db,$domain,$config));
         $this->db->run('UPDATE domains SET hostname_status=?,ssl_status=?,remote_json=? WHERE id=?',[$remote['status']??'pending',$remote['ssl']['status']??'pending',Validator::json($remote),$domain['id']]);
         return $remote;
     }
@@ -193,7 +195,6 @@ final class Worker
         if(in_array($job['kind'],['inspect','revalidate'],true)||(!empty($domain['adopted'])&&in_array($job['kind'],['diagnose','renew'],true))){(new \Panel\Services\AdoptedDomain($this->db,$this->cloud,$this->diagnostics))->inspect($domain,$job,$applied);return;}
         if (!DnsMode::preferred($applied)&&!in_array($job['kind'],['rollback','remove'],true)) { $this->direct($domain,$job,$applied);return; }
         $profile=$applied['profile'];$origin=$applied['origin'];
-        $client=$this->cloud->client((int)$profile['account_id']);
         $dns=$this->cloud->dns((int)$domain['dns_account_id']);
         $maintenance=in_array($job['kind'],['renew','diagnose'],true);
         if($maintenance){
@@ -205,24 +206,23 @@ final class Worker
         if($maintenance||($job['kind']==='onboard'&&in_array($job['stage'],['waiting','routing','diagnose','cleanup'],true))){
             $checked=$this->remote($domain,$profile,$job);
         }
+        if(in_array($job['kind'],['rollback','remove'],true)&&$domain['cf_hostname_id']){
+            $expected=SaasGuard::expected($this->db,$domain,$applied);
+            $remote=SaasGuard::inspect($this->cloud,$domain,$profile,$expected);
+        }else{$remote=null;}
         $this->changes->reconcile($domain,$job,$dns,!in_array($job['kind'],['rollback','remove'],true));
         switch ($job['stage']) {
             case 'remove':
                 $context=json_decode($job['context_json']??'{}',true);
-                $remote=null;
-                if ($domain['cf_hostname_id']) {
-                    try { $remote=$this->remote($domain,$profile); }
-                    catch (AppException $e) { if ($e->status!==404) { throw $e; } }
-                    $expected=DnsMode::preferred($applied)?($origin['mode']==='custom'?$origin['hostname']:''):(json_decode($domain['remote_json']??'{}',true)['custom_origin_server']??'');
-                    if ($remote&&($remote['custom_origin_server']??'')!==$expected) { throw new AppException('云端回源已被外部修改，请检查后再移除',409); }
-                }
                 $deleteRecords=($context['mode']??'')==='delete_records';
                 if ($deleteRecords) {
                     $this->changes->deleteRouting($domain,$job,$dns,DnsMode::desired($domain,$applied));
                     $this->changes->cleanup($domain,$job,$dns,true);
                 } else { $this->changes->rollback($domain,$job,$dns); }
                 $removeRemote=in_array($context['mode']??'',['delete_remote','delete_records'],true);
-                if ($removeRemote&&$domain['hostname_created']&&$remote) { $client->request('DELETE','/zones/'.$profile['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id']); }
+                if ($removeRemote&&$domain['hostname_created']&&$domain['cf_hostname_id']) {
+                    SaasGuard::remove($this->cloud,$domain,$profile,$expected);
+                }
                 $deletedRemote=$removeRemote&&(bool)$domain['hostname_created'];
                 if ($deletedRemote||!$remote) { (new ManagedOrigin($this->db))->cleanup($domain,$job,$this->cloud); }
                 $this->db->writeWithRetry(function()use($domain,$job,$deletedRemote,$deleteRecords,$context){
@@ -271,10 +271,6 @@ final class Worker
                 break;
             case 'waiting':
                 $remote=$checked??$this->remote($domain,$profile,$job);
-                if($maintenance&&(($remote['hostname']??null)!==$domain['hostname']
-                    ||($remote['custom_origin_server']??'')!==($origin['mode']==='custom'?$origin['hostname']:''))){
-                    throw new AppException('SaaS 主机名或回源已改变，已停止复查',409,'dns_external_change');
-                }
                 if (($remote['status']??'')==='active'&&($remote['ssl']['status']??'')==='active') {
                     $this->advance($domain,$job,$maintenance?'diagnose':'routing','域名与证书均已就绪');
                 } else {
@@ -287,6 +283,10 @@ final class Worker
             case 'routing':
                 // A queued pre-upgrade renewal may already be at routing.
                 if($maintenance){$this->advance($domain,$job,'diagnose','复查已核对业务 DNS，保留当前解析');break;}
+                if(($checked['status']??'')!=='active'||($checked['ssl']['status']??'')!=='active'){
+                    throw new AppException('访问检查后主机名或证书未就绪，已保留当前解析',503,'postcheck_unconfirmed');
+                }
+                (new ManagedOrigin($this->db))->verify($domain,$applied,$this->cloud);
                 (new \Panel\Services\EntryAlias($this->db))->ensure($domain,$job,$applied,$this->cloud);
                 $this->changes->route($domain,$job,$dns,DnsMode::desired($domain,$applied),json_decode($job['context_json']??'{}',true)['onboard_dns']??null);
                 $this->advance($domain,$job,'diagnose','已应用目标入口，检查实际 HTTPS');
@@ -324,6 +324,10 @@ final class Worker
                 if(!isset($checked)){$this->remote($domain,$profile,$job);}
                 $fresh=$this->db->one('SELECT * FROM domains WHERE id=?',[$domain['id']]);
                 $this->changes->cleanup($fresh,$job,$dns);
+                $confirmed=$this->remote($domain,$profile,$job);
+                if(($confirmed['status']??'')!=='active'||($confirmed['ssl']['status']??'')!=='active'){
+                    throw new AppException('访问检查后主机名或证书未就绪，已保留当前解析',409,'postcheck_unconfirmed');
+                }
                 $verified=null;
                 if(!$maintenance){
                     $verified=$dns->records($domain['dns_zone_id'],$domain['hostname']);
@@ -340,16 +344,14 @@ final class Worker
             case 'rollback':
                 $this->changes->rollback($domain,$job,$dns);
                 if ($domain['hostname_created']&&$domain['cf_hostname_id']) {
-                    try {
-                        $remote=$this->remote($domain,$profile);
-                        if (($remote['hostname']??'')!==$domain['hostname']) { throw new AppException('远端主机名与本任务不匹配'); }
-                        $client->request('DELETE','/zones/'.$profile['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id']);
-                    } catch (AppException $e) { if ($e->status!==404) { throw $e; } }
+                    SaasGuard::remove($this->cloud,$domain,$profile,$expected);
                 }
                 if (!$domain['cf_hostname_id']||$domain['hostname_created']) { (new ManagedOrigin($this->db))->cleanup($domain,$job,$this->cloud); }
-                (new DomainService($this->db))->finishWithdrawal($domain,false,(bool)$domain['hostname_created']);
-                $this->db->run("UPDATE jobs SET status='completed',last_error=NULL WHERE id=?",[$job['id']]);
-                $this->audit->write('worker','rollback.completed','已恢复本面板创建的变更',(int)$domain['id'],(int)$job['id']);
+                $this->db->writeWithRetry(function()use($domain,$job){
+                    (new DomainService($this->db))->finishWithdrawal($domain,false,(bool)$domain['hostname_created']);
+                    $this->db->run("UPDATE jobs SET status='completed',last_error=NULL WHERE id=?",[$job['id']]);
+                    $this->audit->write('worker','rollback.completed','已恢复本面板创建的变更',(int)$domain['id'],(int)$job['id']);
+                });
                 break;
             default: throw new AppException('未知任务阶段',500);
         }

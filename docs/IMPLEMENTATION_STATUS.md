@@ -1,6 +1,12 @@
 # 验证状态与后续规划
 
-当前应用版本为 `0.1.0-beta.65`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+当前应用版本为 `0.1.0-beta.66`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+## beta.66 云端核验与异常恢复
+
+- 直接解析保留已确认的 SaaS 回源。外部修改回源或 SNI 后，首次执行和重试都会重新检查。
+- 恢复原解析的响应丢失时，记录处于待核验状态。确认前请对照 Cloudflare 中的记录 ID、目标、代理、TTL 和备注。
+- 升级前备份数据和安装配置。若迁移记录完整却缺少必要的任务或审计表，先恢复完整备份。
 
 ## beta.65 空列表与任务标签
 

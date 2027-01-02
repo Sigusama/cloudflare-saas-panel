@@ -13,15 +13,11 @@ final class DomainChange
     {
         $this->audit=new Audit($db);$this->dnsChanges=new DnsChanges($db,$this->audit);
     }
-    private static function originFields(array $remote):array
-    {
-        return ['custom_origin_server'=>(string)($remote['custom_origin_server']??''),'custom_origin_sni'=>(string)($remote['custom_origin_sni']??'')];
-    }
     public static function desired(array $domain,array $config):array
     {
         return DnsMode::desired($domain,$config);
     }
-    private function remote(array $domain,array $config,?array $job=null):array
+    private function remote(array $domain,array $config,?array $job=null,array ...$allowed):array
     {
         try{
             $remote=$this->cloud->client((int)$config['profile']['account_id'])->request('GET','/zones/'.$config['profile']['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id'])['result'];
@@ -30,7 +26,8 @@ final class DomainChange
             throw new AppException('SaaS 主机名或资源编号不匹配，已停止',409,'dns_external_change');
         }
         if($job){MovedRecovery::detect($this->db,$domain,$job,$remote);}
-        else{MovedRecovery::assertIdentity($domain,$remote);}
+        if(!$allowed){$allowed[]=SaasGuard::expected($this->db,$domain,$config);}
+        SaasGuard::verify($domain,$remote,...$allowed);
         $this->db->run('UPDATE domains SET remote_json=?,hostname_status=?,ssl_status=? WHERE id=?',[Validator::json($remote),$remote['status']??'pending',$remote['ssl']['status']??'pending',$domain['id']]);
         return $remote;
     }
@@ -66,6 +63,11 @@ final class DomainChange
             throw new AppException('检查期间生效配置已变化，请重新核对',409,'version_conflict');
         }
         (new DomainConfig($this->db))->assertAvailable($to,(int)$domain['dns_account_id']);
+        if($domain['cf_hostname_id']&&DnsMode::preferred($to)&&
+            $this->db->value("SELECT id FROM dns_changes WHERE job_id=? AND state='planned'",[$job['id']])){
+            $confirmed=$change['remote_after_json']?json_decode($change['remote_after_json'],true):SaasGuard::expected($this->db,$domain,$to);
+            $this->remote($domain,$to,$job,$confirmed);
+        }
         $this->dnsChanges->reconcile($domain,$job,$dns,true,(int)$job['id']);
         switch ($job['stage']) {
             case 'change_precheck':
@@ -84,8 +86,6 @@ final class DomainChange
                 if (DnsMode::preferred($to)) {
                     if ($domain['cf_hostname_id']) {
                         $remote=$this->remote($domain,$from,$job);
-                        $expectedOrigin=DnsMode::preferred($from)?($from['origin']['mode']==='custom'?$from['origin']['hostname']:''):(json_decode($domain['remote_json']??'{}',true)['custom_origin_server']??'');
-                        if (self::originFields($remote)['custom_origin_server']!==$expectedOrigin) { throw new AppException('云端回源与当前生效快照不同，请先检查外部修改',409); }
                     }
                     OriginCheck::fallback($this->cloud,$to['profile']);
                     $managed=new ManagedOrigin($this->db);
@@ -103,7 +103,7 @@ final class DomainChange
                     $managed->ensure($domain,$job,$to,$this->cloud);
                     OriginCheck::validate($this->db,$this->cloud,$to['profile'],$to['origin'],false);
                 }
-                $this->db->run("UPDATE domain_changes SET status='applying',remote_before_json=?,baseline_dns_json=? WHERE id=?",[$remote?Validator::json(self::originFields($remote)):null,Validator::json($records),$change['id']]);
+                $this->db->run("UPDATE domain_changes SET status='applying',remote_before_json=?,baseline_dns_json=? WHERE id=?",[$remote?Validator::json(SaasGuard::fields($remote)):null,Validator::json($records),$change['id']]);
                 $stage=!DnsMode::preferred($to)?'change_routing':($remote?'change_origin':'change_provision');
                 $this->advance($domain,$job,$stage,'切换预检通过，已保存 DNS 基线');break;
             case 'change_provision':
@@ -111,7 +111,7 @@ final class DomainChange
                 $copy=$domain;$copy['replace_existing']=1;
                 $domain=(new SaasProvision($this->db,$this->cloud))->hostname($copy,$job,$to,json_decode($change['baseline_dns_json'],true));
                 $remote=$this->remote($domain,$to,$job);
-                $this->db->run('UPDATE domain_changes SET remote_before_json=?,remote_after_json=?,remote_write_planned=1 WHERE id=?',[Validator::json(self::originFields($remote)),Validator::json(self::originFields($remote)),$change['id']]);
+                $this->db->run('UPDATE domain_changes SET remote_before_json=?,remote_after_json=?,remote_write_planned=1 WHERE id=?',[Validator::json(SaasGuard::fields($remote)),Validator::json(SaasGuard::fields($remote)),$change['id']]);
                 $this->advance($domain,$job,'change_validation','SaaS 主机名已准备，开始标准入口和 TXT 验证');break;
             case 'change_validation':
                 $this->assertDnsBaseline($domain,$job,$change);
@@ -131,24 +131,23 @@ final class DomainChange
                 $before=json_decode($change['remote_before_json'],true);
                 $server=$to['origin']['mode']==='custom'?$to['origin']['hostname']:'';
                 $desired=$server===$before['custom_origin_server']?$before:['custom_origin_server'=>$server,'custom_origin_sni'=>''];
-                $current=self::originFields($this->remote($domain,$to,$job));
-                if ($current!==$before&&$current!==$desired) { throw new AppException('云端回源出现外部修改，不能覆盖',409); }
+                $allowed=[$before];
+                if($change['remote_write_planned']){$allowed[]=$desired;}
+                $current=SaasGuard::fields($this->remote($domain,$to,$job,...$allowed));
                 $this->db->run('UPDATE domain_changes SET remote_after_json=? WHERE id=?',[Validator::json($desired),$change['id']]);
                 if ($current!==$desired) {
                     $this->db->run('UPDATE domain_changes SET remote_write_planned=1 WHERE id=?',[$change['id']]);
                     $body=['custom_origin_server'=>$desired['custom_origin_server']];
                     if ($before['custom_origin_sni']!=='') { $body['custom_origin_sni']=''; }
                     $this->cloud->client((int)$to['profile']['account_id'])->request('PATCH','/zones/'.$to['profile']['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id'],$body);
-                    if (self::originFields($this->remote($domain,$to,$job))!==$desired) { throw new AppException('回源变更尚未生效，稍后重查',503); }
+                    $readback=$this->remote($domain,$to,$job,$before,$desired);
+                    if (SaasGuard::fields($readback)!==$desired) { throw new AppException('回源变更尚未生效，稍后重试',503); }
                 }
                 $this->advance($domain,$job,'change_routing','回源已确认，继续切换访问入口');break;
             case 'change_routing':
                 $this->assertDnsBaseline($domain,$job,$change);
                 if(DnsMode::preferred($to)){
-                    $current=$this->remote($domain,$to,$job);
-                    if(self::originFields($current)!=json_decode($change['remote_after_json'],true)){
-                        throw new AppException('切换前云端回源已变化，请核对后再继续',409,'dns_external_change');
-                    }
+                    $this->remote($domain,$to,$job,json_decode($change['remote_after_json'],true));
                 }
                 (new EntryAlias($this->db))->ensure($domain,$job,$to,$this->cloud);
                 $copy=$domain;$copy['replace_existing']=1;
@@ -159,10 +158,7 @@ final class DomainChange
                 if (DnsMode::preferred($to)) {
                     (new EntryAlias($this->db))->verify($to,$this->cloud);
                     (new ManagedOrigin($this->db))->verify($domain,$to,$this->cloud);
-                    $remote=$this->remote($domain,$to,$job);
-                    if(self::originFields($remote)!=json_decode($change['remote_after_json'],true)){
-                        throw new AppException('切换后云端回源已变化，请核对后再继续',409,'dns_external_change');
-                    }
+                    $remote=$this->remote($domain,$to,$job,json_decode($change['remote_after_json'],true));
                     if (($remote['status']??'')!=='active'||($remote['ssl']['status']??'')!=='active') { throw new AppException('切换后主机名或证书尚未就绪',503); }
                     try{
                         $result=$this->diagnostics->checkForJob($this->db,$domain,$job,$to);
@@ -186,6 +182,12 @@ final class DomainChange
                     }
                     throw new AppException($result['error']??'新配置访问检查失败',422,'change_diagnostic_failed');
                 }
+                if(!DnsMode::preferred($to)&&$domain['cf_hostname_id']){
+                    $to['retained_saas']=SaasGuard::proof($domain,SaasGuard::expected($this->db,$domain,$from));
+                }elseif(DnsMode::preferred($to)){
+                    unset($to['retained_saas']);
+                    $to['origin_sni']=json_decode($change['remote_after_json'],true)['custom_origin_sni']??'';
+                }
                 $this->db->transaction(function()use($domain,$job,$change,$to,$verified):void {
                     (new RemovalDns($this->db))->remember((int)$job['id'],$verified,$domain['hostname']);
                     $this->db->run("UPDATE domains SET entry_id=?,origin_id=?,applied_config=?,config_version=config_version+1,adopted=0,status='active',last_error=NULL,next_check_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL ? SECOND) WHERE id=?",
@@ -201,10 +203,7 @@ final class DomainChange
     private function verifyAfterProbe(array $domain,array $job,array $change,array $config):array
     {
         try{
-            $remote=$this->remote($domain,$config,$job);
-            if(self::originFields($remote)!=json_decode($change['remote_after_json'],true)){
-                throw new AppException('切换后云端回源已变化，请核对后再继续',409,'dns_external_change');
-            }
+            $remote=$this->remote($domain,$config,$job,json_decode($change['remote_after_json'],true));
             if(($remote['status']??'')!=='active'||($remote['ssl']['status']??'')!=='active'){
                 throw new AppException('访问检查后主机名或证书未就绪，已保留当前解析',409,'postcheck_unconfirmed');
             }
@@ -245,16 +244,28 @@ final class DomainChange
         if(empty($context['automatic'])){
             (new DomainConfig($this->db))->assertAvailable($from,(int)$domain['dns_account_id']);
         }
-        if (DnsMode::preferred($from)) { (new EntryAlias($this->db))->ensure($domain,$job,$from,$this->cloud);(new ManagedOrigin($this->db))->ensure($domain,$job,$from,$this->cloud); }
         $before=$change['remote_before_json']?json_decode($change['remote_before_json'],true):null;
         $after=$change['remote_after_json']?json_decode($change['remote_after_json'],true):$before;
         $createdHere=!empty($context['automatic'])&&($context['had_hostname']??true)===false&&!empty($context['creation_pending']);
+        if($domain['cf_hostname_id']){
+            if($createdHere&&$domain['hostname_created']){
+                $expected=SaasGuard::expected($this->db,$domain,$to);
+                SaasGuard::inspect($this->cloud,$domain,$to['profile'],$expected);
+            }elseif($before){
+                $choices=[$before];
+                if($change['remote_write_planned']){$choices[]=$after;}
+                $current=SaasGuard::fields($this->remote($domain,$from,null,...$choices));
+                if(!DnsMode::preferred($from)){$from['retained_saas']=SaasGuard::proof($domain,$before);}
+            }else{
+                $this->remote($domain,$from);
+            }
+        }
+        if (DnsMode::preferred($from)) { (new EntryAlias($this->db))->ensure($domain,$job,$from,$this->cloud);(new ManagedOrigin($this->db))->ensure($domain,$job,$from,$this->cloud); }
         if ($before&&!$createdHere) {
-            $current=self::originFields($this->remote($domain,$from));
-            if ($current!==$before&&$current!==$after) { throw new AppException('回滚发现云端回源被外部修改，已停止',409); }
+            if(!isset($current)){throw new AppException('SaaS 主机名或资源编号不匹配，已停止',409,'dns_external_change');}
             if ($current!==$before) {
                 $this->cloud->client((int)$from['profile']['account_id'])->request('PATCH','/zones/'.$from['profile']['zone_id'].'/custom_hostnames/'.$domain['cf_hostname_id'],$before);
-                if (self::originFields($this->remote($domain,$from))!==$before) { throw new AppException('旧回源尚未恢复，稍后重试',503); }
+                if (SaasGuard::fields($this->remote($domain,$from,null,$before,$after))!==$before) { throw new AppException('旧回源尚未恢复，稍后重试',503); }
                 $this->audit->write('worker','change.origin_restored','旧回源已恢复',(int)$domain['id'],(int)$job['id']);
             }
         }
@@ -272,15 +283,7 @@ final class DomainChange
                 $client=$this->cloud->client((int)$to['profile']['account_id']);
                 $path='/zones/'.$to['profile']['zone_id'].'/custom_hostnames';
                 if($domain['cf_hostname_id']&&$domain['hostname_created']){
-                    try{
-                        $current=$client->request('GET',$path.'/'.$domain['cf_hostname_id'])['result'];
-                        $expected=$to['origin']['mode']==='custom'?$to['origin']['hostname']:'';
-                        if($current['id']!==$domain['cf_hostname_id']||$current['hostname']!==$domain['hostname']
-                            ||($current['custom_origin_server']??'')!==$expected||!empty($current['custom_origin_sni'])){
-                            throw new AppException('回滚发现云端回源被外部修改，已停止',409);
-                        }
-                        $client->request('DELETE',$path.'/'.$domain['cf_hostname_id']);
-                    }catch(AppException $error){if($error->status!==404){throw $error;}}
+                    SaasGuard::remove($this->cloud,$domain,$to['profile'],$expected);
                     $this->db->run('UPDATE domains SET cf_hostname_id=NULL,hostname_created=0,remote_json=NULL WHERE id=?',[$domain['id']]);
                 }else{
                     $canClean=!array_filter($client->pages($path,['hostname'=>$domain['hostname']]),fn($r)=>$r['hostname']===$domain['hostname']);

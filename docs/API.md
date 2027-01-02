@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.65`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.66`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## 如何判断切换是否需要处理
 
@@ -564,3 +564,9 @@ Web 每次最多选择 20 条，逐条预览并仅确认通过项；每条确认
 ## TXT 清理状态
 
 域名详情返回 `cleanup_status` 与每条验证记录的归属、验证用途和清理结果。业务访问成功但删除失败时保留 `cleanup_pending`，后台继续重试；不会因删除失败重新创建业务 DNS。
+
+## beta.66 回滚核验
+
+若恢复原 DNS 后未收到创建回执，Worker 会重新读取同名记录。候选与原始内容一致时，任务以 `dns_restore_unconfirmed` 暂停。通过 `GET /api/v1/jobs/{id}` 查看 `data.progress.restore_review` 中的记录 ID、内容和指纹。先核对云端归属。确认后才向 `POST /api/v1/domains/{id}/retry` 发送 `expected_job_id`、`expected_job_status`（`needs_attention`）及 `restore_fingerprint`（所见的 `fingerprint`）。只重试但不传指纹不会确认候选。Worker 会再次核对记录和同名集合。若候选改变，请重新查看任务。不要自动确认同名重建记录。
+
+日志接口按字面匹配事件名前缀，`%`、`_` 不作通配符。`hostname=0` 和 `actor=0` 均为有效筛选。
