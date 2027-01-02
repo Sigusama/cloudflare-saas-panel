@@ -25,12 +25,27 @@ $reviewContext['origin_readback']=['binding'=>'internal-only','stage'=>'change_o
 $database->run('UPDATE jobs SET context_json=? WHERE id=?',[json_encode($reviewContext),$reviewJob]);
 $checking=requestHttp('/api/v1/jobs/'.$reviewJob,'GET',null,$reviewAuth,false);
 $originProgress=$checking['json']['data']['progress']['origin_readback'];
+expectHttp($originProgress['status']==='pending_verification'&&$originProgress['recovery_count']===0
+    &&$originProgress['intent_at']===null&&$originProgress['receipt_at']===null&&$originProgress['last_recovery_at']===null,
+    'beta.67 readback exposes no invented receipt or recovery');
 expectHttp($originProgress['scheduled']===2&&$originProgress['limit']===3&&!$originProgress['confirmed']
     &&$originProgress['next_check']&&!str_contains($checking['text'],'internal-only')
     &&$checking['json']['data']['progress']['retry_count']===0,'origin readback progress is independent of retries and excludes the private binding');
 $detailChecking=requestHttp('/api/v1/domains/'.$reviewDomain,'GET',null,$reviewAuth,false);
 expectHttp($detailChecking['json']['data']['jobs'][0]['progress']['origin_readback']===$originProgress
     &&!str_contains($detailChecking['text'],'internal-only'),'domain and job responses share the sanitized origin check');
+$stamp=gmdate('c');
+$reviewContext['origin_readback']+=['intent_at'=>$stamp,'receipt_at'=>$stamp,'in_flight'=>'readback_unfinished',
+    'recovery'=>['count'=>2,'reason'=>'receipt_unverified','stage'=>'change_origin','at'=>$stamp]];
+$database->run('UPDATE jobs SET context_json=? WHERE id=?',[json_encode($reviewContext),$reviewJob]);
+foreach(['/api/v1/jobs/'.$reviewJob,'/api/v1/domains/'.$reviewDomain] as $path){
+    $view=requestHttp($path,'GET',null,$reviewAuth,false);
+    $data=$view['json']['data'];$seen=($data['jobs'][0]??$data)['progress']['origin_readback'];
+    expectHttp($seen['recovery_count']===2&&$seen['last_recovery_reason']==='receipt_unverified'&&$seen['last_recovery_at']===$stamp
+        &&$seen['last_recovery_stage']==='change_origin'&&$seen['intent_at']===$stamp&&$seen['receipt_at']===$stamp
+        &&$seen['status']==='pending_verification'&&!$seen['confirmed']&&!str_contains($view['text'],'in_flight')
+        &&!str_contains($view['text'],'internal-only'),'receipt and takeover are separate from confirmation in '.$path);
+}
 $database->run('UPDATE jobs SET context_json=? WHERE id=?',[$savedContext,$reviewJob]);
 foreach(['pause','resume','pause','retry','cancel'] as $reviewAction){expectHttp(requestHttp('/api/v1/domains/'.$reviewDomain.'/'.$reviewAction,'POST',[],$reviewAuth,false)['status']===202,'public task control accepts supported transition: '.$reviewAction);}
 expectHttp(requestHttp('/api/v1/domains/'.$reviewDomain.'/diagnose','POST',[],$reviewAuth,false)['status']===409,'diagnosis cannot obscure a cancelled onboarding job');

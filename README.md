@@ -19,7 +19,7 @@
 基于 PHP 的 Cloudflare for SaaS 域名自动接入面板。集中管理自定义主机名、DNS 解析、TXT 验证、访问入口和回源配置。新安装可选择 MySQL 或 SQLite。
 
 > [!IMPORTANT]
-> **[0.1.0-beta.67](CHANGELOG.md)** 切换或回滚回源后，如果 Cloudflare 仍返回原值，面板会延迟只读复核，最多 3 次。超过上限请核对云端配置再重试。遇到其他回源或 SNI 变化会停止写入。升级前请备份数据库和存储目录。
+> **[0.1.0-beta.68](CHANGELOG.md)** 回源切换与回滚分别记录写入意图、成功回执和核验结果。Worker 中断后只读核对原任务，详情显示接管次数、时间和原因。看到「回源待核验」时请勿重复提交。若发现外部修改，请先核对 Cloudflare 配置。升级前请备份数据库和存储目录。
 
 <a id="preview"></a>
 
@@ -122,11 +122,11 @@ DNSPod 和其他 DNS 服务商属于后续规划；首版只实现 Cloudflare DN
 
 以下拉取命令适用于已经发布的版本。若当前标签尚未发布，请用[源码构建方式](docs/DEPLOYMENT.md#local-build)启动。可用版本见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
 
-使用支持 Linux amd64 容器的 Docker 和 Compose 2.20.0+。已有安装请先看[升级说明](#upgrade)。新安装只需下载 [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.67/compose.yaml)，再选下面一种数据库启动。首次运行会拉取公开的 GHCR 镜像并生成 `.env`，已有文件会保留。
+使用支持 Linux amd64 容器的 Docker 和 Compose 2.20.0+。已有安装请先看[升级说明](#upgrade)。新安装只需下载 [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.68/compose.yaml)，再选下面一种数据库启动。首次运行会拉取公开的 GHCR 镜像并生成 `.env`，已有文件会保留。
 
 ```sh
 mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.67/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.68/compose.yaml
 ```
 
 ### SQLite（默认）
@@ -167,7 +167,7 @@ docker compose logs web
 - **SQLite** 先停止 Web 和 Worker，备份整个 `./data` 或自定义的 `PANEL_DATA_DIR`。[备份与恢复](docs/DEPLOYMENT.md#sqlite-backup)
 - **MySQL** 备份 `mysql_data` 中的数据库及 `panel_storage` 中的私有配置，保留原密码。请勿执行 `docker compose down -v`。
 
-使用新版 `compose.yaml`，在原 `.env` 设置 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.67` 和 `PANEL_REQUIRE_INSTALLED=1`。后者只用于已安装实例，防止升级时误挂载空目录。
+使用新版 `compose.yaml`，在原 `.env` 设置 `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.68` 和 `PANEL_REQUIRE_INSTALLED=1`。后者只用于已安装实例，防止升级时误挂载空目录。
 
 ```sh
 docker compose pull
@@ -340,7 +340,7 @@ HTTPS 检查未收到响应时，记录详情会显示最近失败的原因、cU
 
 本地集成测试见[贡献指南](CONTRIBUTING.md)。具备 Docker Engine、Compose 和 curl 的 Linux 环境可执行 `sh tests/docker-smoke.sh`，验证安装、API、重启 / 容器重建持久化和 Worker；GitHub Actions 使用同一脚本并支持手动运行。已完成隔离 Linux Docker 实测，环境与检查结果见[Docker 验收记录](docs/IMPLEMENTATION_STATUS.md#docker)，每次提交的实际 CI 状态见 [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml)。
 
-用 `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` 验证 SQLite 安装和持久化。Docker 验收结果见[验证状态](docs/IMPLEMENTATION_STATUS.md)。按[整页回归说明](CONTRIBUTING.md#浏览器整页回归)运行 `node tests/browser-init.js`。可执行 `node tests/i18n.js` 单独检查浏览器翻译、语言切换和未知文本回退。测试发布镜像时，任选一种数据库并设置 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.67`。
+用 `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` 验证 SQLite 安装和持久化。Docker 验收结果见[验证状态](docs/IMPLEMENTATION_STATUS.md)。按[整页回归说明](CONTRIBUTING.md#浏览器整页回归)运行 `node tests/browser-init.js`。可执行 `node tests/i18n.js` 单独检查浏览器翻译、语言切换和未知文本回退。测试发布镜像时，任选一种数据库并设置 `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.68`。
 
 <details>
 <summary>查看当前版本的功能与验收记录</summary>

@@ -1,10 +1,17 @@
 # 验证状态与后续规划
 
-当前应用版本为 `0.1.0-beta.67`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+当前应用版本为 `0.1.0-beta.68`。发行包、镜像摘要和对应提交的验收结果见 [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases)。
+
+## beta.68 回源写入与接管审计
+
+- 在 Windows 的 SQLite 和独立 MySQL 测试库中运行真实 PHP Worker，使用模拟 Cloudflare。两个测试进程共享隔离库与模拟云端快照，无需真实令牌。
+- `tests/origin-audit.php` 与 `tests/origin-peer.php` 在写入前、响应返回前、保存回执后和接管复核时强制终止子进程。两库核对恢复次数、原因、时间、回执与日志顺序，覆盖竞争执行、连续中断、外部修改和回滚。同时注入审计写入失败，检查计数与审计一起回滚。
+- 公开 API 与域名详情检查待核验、成功回执和中断恢复信息。浏览器检查中英文桌面及移动布局，自动刷新时保留日志页。使用 beta.67 模拟安装升级，两套库的历史审计和配置摘要均保持不变。
+- 这轮本地测试没有访问真实 Cloudflare 账号，也没有构建或发布镜像。Linux 守护进程和容器替换检查由独立的 Docker 流程覆盖。
 
 ## beta.67 回源延迟复核
 
-`tests/origin-readback.php` 在隔离库运行真实 Worker，模拟 Cloudflare 写入响应丢失、旧值延迟、暂时读取失败、外部修改和同名资源替换。核对延迟、次数上限、暂停恢复、重试和审计。未使用真实账号测试本版。
+`tests/origin-readback.php` 在隔离库运行真实 Worker，模拟 Cloudflare 写入响应丢失、旧值延迟、暂时读取失败、外部修改和同名资源替换。核对延迟、次数上限、暂停恢复、重试和审计。发布后的独立联调还覆盖了写入完成至首次复核之间的进程中断。
 
 ## beta.66 云端核验与异常恢复
 

@@ -28,6 +28,10 @@ if($mode==='browser-guard'&&str_starts_with(basename($dir),'cf-panel-browser-')
     (new \Panel\Services\DnsGuard($db))->protect('op1',(int)$id,[]);
     exit;
 }
+if(str_starts_with($mode,'interrupt-origin-')){
+    require __DIR__.'/origin-peer.php';
+    exit(3);
+}
 if(in_array($mode,['interrupt-delete','interrupt-check'],true)){
     require __DIR__.'/FakeCloudflare.php';
     $op=$db->one("SELECT * FROM dns_operations WHERE id=? AND action='delete' AND status='queued'",[$id]);

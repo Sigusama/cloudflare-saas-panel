@@ -19,7 +19,7 @@
 A PHP panel for Cloudflare for SaaS. Manage custom hostnames, DNS records, TXT validation, entry hostnames, and origin settings in one place. New installations can use MySQL or SQLite.
 
 > [!IMPORTANT]
-> **[0.1.0-beta.67](CHANGELOG.md)** After an origin switch or rollback, the panel schedules up to three read-only checks if Cloudflare still returns the previous value. Check Cloudflare before retrying manually. Unexpected origin or SNI changes stop the job. Back up the database and storage directory before upgrading.
+> **[0.1.0-beta.68](CHANGELOG.md)** Origin switches and rollbacks now log the write intent, Cloudflare receipt and verification separately. After an interruption the worker resumes with read-only checks. Job details show the recovery count, time and reason. Avoid resubmitting a pending write and review any external changes first. Back up the database and storage directory before upgrading.
 
 <a id="preview"></a>
 
@@ -106,11 +106,11 @@ Cloudflare is the only implemented DNS provider. DNSPod and other providers are 
 
 The pull commands below require a published tag. Check [GitHub Releases](https://github.com/Sigusama/cloudflare-saas-panel/releases) or [build from source](docs/DEPLOYMENT.md#local-build) if the tag is pending.
 
-Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.67/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
+Use Docker with Linux amd64 containers and Compose 2.20.0 or later. For an existing deployment, read the [upgrade instructions](#upgrade) first. For a new installation, download [compose.yaml](https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.68/compose.yaml) and choose one database below. The first run pulls the public GHCR image and creates `.env`. Existing files are preserved.
 
 ```sh
 mkdir cloudflare-saas-panel && cd cloudflare-saas-panel
-curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.67/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Sigusama/cloudflare-saas-panel/v0.1.0-beta.68/compose.yaml
 ```
 
 ### SQLite (default)
@@ -153,7 +153,7 @@ Back up `.env`, the Compose file and your data. Keep the original directory, pro
 - **SQLite** Stop Web and worker before backing up the entire `./data` directory or your custom `PANEL_DATA_DIR`. The previous `PANEL_SQLITE_IMAGE` setting still works if `PANEL_IMAGE` is unset.
 - **MySQL** Back up the database and private configuration. For the previous default volumes, keep your original passwords and add both `COMPOSE_PROFILES=mysql` and `PANEL_DATA_DIR=panel_storage` to the existing `.env` before the first start. Avoid `docker compose down -v`, which deletes volumes.
 
-Use the updated `compose.yaml` and set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.67` and `PANEL_REQUIRE_INSTALLED=1` in the original `.env`. Use this flag only on existing installations so a missing storage mount stops the upgrade.
+Use the updated `compose.yaml` and set `PANEL_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.68` and `PANEL_REQUIRE_INSTALLED=1` in the original `.env`. Use this flag only on existing installations so a missing storage mount stops the upgrade.
 
 ```sh
 docker compose pull
@@ -324,7 +324,7 @@ The detailed documents below are currently maintained in Simplified Chinese.
 
 ## Testing and development
 
-Run `node tests/browser-init.js` for full dashboard initialization checks and `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.67`.
+Run `node tests/browser-init.js` for full dashboard initialization checks and `node tests/i18n.js` for browser translation checks. See [Contributing](CONTRIBUTING.md) for PHP / MySQL and isolated HTTP tests. On a Linux host with Docker Engine, Compose, and curl, run `sh tests/docker-smoke.sh` to build the source and test installation, APIs, worker health, restart, and container replacement persistence. To test the released image instead, set `PANEL_SMOKE_IMAGE=ghcr.io/sigusama/cloudflare-saas-panel:0.1.0-beta.68`.
 
 Run `PANEL_SMOKE_DB=sqlite sh tests/docker-smoke.sh` to verify SQLite installation and persistence. Version-specific results are recorded in the [verification status](docs/IMPLEMENTATION_STATUS.md). CI results for published commits are available in [GitHub Actions](https://github.com/Sigusama/cloudflare-saas-panel/actions/workflows/ci.yml).
 

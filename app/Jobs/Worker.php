@@ -60,8 +60,12 @@ final class Worker
                 $message=$exception instanceof AppException?Audit::redact($exception->getMessage()):'执行异常，请查看服务器日志并重试';
                 if (!$exception instanceof AppException) { error_log('Panel worker job '.$job['id'].' '.get_class($exception).' '.Audit::redact($exception->getMessage())); }
                 $code=$exception instanceof AppException?$exception->errorCode:'internal_error';
-                $this->db->writeWithRetry(function()use($job,$domain,$status,$attempts,$message,$code,$delay):void{
+                $localFailure=$exception instanceof \PDOException;
+                $this->db->writeWithRetry(function()use($job,$domain,$status,$attempts,$message,$code,$delay,$localFailure):void{
                     $context=JobPolicy::context($this->db->one('SELECT context_json FROM jobs WHERE id=?',[$job['id']]));
+                    // A handled provider failure ends the attempt. Preserve the marker
+                    // if the local receipt or recovery transaction itself failed.
+                    if(!$localFailure){unset($context['origin_readback']['in_flight']);}
                     $phase=$context['moved_recovery']['phase']??null;
                     if($phase!==null&&$status!=='waiting'&&in_array($code,['moved_conflict','dns_external_change','version_conflict','inventory_stale'],true)){
                         $this->audit->write('worker','saas.recovery_blocked','恢复期间核验发现变化，已停止写入，阶段 '.$phase,(int)$domain['id'],(int)$job['id']);

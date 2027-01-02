@@ -292,13 +292,16 @@ module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
         await page.unroute(detailUrl,restoreDetail);await page.unroute(retryUrl,approveRestore);
     }
     // A second delayed check can leave the stage and job status unchanged.
-    let scheduled=1;
+    let scheduled=1,recoveries=0;
     const originDetail=async route=>{
         const response=await route.fetch(),payload=await response.json(),d=payload.data;
         d.status='changing';d.hostname_status='active';d.moved_recovery=null;d.moved_watch=null;
         const current=d.jobs[0];
         Object.assign(current,{kind:'change',stage:'change_origin',status:'waiting',last_error:null});
-        current.progress.origin_readback={stage:'change_origin',scheduled,limit:3,confirmed:false,
+        current.progress.origin_readback={stage:'change_origin',scheduled,limit:3,confirmed:false,status:'pending_verification',
+            intent_at:'2027-01-01T00:00:00Z',receipt_at:recoveries?'2027-01-01T00:00:01Z':null,
+            recovery_count:recoveries,last_recovery_stage:'change_origin',last_recovery_reason:'receipt_unverified',
+            last_recovery_at:recoveries?'2027-01-01T00:00:02Z':null,
             next_check:new Date(Date.now()+5000).toISOString()};
         await route.fulfill({response,json:payload});
     };
@@ -314,12 +317,19 @@ module.exports=async function checkDomainLogs({page,url,locale,expectMoved}) {
         const label=en?'Scheduled origin checks':'回源只读复核';
         const meta=one('#detail-dialog .job-progress .job-meta');
         assert.ok((await meta.textContent()).includes(label+' 1 / 3'));
+        assert.ok((await meta.textContent()).includes(en?'Origin pending verification':'回源待核验'));
+        assert.ok((await one('#detail-dialog .origin-write').textContent()).includes(en?'No success receipt recorded':'未保存成功回执'));
         assert.equal(await one('#detail-dialog [data-domain-action="rollback"]:visible').count(),0);
         await next.click();await check(2,all);
-        scheduled=2;
+        scheduled=2;recoveries=1;
         await page.waitForFunction(s=>document.querySelector('#detail-dialog .job-progress .job-meta')?.textContent.includes(s),
             label+' 2 / 3',{timeout:13000});
+        assert.ok((await one('#detail-dialog .origin-write').textContent()).includes(en?'Success receipt received':'收到成功回执'));
+        assert.ok((await one('#detail-dialog .origin-recovery').textContent()).includes(en?'Initial verification':'收到回执后首次核验未完成'));
+        assert.ok((await meta.textContent()).includes((en?'Interruption recoveries':'中断恢复次数')+' 1'));
+        assert.ok((await meta.textContent()).includes(en?'Origin pending verification':'回源待核验'));
         await check(2,all);await close();
+        console.log('PASS origin receipt and interruption recovery preserve pending state and audit page',locale,page.viewportSize().width);
         console.log('PASS origin verification updates while waiting and keeps the audit page',locale,page.viewportSize().width);
     }finally{
         await page.unroute(detailUrl,originDetail);await page.unroute(updatesUrl,originUpdates);

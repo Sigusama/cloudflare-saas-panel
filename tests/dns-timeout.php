@@ -29,7 +29,7 @@ function holdDnsTestLock(Database $db,string $kind,int $id,int $ms=0):Closure
     while(($line=fgets($pipes[1]))!==false&&trim($line)!=='locked'){}
     if($line===false){throw new RuntimeException('Lock peer failed: '.stream_get_contents($pipes[2]));}
     return static function()use($pipes,$process,$kind){
-        if(in_array($kind,['interrupt-delete','interrupt-check'],true)){
+        if(str_starts_with($kind,'interrupt-')){
             if(!proc_terminate($process,9)){throw new RuntimeException('Could not terminate the isolated Worker');}
             // Keep stdin open until the child has exited so EOF cannot resume it.
             $error=stream_get_contents($pipes[2]);

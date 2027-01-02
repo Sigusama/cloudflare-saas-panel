@@ -2,7 +2,7 @@
 
 本文说明当前接口契约，已验证范围见[验证状态](IMPLEMENTATION_STATUS.md)。基础路径为 `/api/v1`，响应使用 JSON。
 
-对应应用版本 `0.1.0-beta.67`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
+对应应用版本 `0.1.0-beta.68`。MySQL 和 SQLite 共用同一份公开 API 契约。隔离 HTTP 测试覆盖鉴权、权限、限流、幂等、配置生命周期、域名切换、批量处理及导入导出。真实账号测试另见[验证状态](IMPLEMENTATION_STATUS.md)。
 
 ## 如何判断切换是否需要处理
 
@@ -320,7 +320,7 @@ GET /api/v1/logs?domain_id=42&job_id=123&errors_only=1&page=1&per_page=30
 Authorization: Bearer <API_KEY>
 ```
 
-- `errors_only=1` 返回 `job.error`、`dns.error`、`dns.recovery`（接手中断的 DNS 删除）、`worker.timeout`、`saas.recheck_error`、`saas.recovery_blocked` 和 `change.auto_restore`。传 `0` 或省略时返回所有匹配事件。任务成功后仍可查历史事件。可用 `GET /api/v1/logs?errors_only=1&event=saas.recovery_blocked&hostname=app.example.com` 查找恢复冲突。
+- `errors_only=1` 返回 `job.error`、`dns.error`、`dns.recovery`（接手中断的 DNS 删除）、`worker.timeout`、`saas.recheck_error`、`saas.recovery_blocked`、`change.auto_restore`、`change.origin_unconfirmed` 和 `change.origin_recovery`。传 `0` 或省略时返回所有匹配事件。任务成功后仍可查历史事件。可用 `GET /api/v1/logs?errors_only=1&event=saas.recovery_blocked&hostname=app.example.com` 查找恢复冲突。
 - 按 `hostname` 可查原 DNS 首次提交（`dns.submitted`）、父任务重试（`dns.retry`）和批次汇总（`bulk.submitted`）。Worker 创建域名或子任务后，同一条日志也能按 `domain_id` 或 `job_id` 查到。`job_id` 指域名任务编号，DNS 父任务的 `operation_id` 属于另一套编号。这三类事件不计入仅错误筛选。
 - 筛选条件取交集。一次批量操作只返回一条汇总，域名、任务和名称必须匹配同一成员。结果中的 `domain_id`、`job_id` 仅在匹配范围内可唯一确定时补全。多域名批次在全局查询时可为 `null`。日志原文、ID、时间不变。
 - 升级会为能核实归属的旧事件建立关联。原任务已清理且只剩明文域名时，首次提交仍可按名称查找。无法核实的旧记录保留在全局日志中，不按同名新记录推断归属。
@@ -564,6 +564,23 @@ Web 每次最多选择 20 条，逐条预览并仅确认通过项；每条确认
 ## TXT 清理状态
 
 域名详情返回 `cleanup_status` 与每条验证记录的归属、验证用途和清理结果。业务访问成功但删除失败时保留 `cleanup_pending`，后台继续重试；不会因删除失败重新创建业务 DNS。
+
+## beta.68 回源写入与接管审计
+
+`GET /api/v1/jobs/{id}` 和 `GET /api/v1/domains/{id}` 的任务对象共享 `progress.origin_readback`。没有回源复核时为 null。原有字段继续可用，新增字段如下。
+
+| 字段 | 含义 |
+| --- | --- |
+| `status` | `pending_verification` 表示回源待核验，`confirmed` 表示已经核对云端回源与 SNI。任务是否成功仍按顶层 `status` 判断。 |
+| `intent_at` | 当前方向登记写入意图的 UTC 时间。登记后进程可能尚未发出请求。 |
+| `receipt_at` | 当前方向保存有效 PATCH 成功回执的 UTC 时间。响应丢失或未保存时为 null。后续读回目标值也不会补写回执。 |
+| `recovery_count` | 该任务中断后接管未完成写入或核验的累计次数，初始为 0。与失败次数、自动重试次数和延迟复核次数独立。 |
+| `last_recovery_at`、`last_recovery_stage` | 最近接管的 UTC 时间和方向。方向为 `change_origin` 或 `change_restore`。 |
+| `last_recovery_reason` | `write_unconfirmed` 表示没有持久化回执，`receipt_unverified` 表示收到成功回执但首次核验未完成，`readback_unfinished` 表示上次只读核验中断。 |
+
+时间采用 ISO 8601。没有接管记录时最近接管字段均为 null。旧任务缺失的时间和回执保持 null。返回值不包含内部绑定摘要、执行标记或 Cloudflare 原始回执。
+
+用 `GET /api/v1/logs?job_id=123&event=change.origin` 查看该任务的回源事件。写入意图为 `change.origin_intent`，成功回执为 `change.origin_receipt`。未取得可核实回执时记录 `change.origin_unconfirmed`，接管未完成步骤时记录 `change.origin_recovery`，两者均计入 `errors_only=1`。进程在保存回执前退出，可能只有意图和后续接管记录。以 `change.origin_confirmed` 或 `change.origin_restored` 判定对应方向已核验。
 
 ## beta.67 回源复核
 

@@ -134,6 +134,13 @@ final class JobPolicy
             'origin_readback'=>$origin?[
                 'stage'=>$origin['stage'],'scheduled'=>$origin['scheduled'],'limit'=>count(OriginReadback::DELAYS),
                 'confirmed'=>$origin['confirmed'],
+                'status'=>$origin['confirmed']?'confirmed':'pending_verification',
+                'intent_at'=>$origin['intent_at']??null,
+                'receipt_at'=>$origin['receipt_at']??null,
+                'recovery_count'=>(int)($origin['recovery']['count']??0),
+                'last_recovery_reason'=>$origin['recovery']['reason']??null,
+                'last_recovery_at'=>$origin['recovery']['at']??null,
+                'last_recovery_stage'=>$origin['recovery']['stage']??null,
                 'next_check'=>$running&&!$origin['confirmed']&&$origin['due_ms']>0?gmdate('c',(int)ceil($origin['due_ms']/1000)):null,
             ]:null,
             'retry_available_at'=>isset($context['manual_retry_at'])?gmdate('c',$context['manual_retry_at']+self::RETRY_COOLDOWN):null,

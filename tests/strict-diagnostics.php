@@ -9,8 +9,15 @@ if(PHP_SAPI!=='cli'){exit(1);}
 (static function():void {
     error_reporting(E_ALL);
     $count=0;
-    set_error_handler(static function(int $level)use(&$count):bool{
-        if(error_reporting()&$level){$count++;}
+    set_error_handler(static function(int $level,string $message,string $file,int $line)use(&$count):bool{
+        // Surface the failing code location even with display_errors disabled.
+        // Avoid logging raw diagnostic text, which may contain fixture credentials.
+        if(error_reporting()&$level){
+            static $seen=[];
+            $count++;
+            $site=basename($file).':'.$line.' (level '.$level.')';
+            if(!isset($seen[$site])){fwrite(STDERR,"PHP diagnostic at $site\n");$seen[$site]=true;}
+        }
         return false;
     },E_WARNING|E_NOTICE|E_DEPRECATED|E_USER_WARNING|E_USER_NOTICE|E_USER_DEPRECATED);
     register_shutdown_function(static function()use(&$count):void{

@@ -70,6 +70,10 @@ use Panel\Services\{Diagnostics,JobPolicy,OriginReadback,ZoneRecords};
     [$id,$hid,$jid]=$start('lag');
     $fake->losePatchResponse=true;$wire->stale=2;$t=microtime(true);tick($worker,$db);
     $next=JobPolicy::context($job($jid))['origin_readback']['due_ms'];
+    $pending=JobPolicy::describe($job($jid))['origin_readback'];
+    check($pending['status']==='pending_verification'&&$pending['intent_at']&&!$pending['receipt_at']
+        &&$count($jid,'change.origin_intent')===1&&$count($jid,'change.origin_unconfirmed')===1
+        &&!$count($jid,'change.origin_receipt'),'lost response is pending without a fabricated receipt');
     check($next>=($t+2)*1000&&$wire->patches===1&&$wire->reads===1&&(int)$job($jid)['attempts']===0,
         'lost response followed by stale GET schedules a full delay without a failure');
     $service->action($id,'pause','test');$service->action($id,'resume','test');
@@ -83,6 +87,8 @@ use Panel\Services\{Diagnostics,JobPolicy,OriginReadback,ZoneRecords};
     $t=microtime(true);tick($restarted,$db);
     check(JobPolicy::context($job($jid))['origin_readback']['due_ms']>=($t+5)*1000,'second stale read schedules five seconds');
     $due($jid,1);tick($restarted,$db,3);
+    check(!$count($jid,'change.origin_recovery')&&!$count($jid,'change.origin_receipt')
+        &&JobPolicy::describe($job($jid))['origin_readback']['recovery_count']===0,'pause and scheduled checks are not takeovers');
     check($job($jid)['status']==='completed'&&$wire->patches===1&&$count($jid,'change.origin_confirmed')===1
         &&$count($jid,'change.origin_recheck')===2&&!$count($jid,'job.error'),'new origin confirmed once after two stale reads');
 
@@ -138,6 +144,8 @@ use Panel\Services\{Diagnostics,JobPolicy,OriginReadback,ZoneRecords};
     $fake->hostnames[$hid]['custom_origin_server']=$target['custom_origin_server'];
     tick($restarted,$db,3);
     check($wire->patches===0&&$job($jid)['status']==='completed','in-flight legacy change is reconciled without a second write');
+    check(!$count($jid,'change.origin_intent')&&!$count($jid,'change.origin_receipt')&&!$count($jid,'change.origin_recovery'),
+        'legacy reconciliation never invents a write or recovery');
 
     $legacy=$service->action($id,'rollback','test')['job_id'];
     $ctx=JobPolicy::context($job($legacy));
@@ -163,6 +171,8 @@ use Panel\Services\{Diagnostics,JobPolicy,OriginReadback,ZoneRecords};
         &&$progress['origin_readback']['stage']==='change_restore'&&$progress['origin_readback']['confirmed']
         &&$wire->patches===2&&$count($jid,'change.origin_confirmed')===1&&$count($jid,'change.origin_restored')===1
         &&$count($jid,'change.auto_restore')===1,'automatic rollback has an independent readback and keeps the original failure');
+    check($count($jid,'change.origin_intent')===2&&$count($jid,'change.origin_receipt')===2&&!$count($jid,'change.origin_recovery'),
+        'forward and automatic restore keep separate write receipts');
 
     foreach(['server','sni','replaced','deleted','rollback-sni','dns','rollback-dns'] as $case){
         [$id,$hid,$jid]=$start('external-'.$case);
@@ -183,9 +193,10 @@ use Panel\Services\{Diagnostics,JobPolicy,OriginReadback,ZoneRecords};
             &&$count($jid,'change.origin_recheck')===1&&!$count($jid,'change.auto_restore')&&$writes()===$sent,
             'unexpected value stops immediately '.$case);
         $service->action($id,'retry','test');tick($restarted,$db,2);
-        check($writes()===$sent&&$count($jid,'job.error')===2&&$count($jid,'domain.retry')===1
+        check($writes()===$sent&&$count($jid,'job.error')===2&&$count($jid,'domain.retry')===1&&!$count($jid,'change.origin_recovery')
             &&$snapshot===$db->value('SELECT remote_json FROM domains WHERE id=?',[$id]),'external state and trusted snapshot preserved '.$case);
     }
+    require __DIR__.'/origin-audit.php';
     $other=$configs->save('entries',['name'=>'different target','kind'=>'cname','targets'=>['other.example.test']],'test');
     [$id,$hid,$jid]=$start('mixed',['entry_id'=>$other]);tick($worker,$db,3);
     $restore=$service->action($id,'rollback','test')['job_id'];

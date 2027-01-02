@@ -52,6 +52,8 @@ final class DomainChange
         $from=json_decode($change['from_config'],true);$to=json_decode($change['to_config'],true);
         $readback=new OriginReadback($this->db,$this->cloud);
         if($readback->early($job)){return;}
+        $job=$readback->beginCheck($job);
+        $context=JobPolicy::context($job);
         // Check every forward step before even reconciling a planned DNS write.
         // Restoration uses the previous applied snapshot and must stay available.
         if($job['stage']!=='change_restore'&&DnsMode::preferred($to)){

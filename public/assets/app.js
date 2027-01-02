@@ -1092,6 +1092,10 @@ if (document.body.hasAttribute('data-panel')) {
         if(progress.retry_pending)parts.push(L('等待重试'));
         const origin=progress.origin_readback;
         if(origin&&origin.scheduled)parts.push(L('回源只读复核')+' '+origin.scheduled+' / '+origin.limit);
+        if(origin){
+            parts.push(origin.confirmed?L('回源已核验'):L('回源待核验'));
+            parts.push(L('中断恢复次数')+' '+(origin.recovery_count??0));
+        }
         return parts;
     }
     const logDetails=new WeakMap();
@@ -1256,6 +1260,19 @@ if (document.body.hasAttribute('data-panel')) {
             el.dataset.jobId=job.id;el.dataset.jobStatus=job.status;
         }
         const readback=progress.origin_readback;
+        if(readback){
+            const info=[];
+            if(readback.intent_at)info.push(L('记录写入意图')+' '+new Date(readback.intent_at).toLocaleString());
+            if(readback.receipt_at)info.push(L('收到成功回执')+' '+new Date(readback.receipt_at).toLocaleString());
+            else if(readback.intent_at)info.push(L('未保存成功回执'));
+            if(info.length)add(panel,'p',info.join(' · '),'hint origin-write');
+            if(readback.recovery_count){
+                const why=readback.last_recovery_reason==='write_unconfirmed'?L('写入结果不明确')
+                    :readback.last_recovery_reason==='receipt_unverified'?L('收到回执后首次核验未完成'):L('上次只读核验未完成');
+                const direction=readback.last_recovery_stage==='change_restore'?L('恢复旧回源'):L('切换回源');
+                add(panel,'p',[L('最近恢复'),direction,new Date(readback.last_recovery_at).toLocaleString(),why].join(' · '),'hint origin-recovery');
+            }
+        }
         if(readback&&!readback.confirmed){
             if(action('rollback'))action('rollback').hidden=true;
             add(panel,'p',L('仅复核回源和 SNI，不会重复写入。')+(readback.next_check?' '+new Date(readback.next_check).toLocaleString():''));
@@ -1456,7 +1473,8 @@ if (document.body.hasAttribute('data-panel')) {
                 const previous=detail.jobs[0], latest=count.jobs[0];
                 if(!latest || detail.moved_recovery || detail.moved_watch)return;
                 const origin=previous?.progress?.origin_readback;
-                const rechecking=previous?.status==='waiting'&&origin&&!origin.confirmed;
+                const rechecking=!origin?.confirmed&&['change_origin','change_restore'].includes(previous?.stage)
+                    &&['waiting','queued'].includes(previous?.status);
                 if(!rechecking&&previous?.id===latest.id && previous.stage===latest.stage && previous.status===latest.status)return;
                 const fresh=await api('/api/v1/domains/'+domain_id,'GET',undefined,{},current.signal);
                 if(!current.signal.aborted && active() && logDetails.get(root)===detail && fresh.id===domain_id){
